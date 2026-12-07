@@ -1872,7 +1872,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    private func makeStatusBarIcon(state: OverallState) -> NSImage {
+    private func makeStatusBarIcon(state: OverallState, appearance: NSAppearance?) -> NSImage {
         let dotColor: NSColor
         switch state {
         case .daemonDown:
@@ -1883,22 +1883,53 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             dotColor = TacticalTheme.nsEmerald
         }
 
-        let canvasSize = NSSize(width: 22, height: 18)
+        let canvasSize = NSSize(width: 20, height: 18)
         let img = NSImage(size: canvasSize)
         img.lockFocus()
 
-        if let sym = NSImage(systemSymbolName: "hexagon.fill", accessibilityDescription: "BeeBridge") {
-            let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .semibold)
-            let configured = sym.withSymbolConfiguration(cfg) ?? sym
-            NSColor.white.set()
-            configured.draw(in: NSRect(x: 1, y: 2, width: 14, height: 14))
+        let drawBlock = {
+            let glyphColor = (state == .busy) ? TacticalTheme.nsAmber : NSColor.labelColor
+            let cx: CGFloat = 9.0
+            let cy: CGFloat = 9.5
+
+            // Outer tactical hexagon stroke
+            let outer = NSBezierPath()
+            let outerR: CGFloat = 6.4
+            for i in 0..<6 {
+                let angle = (CGFloat.pi / 3.0) * CGFloat(i) + CGFloat.pi / 6.0
+                let pt = NSPoint(x: cx + outerR * cos(angle), y: cy + outerR * sin(angle))
+                if i == 0 { outer.move(to: pt) } else { outer.line(to: pt) }
+            }
+            outer.close()
+            outer.lineWidth = 1.5
+            glyphColor.setStroke()
+            outer.stroke()
+
+            // Inner core hexagon node
+            let inner = NSBezierPath()
+            let innerR: CGFloat = 2.4
+            for i in 0..<6 {
+                let angle = (CGFloat.pi / 3.0) * CGFloat(i) + CGFloat.pi / 6.0
+                let pt = NSPoint(x: cx + innerR * cos(angle), y: cy + innerR * sin(angle))
+                if i == 0 { inner.move(to: pt) } else { inner.line(to: pt) }
+            }
+            inner.close()
+            glyphColor.setFill()
+            inner.fill()
+
+            // Status indicator dot (bottom-right)
+            NSColor.windowBackgroundColor.withAlphaComponent(0.9).setFill()
+            NSBezierPath(ovalIn: NSRect(x: 12.2, y: 1.2, width: 7.2, height: 7.2)).fill()
+
+            dotColor.setFill()
+            NSBezierPath(ovalIn: NSRect(x: 13.2, y: 2.2, width: 5.2, height: 5.2)).fill()
         }
 
-        TacticalTheme.nsBg.setFill()
-        NSBezierPath(ovalIn: NSRect(x: 13, y: 1, width: 8, height: 8)).fill()
-
-        dotColor.setFill()
-        NSBezierPath(ovalIn: NSRect(x: 14, y: 2, width: 6, height: 6)).fill()
+        if let appearance {
+            appearance.performAsCurrentDrawingAppearance(drawBlock)
+        } else {
+            drawBlock()
+        }
 
         img.unlockFocus()
         img.isTemplate = false
@@ -1908,22 +1939,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private func updateStatusItemAppearance() {
         guard let button = statusItem.button else { return }
         let state = store.overallState
-        button.image = makeStatusBarIcon(state: state)
-        button.imagePosition = .imageLeading
+        button.title = ""
+        button.imagePosition = .imageOnly
+        button.image = makeStatusBarIcon(state: state, appearance: button.effectiveAppearance)
 
         switch state {
         case .daemonDown:
-            button.title = " Bee"
             button.toolTip = "BeeBridge: 后台守护未运行"
         case .reconnecting:
-            button.title = " Bee"
             button.toolTip = "BeeBridge: 重连服务端中"
         case .ready:
-            button.title = " Bee"
             button.toolTip = "BeeBridge: 在线"
         case .busy:
-            button.title = " Bee (\(store.activeTurns.count))"
-            button.toolTip = "BeeBridge: 执行任务中"
+            button.toolTip = "BeeBridge: 执行任务中 (\(store.activeTurns.count))"
         }
     }
 
