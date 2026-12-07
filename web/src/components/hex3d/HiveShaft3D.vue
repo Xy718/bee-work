@@ -292,7 +292,7 @@ function buildSurfaceDatum() {
 
 function buildVerticalShaftSpine(bottomY: number) {
   const topY = SURFACE_Y
-  const lowestY = bottomY - 1.2
+  const lowestY = bottomY
   const height = topY - lowestY
   const centerY = (topY + lowestY) * 0.5
 
@@ -342,9 +342,18 @@ function buildVerticalShaftSpine(bottomY: number) {
   hiveGroup.add(
     new THREE.LineSegments(
       new THREE.BufferGeometry().setFromPoints(outerWallPts),
-      new THREE.LineBasicMaterial({ color: 0x242429, transparent: true, opacity: 0.85 }),
+      new THREE.LineBasicMaterial({ color: 0x2a2a30, transparent: true, opacity: 0.85 }),
     ),
   )
+
+  // Bottom hexagonal shaft foundation ring (matches top 00M outer ring so shaft base is crisp)
+  const baseOuterRingGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(5.6, lowestY))
+  const baseOuterRingMat = new THREE.LineBasicMaterial({
+    color: 0x3f3f46,
+    transparent: true,
+    opacity: 0.8,
+  })
+  hiveGroup.add(new THREE.Line(baseOuterRingGeo, baseOuterRingMat))
 
   // Sleek architectural hexagonal elevator platform
   const carriage = new THREE.Group()
@@ -614,9 +623,9 @@ function buildExcavationDeck(nextIndex: number) {
 
   const wireGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(4.55, 0.06))
   const wireMat = new THREE.LineBasicMaterial({
-    color: isHovered ? 0xf59e0b : 0x3f3f46,
+    color: isHovered ? 0xf59e0b : 0x52525b,
     transparent: true,
-    opacity: isHovered ? 0.9 : 0.55,
+    opacity: isHovered ? 0.92 : 0.72,
   })
   ghostGroup.add(new THREE.Line(wireGeo, wireMat))
 
