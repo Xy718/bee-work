@@ -30,6 +30,7 @@ class BridgeConfig(BaseModel):
     token: str = ""
     allowed_roots: list[str] = Field(default_factory=lambda: [str(Path.home() / "workspace")])
     extra_paths: list[str] = Field(default_factory=list)
+    extra_env: dict[str, str] = Field(default_factory=dict)
     local_status_port: int = 4519
     rpc_endpoints: dict[str, str] = Field(default_factory=dict)
     custom_providers: list[CustomProviderConfig] = Field(default_factory=list)
@@ -54,10 +55,16 @@ def save_config(cfg: BridgeConfig, path: Path = DEFAULT_CONFIG_PATH) -> Path:
     return path
 
 
-def build_enhanced_env(extra_paths: list[str] | None = None) -> dict[str, str]:
-    """为 launchd / 非交互后台进程构建完整 PATH，并清理嵌套 CLI 冲突变量。"""
+def build_enhanced_env(
+    extra_paths: list[str] | None = None,
+    extra_env: dict[str, str] | None = None,
+) -> dict[str, str]:
+    """为 launchd / 非交互后台进程构建完整 PATH 与环境，并清理嵌套 CLI 冲突变量。"""
     env = os.environ.copy()
     env.pop("CLAUDECODE", None)
+    if extra_env:
+        for k, v in extra_env.items():
+            env[str(k)] = str(v)
 
     home = str(Path.home())
     candidates: list[str] = [

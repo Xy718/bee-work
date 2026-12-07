@@ -83,7 +83,7 @@ class CliStreamDriver:
 
         cmd, stdin_text = self._spec.build_command(exe, request)
         cwd = str(Path(request.working_dir).expanduser().resolve()) if request.working_dir else str(Path.home())
-        env = build_enhanced_env(self._config.extra_paths)
+        env = build_enhanced_env(self._config.extra_paths, self._config.extra_env)
 
         yield TurnStreamEvent(type="state", data={"state": "thinking"})
         proc = await asyncio.create_subprocess_exec(

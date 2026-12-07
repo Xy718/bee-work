@@ -103,8 +103,12 @@ def parse_codex_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
         return events
 
     if ev_type == "error" and ev.get("message"):
+        msg_str = str(ev["message"])
+        if msg_str.startswith("Reconnecting..."):
+            state["last_warning"] = msg_str
+            return events
         state["reported_error"] = True
-        events.append(TurnStreamEvent(type="error", content=str(ev["message"])))
+        events.append(TurnStreamEvent(type="error", content=msg_str))
     return events
 
 
