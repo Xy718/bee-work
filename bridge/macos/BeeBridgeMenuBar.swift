@@ -46,9 +46,22 @@ struct ProviderItem: Decodable, Identifiable {
     let display_name: String
     let available: Bool
     let preferred_driver_id: String?
+    let cli_label: String?
+    let cli_installed: Bool?
+    let cli_version: String?
+    let can_install_cli: Bool?
+    let cli_auth_cmd: String?
     let drivers: [DriverItem]
 
     var id: String { provider_id }
+}
+
+struct CliInstallJob: Decodable {
+    let provider_id: String
+    let cli_label: String
+    let status: String
+    let log: String?
+    let exit_code: Int?
 }
 
 struct ActiveTurnItem: Decodable {
@@ -101,6 +114,7 @@ struct BridgeStatusResponse: Decodable {
     let last_heartbeat_at: String?
     let active_turns: [String: ActiveTurnItem]?
     let providers_report: [ProviderItem]?
+    let cli_install_jobs: [String: CliInstallJob]?
     let local_sessions: [LocalSessionItem]?
     let local_skills: [LocalSkillItem]?
     let config: ConfigSummary?
@@ -160,6 +174,8 @@ final class BridgeStore: ObservableObject {
     @Published var connected = false
     @Published var lastError = ""
     @Published var providers: [ProviderItem] = []
+    @Published var cliInstallJobs: [String: CliInstallJob] = [:]
+    @Published var focusedInstallProviderId: String? = nil
     @Published var activeTurns: [ActiveTurnItem] = []
     @Published var sessions: [LocalSessionItem] = []
     @Published var skills: [LocalSkillItem] = []
@@ -187,6 +203,7 @@ final class BridgeStore: ObservableObject {
     var statusPort: Int = 4519
     var onOpenConsole: ((ConsoleSection?) -> Void)?
     var onStatusAppearanceChange: (() -> Void)?
+    private var fastInstallTimer: Timer?
 
     init() {
         statusPort = Self.readLocalStatusPort()
@@ -238,9 +255,13 @@ final class BridgeStore: ObservableObject {
                     self.connected = st.connected
                     self.lastError = st.last_error ?? ""
                     self.providers = st.providers_report ?? []
+                    self.cliInstallJobs = st.cli_install_jobs ?? [:]
                     self.activeTurns = Array((st.active_turns ?? [:]).values)
                     self.sessions = st.local_sessions ?? []
                     self.skills = st.local_skills ?? []
+                    if !self.cliInstallJobs.values.contains(where: { $0.status == "running" }) {
+                        self.stopFastInstallPolling()
+                    }
                     if let cfg = st.config {
                         self.serverURL = cfg.server_url ?? ""
                         self.deviceName = cfg.device_name ?? ""
@@ -259,6 +280,62 @@ final class BridgeStore: ObservableObject {
                 self.onStatusAppearanceChange?()
             }
         }.resume()
+    }
+
+    var focusedInstallJob: CliInstallJob? {
+        if let pid = focusedInstallProviderId, let job = cliInstallJobs[pid] {
+            return job
+        }
+        return cliInstallJobs.values.first(where: { $0.status == "running" })
+    }
+
+    func installOrUpdateCli(for provider: ProviderItem, openOverview: Bool = false) {
+        let label = provider.cli_label ?? "\(provider.display_name) CLI"
+        focusedInstallProviderId = provider.provider_id
+        cliInstallJobs[provider.provider_id] = CliInstallJob(
+            provider_id: provider.provider_id,
+            cli_label: label,
+            status: "running",
+            log: "正在启动 \(label) 官方安装/升级流程...\n",
+            exit_code: nil
+        )
+        if openOverview {
+            onOpenConsole?(.overview)
+        }
+        startFastInstallPolling()
+        postJSON(path: "/api/local/cli/install", payload: ["provider_id": provider.provider_id]) { [weak self] in
+            self?.fetchStatus()
+        }
+    }
+
+    private func startFastInstallPolling() {
+        guard fastInstallTimer == nil else { return }
+        fastInstallTimer = Timer.scheduledTimer(withTimeInterval: 0.9, repeats: true) { [weak self] _ in
+            self?.fetchStatus()
+        }
+    }
+
+    private func stopFastInstallPolling() {
+        fastInstallTimer?.invalidate()
+        fastInstallTimer = nil
+    }
+
+    func openInteractiveCliInTerminal(_ command: String) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        let scriptURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("beebridge-cli-\(UUID().uuidString.prefix(8)).command")
+        let content = """
+        #!/bin/zsh
+        rm -f "$0"
+        export PATH="$HOME/.local/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+        clear
+        echo "正在启动 \(trimmed)..."
+        exec \(trimmed)
+        """
+        try? content.write(to: scriptURL, atomically: true, encoding: .utf8)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: scriptURL.path)
+        NSWorkspace.shared.open(scriptURL)
     }
 
     func refreshProbe() {
@@ -688,17 +765,49 @@ struct MenuBarDropdownView: View {
             } else if !store.providers.isEmpty {
                 VStack(spacing: 7) {
                     ForEach(store.providers) { p in
+                        let job = store.cliInstallJobs[p.provider_id]
+                        let isInstalling = (job?.status == "running")
                         HStack(spacing: 8) {
                             Circle()
-                                .fill(p.available ? FlatTheme.emerald : FlatTheme.textMuted.opacity(0.35))
+                                .fill(
+                                    isInstalling
+                                        ? FlatTheme.amber
+                                        : (p.available ? FlatTheme.emerald : FlatTheme.textMuted.opacity(0.35))
+                                )
                                 .frame(width: 5, height: 5)
                             Text(p.display_name)
                                 .font(.system(size: 12))
-                                .foregroundColor(p.available ? FlatTheme.textPrimary : FlatTheme.textMuted)
+                                .foregroundColor(p.available ? FlatTheme.textPrimary : FlatTheme.textSecondary)
+                                .lineLimit(1)
                             Spacer()
-                            Text(p.available ? "就绪" : "待机")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundColor(p.available ? FlatTheme.emerald : FlatTheme.textMuted)
+                            if isInstalling {
+                                Text("安装中...")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(FlatTheme.amber)
+                            } else if p.available {
+                                Text("就绪")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(FlatTheme.emerald)
+                            } else if p.can_install_cli == true {
+                                Button {
+                                    store.installOrUpdateCli(for: p, openOverview: true)
+                                } label: {
+                                    Text("安装 CLI")
+                                        .font(.system(size: 10, weight: .medium))
+                                        .foregroundColor(Color.black.opacity(0.9))
+                                        .padding(.horizontal, 7)
+                                        .padding(.vertical, 2.5)
+                                        .background(
+                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                .fill(FlatTheme.amber)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                            } else {
+                                Text("待机")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(FlatTheme.textMuted)
+                            }
                         }
                     }
                 }
@@ -1163,49 +1272,187 @@ struct BridgeConsoleWindowView: View {
                         )
                 }
 
-                // Providers
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("本机 Agent 通道")
+                // Providers + One-Click CLI Install / Upgrade
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("本机 Agent 通道与 CLI 管理")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(FlatTheme.textSecondary)
 
-                    HStack(spacing: 10) {
+                    HStack(alignment: .top, spacing: 10) {
                         ForEach(store.providers) { p in
-                            VStack(alignment: .leading, spacing: 8) {
+                            let job = store.cliInstallJobs[p.provider_id]
+                            let isInstalling = (job?.status == "running")
+                            let cliInstalled = (p.cli_installed ?? false)
+                            let cliLabel = p.cli_label ?? "\(p.display_name) CLI"
+
+                            VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     Circle()
-                                        .fill(p.available ? FlatTheme.emerald : FlatTheme.textMuted.opacity(0.4))
+                                        .fill(
+                                            isInstalling
+                                                ? FlatTheme.amber
+                                                : (p.available ? FlatTheme.emerald : FlatTheme.textMuted.opacity(0.4))
+                                        )
                                         .frame(width: 6, height: 6)
                                     Text(p.display_name)
-                                        .font(.system(size: 13, weight: .medium))
+                                        .font(.system(size: 13, weight: .semibold))
                                         .foregroundColor(FlatTheme.textPrimary)
+                                        .lineLimit(1)
                                     Spacer()
-                                    Text(p.available ? "就绪" : "待机")
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundColor(p.available ? FlatTheme.emerald : FlatTheme.textMuted)
+                                    Text(isInstalling ? "安装中" : (p.available ? "就绪" : "待机"))
+                                        .font(.system(size: 11, weight: .medium, design: .monospaced))
+                                        .foregroundColor(
+                                            isInstalling
+                                                ? FlatTheme.amber
+                                                : (p.available ? FlatTheme.emerald : FlatTheme.textMuted)
+                                        )
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                 }
 
+                                // CLI Version Summary
+                                HStack(spacing: 6) {
+                                    Text(cliLabel)
+                                        .font(.system(size: 11))
+                                        .foregroundColor(FlatTheme.textSecondary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(
+                                        cliInstalled
+                                            ? ((p.cli_version ?? "").isEmpty ? "已安装" : (p.cli_version ?? "已安装"))
+                                            : "未安装"
+                                    )
+                                    .font(.system(size: 10, design: .monospaced))
+                                    .foregroundColor(cliInstalled ? FlatTheme.textSecondary : FlatTheme.textMuted)
+                                    .lineLimit(1)
+                                }
+
+                                // Clean Single-Line Drivers (No Mid-Word Wrapping)
                                 VStack(alignment: .leading, spacing: 4) {
                                     ForEach(p.drivers) { dr in
-                                        HStack {
-                                            Text(dr.driver_id)
+                                        HStack(spacing: 6) {
+                                            Text(shortDriverName(dr.driver_id, providerId: p.provider_id))
                                                 .font(.system(size: 10.5, design: .monospaced))
                                                 .foregroundColor(FlatTheme.textMuted)
+                                                .lineLimit(1)
                                             Spacer()
-                                            Text(dr.status)
+                                            Text(shortDriverStatus(dr.status))
                                                 .font(.system(size: 10, design: .monospaced))
                                                 .foregroundColor(dr.available ? FlatTheme.emerald : FlatTheme.textMuted)
+                                                .lineLimit(1)
+                                                .fixedSize(horizontal: true, vertical: false)
+                                        }
+                                    }
+                                }
+
+                                Spacer(minLength: 2)
+
+                                // Interactive One-Click Install / Upgrade Latest CLI Row
+                                if p.can_install_cli == true {
+                                    HStack(spacing: 6) {
+                                        if isInstalling {
+                                            FlatButton(
+                                                title: "正在安装...",
+                                                symbol: "arrow.down.circle",
+                                                compact: true
+                                            ) {
+                                                store.focusedInstallProviderId = p.provider_id
+                                            }
+                                        } else if !cliInstalled {
+                                            FlatButton(
+                                                title: "安装 \(cliLabel)",
+                                                symbol: "arrow.down.to.line",
+                                                primary: true,
+                                                compact: true
+                                            ) {
+                                                store.installOrUpdateCli(for: p)
+                                            }
+                                        } else {
+                                            FlatButton(
+                                                title: "更新至最新",
+                                                symbol: "arrow.triangle.2.circlepath",
+                                                compact: true
+                                            ) {
+                                                store.installOrUpdateCli(for: p)
+                                            }
+
+                                            if let authCmd = p.cli_auth_cmd, !authCmd.isEmpty {
+                                                FlatIconBtn(
+                                                    symbol: "terminal",
+                                                    help: "在终端启动 \(cliLabel) 完成登录或配置"
+                                                ) {
+                                                    store.openInteractiveCliInTerminal(authCmd)
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
                             .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .frame(maxWidth: .infinity, minHeight: 170, alignment: .topLeading)
                             .background(
                                 RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(FlatTheme.surface)
                             )
                         }
+                    }
+
+                    // Live CLI Installer Output Drawer
+                    if let job = store.focusedInstallJob {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(spacing: 8) {
+                                Circle()
+                                    .fill(
+                                        job.status == "running"
+                                            ? FlatTheme.amber
+                                            : (job.status == "succeeded" ? FlatTheme.emerald : FlatTheme.red)
+                                    )
+                                    .frame(width: 6, height: 6)
+
+                                Text("\(job.cli_label) 安装输出")
+                                    .font(.system(size: 11.5, weight: .medium))
+                                    .foregroundColor(FlatTheme.textPrimary)
+
+                                Text(
+                                    job.status == "running"
+                                        ? "执行中..."
+                                        : (job.status == "succeeded" ? "已完成" : "执行失败")
+                                )
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(
+                                    job.status == "running"
+                                        ? FlatTheme.amber
+                                        : (job.status == "succeeded" ? FlatTheme.emerald : FlatTheme.red)
+                                )
+
+                                Spacer()
+
+                                if job.status != "running" {
+                                    FlatGhostTextBtn(title: "收起") {
+                                        store.focusedInstallProviderId = nil
+                                    }
+                                }
+                            }
+
+                            ScrollView {
+                                Text(job.log ?? "")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(FlatTheme.textSecondary)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(10)
+                            }
+                            .frame(maxHeight: 160)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                    .fill(FlatTheme.sidebarBg)
+                            )
+                        }
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(FlatTheme.surface)
+                        )
                     }
                 }
 
@@ -1520,6 +1767,23 @@ private struct FlatSkillRow: View {
                 .fill(hovered ? FlatTheme.surfaceHover : FlatTheme.surface)
         )
         .onHover { hovered = $0 }
+    }
+}
+
+private func shortDriverName(_ driverId: String, providerId: String) -> String {
+    let prefix = "\(providerId)."
+    if driverId.hasPrefix(prefix) {
+        return String(driverId.dropFirst(prefix.count))
+    }
+    return driverId
+}
+
+private func shortDriverStatus(_ status: String) -> String {
+    switch status {
+    case "ready": return "ready"
+    case "installed_no_rpc": return "app_detected"
+    case "not_installed": return "not_installed"
+    default: return status
     }
 }
 

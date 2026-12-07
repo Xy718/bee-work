@@ -175,6 +175,18 @@ def build_claude_provider(config: BridgeConfig) -> ProviderProfile:
         skill_dir_rel=".claude/skills",
         global_skill_dirs=["~/.claude/skills"],
         resume_cmd_template="claude --resume {session_id}",
+        cli_label="Claude Code",
+        cli_install_cmd=(
+            "set -euo pipefail\n"
+            "if command -v claude >/dev/null 2>&1; then\n"
+            "  claude update || (curl -fsSL https://claude.ai/install.sh | bash)\n"
+            "else\n"
+            "  curl -fsSL https://claude.ai/install.sh | bash\n"
+            "fi\n"
+            'export PATH="$HOME/.local/bin:$PATH"\n'
+            "claude --version"
+        ),
+        cli_auth_cmd="claude",
         session_adapter=ClaudeJsonlSessionAdapter(),
         drivers=[cli_driver, rpc_driver, ext_driver],
     )

@@ -59,6 +59,7 @@ class BridgeClient:
         self._status_server = LocalStatusServer(
             config,
             self._state,
+            registry=self._registry,
             on_refresh_probe=self._refresh_probe,
             list_all_local_sessions=lambda: self._list_local_sessions("", "", 40, shared_only=False),
             list_all_local_skills=lambda: [

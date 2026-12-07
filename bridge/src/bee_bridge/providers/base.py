@@ -17,5 +17,8 @@ class ProviderProfile:
     skill_dir_rel: str  # 项目内相对技能路径，如 ".claude/skills" 或 ".agents/skills"
     global_skill_dirs: list[str] = field(default_factory=list)  # 宿主全局技能目录列表
     resume_cmd_template: str = ""
+    cli_label: str = ""
+    cli_install_cmd: str = ""
+    cli_auth_cmd: str = ""
     session_adapter: SessionStoreAdapter | None = None
     drivers: list[AgentDriver] = field(default_factory=list)

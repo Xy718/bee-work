@@ -151,6 +151,25 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
         skill_dir_rel=".agents/skills",
         global_skill_dirs=["~/.codex/skills", "~/.agents/skills"],
         resume_cmd_template="codex resume {session_id}",
+        cli_label="Codex CLI",
+        cli_install_cmd=(
+            "set -euo pipefail\n"
+            "export HOMEBREW_NO_AUTO_UPDATE=1\n"
+            "if command -v brew >/dev/null 2>&1 && brew list --cask codex >/dev/null 2>&1; then\n"
+            "  brew upgrade --cask codex || true\n"
+            "elif command -v npm >/dev/null 2>&1 && npm list -g @openai/codex >/dev/null 2>&1; then\n"
+            "  npm install -g @openai/codex@latest\n"
+            "elif command -v brew >/dev/null 2>&1; then\n"
+            "  brew install --cask codex\n"
+            "elif command -v npm >/dev/null 2>&1; then\n"
+            "  npm install -g @openai/codex@latest\n"
+            "else\n"
+            '  echo "未检测到 Homebrew (brew) 或 Node.js (npm)，无法自动安装 Codex CLI" >&2\n'
+            "  exit 1\n"
+            "fi\n"
+            "codex --version"
+        ),
+        cli_auth_cmd="codex",
         session_adapter=CodexJsonlSessionAdapter(),
         drivers=[cli_driver, rpc_driver, ext_driver],
     )

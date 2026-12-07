@@ -2,14 +2,27 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from bee_bridge.config import DEFAULT_CONFIG_PATH, BridgeConfig, save_config, serialize_config_summary
+from bee_bridge.config import (
+    DEFAULT_CONFIG_PATH,
+    BridgeConfig,
+    build_enhanced_env,
+    save_config,
+    serialize_config_summary,
+)
 from bee_bridge.drivers.base import CapabilityDescriptor
 from bee_bridge.drivers.external_worker import RegisteredExternalWorker, external_worker_registry
+
+if TYPE_CHECKING:
+    from bee_bridge.providers.registry import ProviderRegistry
+
+_ANSI_ESCAPE_RE = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]|\x1b\][^\x07]*\x07")
 
 
 @dataclass
@@ -29,6 +42,7 @@ class LocalStatusServer:
         self,
         config: BridgeConfig,
         state: BridgeRuntimeStatus,
+        registry: ProviderRegistry | None = None,
         on_refresh_probe: Callable[[], Awaitable[None]] | None = None,
         list_all_local_sessions: Callable[[], list[dict[str, Any]]] | None = None,
         list_all_local_skills: Callable[[], list[dict[str, Any]]] | None = None,
@@ -36,10 +50,13 @@ class LocalStatusServer:
     ) -> None:
         self._config = config
         self._state = state
+        self._registry = registry
         self._on_refresh_probe = on_refresh_probe
         self._list_all_local_sessions = list_all_local_sessions
         self._list_all_local_skills = list_all_local_skills
         self._config_path = config_path
+        self._cli_install_jobs: dict[str, dict[str, Any]] = {}
+        self._cli_install_tasks: dict[str, asyncio.Task[None]] = {}
         self._server: asyncio.Server | None = None
 
     def get_sessions_with_share_state(self) -> list[dict[str, Any]]:
@@ -68,10 +85,55 @@ class LocalStatusServer:
             "last_heartbeat_at": self._state.last_heartbeat_at,
             "active_turns": self._state.active_turns,
             "providers_report": self._state.providers_report,
+            "cli_install_jobs": self._cli_install_jobs,
             "local_sessions": self.get_sessions_with_share_state(),
             "local_skills": self.get_skills_with_share_state(),
             "config": serialize_config_summary(self._config),
         }
+
+    async def _run_cli_install_job(self, provider_id: str, cli_label: str, script: str) -> None:
+        job = self._cli_install_jobs[provider_id]
+        env = build_enhanced_env(self._config.extra_paths, self._config.extra_env)
+        env["NONINTERACTIVE"] = "1"
+
+        def _append_log(chunk: str) -> None:
+            cleaned = _ANSI_ESCAPE_RE.sub("", chunk).replace("\r\n", "\n").replace("\r", "\n")
+            if not cleaned:
+                return
+            combined = str(job.get("log") or "") + cleaned
+            job["log"] = combined[-16_000:]
+            job["updated_at"] = datetime.now(UTC).isoformat()
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                "/bin/bash",
+                "-c",
+                script,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.STDOUT,
+                env=env,
+            )
+            assert proc.stdout is not None
+            while True:
+                raw_line = await proc.stdout.readline()
+                if not raw_line:
+                    break
+                _append_log(raw_line.decode("utf-8", errors="replace"))
+
+            rc = await proc.wait()
+            job["exit_code"] = rc
+            if rc == 0:
+                if self._on_refresh_probe is not None:
+                    await self._on_refresh_probe()
+                _append_log(f"\n[{cli_label}] 安装/更新成功，通道状态已自动刷新。\n")
+                job["status"] = "succeeded"
+            else:
+                _append_log(f"\n[{cli_label}] 安装/更新失败 (退出码 {rc})。\n")
+                job["status"] = "failed"
+        except Exception as exc:
+            _append_log(f"\n[{cli_label}] 执行异常: {exc}\n")
+            job["status"] = "failed"
+            job["exit_code"] = -1
 
     async def _handle_client(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         try:
@@ -233,6 +295,50 @@ class LocalStatusServer:
                 save_config(self._config, self._config_path)
                 resp_body = json.dumps(
                     {"ok": True, "config": serialize_config_summary(self._config)},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
+            except Exception as exc:
+                resp_body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                await self._write_http(writer, "400 Bad Request", "application/json", resp_body)
+            return
+
+        if method == "POST" and path == "/api/local/cli/install":
+            try:
+                payload = json.loads(body_bytes.decode("utf-8") or "{}")
+                provider_id = str(payload.get("provider_id") or "").strip()
+                provider = self._registry.get_provider(provider_id) if self._registry else None
+                if provider is None or not provider.cli_install_cmd:
+                    resp_body = json.dumps(
+                        {"ok": False, "error": f"Provider '{provider_id}' does not support automated CLI install"},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    await self._write_http(writer, "400 Bad Request", "application/json; charset=utf-8", resp_body)
+                    return
+
+                existing = self._cli_install_tasks.get(provider_id)
+                if existing is not None and not existing.done():
+                    resp_body = json.dumps(
+                        {"ok": True, "already_running": True, "job": self._cli_install_jobs[provider_id]},
+                        ensure_ascii=False,
+                    ).encode("utf-8")
+                    await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
+                    return
+
+                label = provider.cli_label or f"{provider.display_name} CLI"
+                self._cli_install_jobs[provider_id] = {
+                    "provider_id": provider_id,
+                    "cli_label": label,
+                    "status": "running",
+                    "log": f"正在安装或更新最新 {label}...\n",
+                    "exit_code": None,
+                    "updated_at": datetime.now(UTC).isoformat(),
+                }
+                self._cli_install_tasks[provider_id] = asyncio.create_task(
+                    self._run_cli_install_job(provider_id, label, provider.cli_install_cmd)
+                )
+                resp_body = json.dumps(
+                    {"ok": True, "job": self._cli_install_jobs[provider_id]},
                     ensure_ascii=False,
                 ).encode("utf-8")
                 await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)

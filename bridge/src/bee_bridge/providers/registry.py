@@ -41,6 +41,7 @@ class ProviderRegistry:
                 *(driver.probe() for driver in provider.drivers)
             )
             ready_drivers = [r for r in results if r.available]
+            cli_driver = next((r for r in results if r.driver_kind == "cli_stream"), None)
             adapter = provider.session_adapter
             reports.append(
                 {
@@ -49,6 +50,11 @@ class ProviderRegistry:
                     "description": provider.description,
                     "skill_dir_rel": provider.skill_dir_rel,
                     "resume_cmd_template": provider.resume_cmd_template,
+                    "cli_label": provider.cli_label or f"{provider.display_name} CLI",
+                    "cli_installed": bool(cli_driver and cli_driver.available),
+                    "cli_version": (cli_driver.version if cli_driver else "") or "",
+                    "can_install_cli": bool(provider.cli_install_cmd),
+                    "cli_auth_cmd": provider.cli_auth_cmd,
                     "supports_session_discovery": bool(adapter and adapter.supports_discovery),
                     "supports_session_watch": bool(adapter and adapter.supports_watch),
                     "available": len(ready_drivers) > 0,

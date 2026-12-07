@@ -5,8 +5,9 @@ from pathlib import Path
 import pytest
 
 from bee_bridge.client import build_ws_target
-from bee_bridge.config import BridgeConfig
+from bee_bridge.config import BridgeConfig, CustomProviderConfig
 from bee_bridge.drivers.external_worker import RegisteredExternalWorker, external_worker_registry
+from bee_bridge.providers.antigravity import parse_agy_stream_line
 from bee_bridge.providers.claude import parse_claude_stream_line
 from bee_bridge.providers.codex import parse_codex_stream_line
 from bee_bridge.providers.registry import ProviderRegistry
@@ -144,3 +145,72 @@ def test_skill_sync_writes_and_removes(tmp_path: Path):
     )
     assert not skill_path.exists()
     assert res2["removed"] == ["code-review"]
+
+
+def test_parse_agy_stream_json():
+    state: dict = {}
+    e1 = parse_agy_stream_line('{"event":"init","conversation_id":"agy-conv-1","init":{"cwd":"/tmp"}}', state)
+    e2 = parse_agy_stream_line(
+        '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":2,"state":"ACTIVE","step_type":"agent_response","text_delta":"Hello "}}',
+        state,
+    )
+    e3 = parse_agy_stream_line(
+        '{"event":"step_update","step_update":{"conversation_id":"agy-conv-1","step_index":2,"state":"DONE","step_type":"agent_response","text_delta":"Hello world"}}',
+        state,
+    )
+    e4 = parse_agy_stream_line(
+        '{"event":"result","result":{"conversation_id":"agy-conv-1","status":"SUCCESS","response":"Hello ","duration_seconds":1.2,"usage":{"input_tokens":100,"output_tokens":12,"cache_read_tokens":40}}}',
+        state,
+    )
+    assert e1[0].type == "session_ref" and e1[0].content == "agy-conv-1"
+    assert e2[0].type == "text_delta" and e2[0].content == "Hello "
+    assert e3 == []
+    assert [ev.type for ev in e4] == ["usage", "done"]
+    assert e4[0].data["prompt_tokens"] == 100
+
+
+async def test_cli_install_background_job_and_auto_reprobe(tmp_path: Path):
+    import asyncio
+
+    import httpx
+
+    reprobed = {"count": 0}
+
+    async def _on_refresh() -> None:
+        reprobed["count"] += 1
+
+    cfg = BridgeConfig(
+        local_status_port=14521,
+        allowed_roots=[str(tmp_path)],
+        custom_providers=[
+            CustomProviderConfig(
+                provider_id="mockcli",
+                display_name="MockCLI",
+                command="echo",
+                cli_label="Mock CLI",
+                cli_install_cmd="echo 'Installing Mock CLI v9.9.9'",
+            )
+        ],
+    )
+    reg = ProviderRegistry(cfg)
+    state = BridgeRuntimeStatus(connected=True)
+    srv = LocalStatusServer(cfg, state, registry=reg, on_refresh_probe=_on_refresh, config_path=tmp_path / "bridge.json")
+    await srv.start()
+    try:
+        async with httpx.AsyncClient() as ac:
+            r = await ac.post("http://127.0.0.1:14521/api/local/cli/install", json={"provider_id": "mockcli"})
+            assert r.status_code == 200
+            assert r.json()["ok"] is True
+
+            for _ in range(25):
+                await asyncio.sleep(0.08)
+                st = (await ac.get("http://127.0.0.1:14521/status")).json()
+                job = st["cli_install_jobs"].get("mockcli")
+                if job and job["status"] != "running":
+                    break
+
+            assert job["status"] == "succeeded"
+            assert "Installing Mock CLI v9.9.9" in job["log"]
+            assert reprobed["count"] >= 1
+    finally:
+        await srv.stop()

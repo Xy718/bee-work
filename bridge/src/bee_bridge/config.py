@@ -21,6 +21,8 @@ class CustomProviderConfig(BaseModel):
     endpoint: str = ""
     skill_dir_rel: str = ".agents/skills"
     global_skill_dirs: list[str] = Field(default_factory=list)
+    cli_label: str = ""
+    cli_install_cmd: str = ""
     models: list[str] = Field(default_factory=list)
 
 
