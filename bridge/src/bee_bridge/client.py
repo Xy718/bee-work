@@ -19,6 +19,7 @@ from bee_bridge.fs_tools import list_directory, read_text_file
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
 from bee_bridge.session_watcher import SessionWatchManager
+from bee_bridge.skill_store import discover_local_skills
 from bee_bridge.skill_sync import sync_skills_to_working_dir
 from bee_bridge.status_server import BridgeRuntimeStatus, LocalStatusServer
 
@@ -60,6 +61,10 @@ class BridgeClient:
             self._state,
             on_refresh_probe=self._refresh_probe,
             list_all_local_sessions=lambda: self._list_local_sessions("", "", 40, shared_only=False),
+            list_all_local_skills=lambda: [
+                s.to_dict(include_content=False)
+                for s in discover_local_skills(self._config, self._registry, shared_only=False, include_content=False)
+            ],
         )
         self._watch_manager = SessionWatchManager(config, self._registry, on_external_turn=self._send_json)
         self._turn_cancels: dict[str, asyncio.Event] = {}
@@ -287,6 +292,31 @@ class BridgeClient:
                 )
         elif msg_type == "session.watch.sync":
             self._watch_manager.sync_bindings(list(msg.get("bindings") or []))
+        elif msg_type == "skill.list":
+            req_id = str(msg.get("request_id") or "")
+            try:
+                include_content = bool(msg.get("include_content", True))
+                found_skills = discover_local_skills(
+                    self._config,
+                    self._registry,
+                    shared_only=True,
+                    include_content=include_content,
+                )
+                slug_filter = str(msg.get("slug") or "").strip()
+                if slug_filter:
+                    found_skills = [s for s in found_skills if s.slug == slug_filter]
+                await self._send_json(
+                    {
+                        "type": "skill.list_result",
+                        "request_id": req_id,
+                        "ok": True,
+                        "items": [s.to_dict(include_content=include_content) for s in found_skills],
+                    }
+                )
+            except Exception as exc:
+                await self._send_json(
+                    {"type": "skill.list_result", "request_id": req_id, "ok": False, "error": str(exc)}
+                )
         elif msg_type == "skill.sync":
             req_id = str(msg.get("request_id") or "")
             try:

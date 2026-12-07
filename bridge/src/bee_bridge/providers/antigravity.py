@@ -70,6 +70,12 @@ def build_antigravity_provider(config: BridgeConfig) -> ProviderProfile:
         display_name="Antigravity",
         description="Google Antigravity (SDK / Local App / CLI / External)",
         skill_dir_rel=".agents/skills",
+        global_skill_dirs=[
+            "~/.gemini/config/skills",
+            "~/.gemini/config/plugins",
+            "~/.gemini/antigravity/builtin/skills",
+            "~/.agents/skills",
+        ],
         session_adapter=AntigravityBrainSessionAdapter(),
         drivers=[sdk_driver, rpc_driver, cli_driver, ext_driver],
     )

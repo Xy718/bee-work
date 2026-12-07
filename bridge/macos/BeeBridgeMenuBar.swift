@@ -30,6 +30,7 @@ struct ConfigSummary: Decodable {
     let allowed_roots: [String]?
     let local_status_port: Int?
     let session_share_mode: String?
+    let skill_share_mode: String?
 }
 
 struct LocalSessionItem: Decodable {
@@ -40,6 +41,13 @@ struct LocalSessionItem: Decodable {
     let shared: Bool
 }
 
+struct LocalSkillItem: Decodable {
+    let slug: String
+    let name: String
+    let scopes: [String]?
+    let shared: Bool
+}
+
 struct BridgeStatusResponse: Decodable {
     let connected: Bool
     let last_error: String?
@@ -47,6 +55,7 @@ struct BridgeStatusResponse: Decodable {
     let active_turns: [String: ActiveTurnItem]?
     let providers_report: [ProviderItem]?
     let local_sessions: [LocalSessionItem]?
+    let local_skills: [LocalSkillItem]?
     let config: ConfigSummary?
 }
 
@@ -302,6 +311,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         shareRootItem.submenu = shareSub
         menu.addItem(shareRootItem)
 
+        let localSkills = currentStatus?.local_skills ?? []
+        let sharedSkillsCount = localSkills.filter { $0.shared }.count
+        let skillRootItem = NSMenuItem(
+            title: "共享技能权限 (\(sharedSkillsCount)/\(localSkills.count) 已共享)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        let skillSub = NSMenu()
+        let curSkillMode = currentStatus?.config?.skill_share_mode ?? "all"
+
+        let skModeAll = NSMenuItem(title: "默认共享本机全部技能", action: #selector(handleSetSkillModeAll), keyEquivalent: "")
+        skModeAll.target = self
+        skModeAll.state = (curSkillMode == "all") ? .on : .off
+        skillSub.addItem(skModeAll)
+
+        let skModeAllow = NSMenuItem(title: "仅共享手动勾选的技能", action: #selector(handleSetSkillModeAllowlist), keyEquivalent: "")
+        skModeAllow.target = self
+        skModeAllow.state = (curSkillMode == "allowlist") ? .on : .off
+        skillSub.addItem(skModeAllow)
+
+        skillSub.addItem(NSMenuItem.separator())
+
+        if localSkills.isEmpty {
+            skillSub.addItem(makeInfoItem("未扫描到本机技能"))
+        } else {
+            for sk in localSkills.prefix(24) {
+                let scopeTag = (sk.scopes ?? []).joined(separator: ",")
+                let prefix = scopeTag.isEmpty ? "" : "[\(scopeTag)] "
+                let skItem = NSMenuItem(
+                    title: "\(prefix)\(sk.name) (\(sk.slug))",
+                    action: #selector(handleToggleSkillShare(_:)),
+                    keyEquivalent: ""
+                )
+                skItem.target = self
+                skItem.state = sk.shared ? .on : .off
+                skItem.representedObject = [
+                    "slug": sk.slug,
+                    "shared": !sk.shared
+                ] as [String: Any]
+                skillSub.addItem(skItem)
+            }
+        }
+        skillRootItem.submenu = skillSub
+        menu.addItem(skillRootItem)
+
         menu.addItem(NSMenuItem.separator())
 
         let openPanel = NSMenuItem(title: "打开本地会话分享与状态面板", action: #selector(handleOpenPanel), keyEquivalent: "o")
@@ -379,6 +433,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func handleToggleSessionShare(_ sender: NSMenuItem) {
         guard let info = sender.representedObject as? [String: Any] else { return }
         postSharePayload(info)
+    }
+
+    private func postSkillSharePayload(_ payload: [String: Any]) {
+        guard let url = URL(string: "http://127.0.0.1:\(statusPort)/api/local/skills/share"),
+              let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        req.timeoutInterval = 4.0
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                self?.fetchStatus()
+            }
+        }.resume()
+    }
+
+    @objc private func handleSetSkillModeAll() {
+        postSkillSharePayload(["mode": "all"])
+    }
+
+    @objc private func handleSetSkillModeAllowlist() {
+        postSkillSharePayload(["mode": "allowlist"])
+    }
+
+    @objc private func handleToggleSkillShare(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: Any] else { return }
+        postSkillSharePayload(info)
     }
 
     @objc private func handleRefreshProbe() {

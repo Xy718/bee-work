@@ -173,6 +173,7 @@ def build_claude_provider(config: BridgeConfig) -> ProviderProfile:
         display_name="Claude",
         description="Anthropic Claude Code / Desktop",
         skill_dir_rel=".claude/skills",
+        global_skill_dirs=["~/.claude/skills"],
         resume_cmd_template="claude --resume {session_id}",
         session_adapter=ClaudeJsonlSessionAdapter(),
         drivers=[cli_driver, rpc_driver, ext_driver],

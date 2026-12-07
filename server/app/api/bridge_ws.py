@@ -99,7 +99,7 @@ async def bridge_websocket(websocket: WebSocket):
             elif msg_type == "session.external_turn":
                 asyncio.create_task(orchestrator.handle_external_session_turn(device_id, msg))
 
-            elif msg_type in ("fs.response", "skill.sync_result", "session.list_result"):
+            elif msg_type in ("fs.response", "skill.sync_result", "session.list_result", "skill.list_result"):
                 bridge_hub.resolve_rpc(msg)
 
     except WebSocketDisconnect:

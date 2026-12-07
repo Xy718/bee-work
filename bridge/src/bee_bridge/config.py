@@ -20,6 +20,7 @@ class CustomProviderConfig(BaseModel):
     args: list[str] = Field(default_factory=list)
     endpoint: str = ""
     skill_dir_rel: str = ".agents/skills"
+    global_skill_dirs: list[str] = Field(default_factory=list)
     models: list[str] = Field(default_factory=list)
 
 
@@ -29,6 +30,7 @@ class BridgeConfig(BaseModel):
     device_name: str = ""
     token: str = ""
     allowed_roots: list[str] = Field(default_factory=lambda: [str(Path.home() / "workspace")])
+    extra_skill_dirs: list[str] = Field(default_factory=list)
     extra_paths: list[str] = Field(default_factory=list)
     extra_env: dict[str, str] = Field(default_factory=dict)
     local_status_port: int = 4519
@@ -37,6 +39,9 @@ class BridgeConfig(BaseModel):
     session_share_mode: str = "all"  # "all" (分享授权目录下全部，排除 hidden) | "allowlist" (仅分享 shared 列表)
     shared_session_ids: list[str] = Field(default_factory=list)
     hidden_session_ids: list[str] = Field(default_factory=list)
+    skill_share_mode: str = "all"  # "all" (默认分享本机扫描到的技能，排除 hidden) | "allowlist" (仅分享 shared 列表)
+    shared_skill_ids: list[str] = Field(default_factory=list)
+    hidden_skill_ids: list[str] = Field(default_factory=list)
     heartbeat_interval_s: int = 15
     max_file_bytes: int = 512_000
 
@@ -66,6 +71,31 @@ class BridgeConfig(BaseModel):
             else:
                 if scoped not in self.hidden_session_ids and sid not in self.hidden_session_ids:
                     self.hidden_session_ids.append(scoped)
+
+    def is_skill_shared(self, slug: str) -> bool:
+        key = (slug or "").strip()
+        if not key:
+            return False
+        if self.skill_share_mode == "allowlist":
+            return key in self.shared_skill_ids
+        return key not in self.hidden_skill_ids
+
+    def set_skill_shared(self, slug: str, shared: bool) -> None:
+        key = (slug or "").strip()
+        if not key:
+            return
+        if self.skill_share_mode == "allowlist":
+            if shared:
+                if key not in self.shared_skill_ids:
+                    self.shared_skill_ids.append(key)
+            else:
+                self.shared_skill_ids = [x for x in self.shared_skill_ids if x != key]
+        else:
+            if shared:
+                self.hidden_skill_ids = [x for x in self.hidden_skill_ids if x != key]
+            else:
+                if key not in self.hidden_skill_ids:
+                    self.hidden_skill_ids.append(key)
 
 
 def load_config(path: Path = DEFAULT_CONFIG_PATH) -> BridgeConfig:
@@ -153,4 +183,5 @@ def serialize_config_summary(cfg: BridgeConfig) -> dict[str, Any]:
         "allowed_roots": cfg.allowed_roots,
         "local_status_port": cfg.local_status_port,
         "session_share_mode": cfg.session_share_mode,
+        "skill_share_mode": cfg.skill_share_mode,
     }

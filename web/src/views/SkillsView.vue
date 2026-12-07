@@ -1,59 +1,94 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { BookOpen, Plus, Trash2 } from 'lucide-vue-next'
+import { BookOpen, Check, Copy, FileCode2, FolderOpen, Plus, Radio, RefreshCw, Search } from 'lucide-vue-next'
 import { api } from '@/services/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-import { Textarea } from '@/components/ui/textarea'
 import {
   Dialog,
   DialogContent,
-  DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from '@/components/ui/dialog'
 
-interface SkillItem {
+interface SharedSkillItem {
   id: string
   slug: string
   name: string
   description: string
-  category: string
+  scopes: string[]
+  location_scope: string
+  skill_dir: string
+  files: string[]
   content_md: string
-  is_builtin: boolean
+  device_id: string
+  device_name: string
+  updated_at: string
 }
 
 const { t } = useI18n()
-const skills = ref<SkillItem[]>([])
-const open = ref(false)
-const form = ref({
-  slug: '',
-  name: '',
-  description: '',
-  category: 'engineering',
-  content_md: '---\nname: my-skill\ndescription: Skill description\n---\n\n# Instructions\n',
-})
+const loading = ref(false)
+const onlineNodes = ref(0)
+const skills = ref<SharedSkillItem[]>([])
+const activeScope = ref('')
+const keyword = ref('')
+
+const detailOpen = ref(false)
+const activeSkill = ref<SharedSkillItem | null>(null)
+const copiedMd = ref(false)
 
 async function loadSkills() {
-  const { data } = await api.get('/skills')
-  skills.value = data.items || []
+  loading.value = true
+  try {
+    const { data } = await api.get('/skills')
+    onlineNodes.value = data.online_nodes ?? 0
+    skills.value = data.items || []
+  } finally {
+    loading.value = false
+  }
 }
 
-async function createSkill() {
-  await api.post('/skills', form.value)
-  open.value = false
-  form.value.slug = ''
-  form.value.name = ''
-  form.value.description = ''
-  await loadSkills()
+const availableScopes = computed(() => {
+  const set = new Set<string>()
+  for (const s of skills.value) {
+    for (const sc of s.scopes || []) {
+      if (sc) set.add(sc)
+    }
+  }
+  return Array.from(set).sort()
+})
+
+const filteredSkills = computed(() => {
+  const kw = keyword.value.trim().toLowerCase()
+  return skills.value.filter((s) => {
+    if (activeScope.value && !(s.scopes || []).includes(activeScope.value)) return false
+    if (!kw) return true
+    return (
+      s.name.toLowerCase().includes(kw) ||
+      s.slug.toLowerCase().includes(kw) ||
+      s.description.toLowerCase().includes(kw)
+    )
+  })
+})
+
+function openDetail(item: SharedSkillItem) {
+  activeSkill.value = item
+  copiedMd.value = false
+  detailOpen.value = true
 }
 
-async function removeSkill(id: string) {
-  await api.delete(`/skills/${id}`)
-  await loadSkills()
+async function copySkillMd() {
+  if (!activeSkill.value?.content_md) return
+  await navigator.clipboard.writeText(activeSkill.value.content_md)
+  copiedMd.value = true
+  setTimeout(() => {
+    copiedMd.value = false
+  }, 1500)
+}
+
+function openBridgePairing() {
+  window.dispatchEvent(new CustomEvent('open-bridge-modal'))
 }
 
 onMounted(loadSkills)
@@ -61,64 +96,86 @@ onMounted(loadSkills)
 
 <template>
   <div class="max-w-5xl mx-auto w-full p-6 space-y-5">
-    <div class="flex items-center justify-between gap-4">
+    <!-- Top Header & Search -->
+    <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
         <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('nav.skills') }}</h1>
         <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ skills.length }}
+          {{ skills.length }} 已共享
         </span>
       </div>
 
-      <Dialog v-model:open="open">
-        <DialogTrigger as-child>
-          <Button size="sm" class="h-8 text-xs gap-1.5">
-            <Plus class="w-3.5 h-3.5" /> 新建技能
-          </Button>
-        </DialogTrigger>
-        <DialogContent class="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>新建技能</DialogTitle>
-          </DialogHeader>
-          <div class="space-y-3 py-1 text-xs">
-            <div class="grid grid-cols-2 gap-3">
-              <div class="space-y-1">
-                <Label class="text-xs">标识 (slug)</Label>
-                <Input v-model="form.slug" placeholder="code-review" class="font-mono" />
-              </div>
-              <div class="space-y-1">
-                <Label class="text-xs">名称</Label>
-                <Input v-model="form.name" placeholder="代码审查规范" />
-              </div>
-            </div>
-            <div class="grid grid-cols-2 gap-3">
-              <div class="space-y-1">
-                <Label class="text-xs">分类</Label>
-                <Input v-model="form.category" placeholder="engineering" class="font-mono" />
-              </div>
-              <div class="space-y-1">
-                <Label class="text-xs">简介（可选）</Label>
-                <Input v-model="form.description" placeholder="用途简述" />
-              </div>
-            </div>
-            <div class="space-y-1">
-              <Label class="text-xs">SKILL.md</Label>
-              <Textarea v-model="form.content_md" rows="8" class="font-mono text-xs" />
-            </div>
-          </div>
-          <DialogFooter>
-            <Button size="sm" :disabled="!form.slug.trim() || !form.name.trim()" @click="createSkill">
-              保存
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <div class="flex items-center gap-2">
+        <div class="relative w-56">
+          <Search class="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Input v-model="keyword" placeholder="搜索技能或描述" class="h-8 pl-8 text-xs" />
+        </div>
+        <Button variant="outline" size="sm" :disabled="loading" class="h-8 text-xs gap-1.5" @click="loadSkills">
+          <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
+          {{ t('common.refresh') }}
+        </Button>
+      </div>
     </div>
 
-    <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+    <!-- Scope Filter Pills -->
+    <div v-if="availableScopes.length > 0" class="flex flex-wrap items-center gap-1.5">
+      <button
+        type="button"
+        class="px-2.5 py-1 rounded-md text-xs font-medium border transition-colors"
+        :class="
+          activeScope === ''
+            ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+            : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
+        "
+        @click="activeScope = ''"
+      >
+        全部
+      </button>
+      <button
+        v-for="sc in availableScopes"
+        :key="sc"
+        type="button"
+        class="px-2.5 py-1 rounded-md text-xs font-mono border transition-colors"
+        :class="
+          activeScope === sc
+            ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+            : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
+        "
+        @click="activeScope = sc"
+      >
+        {{ sc }}
+      </button>
+    </div>
+
+    <!-- Offline / Empty States -->
+    <div
+      v-if="onlineNodes === 0 && !loading"
+      class="rounded-lg border border-dashed border-zinc-800 p-10 text-center space-y-3"
+    >
+      <Radio class="w-7 h-7 text-amber-400 mx-auto" />
+      <div class="text-xs text-zinc-400">当前无在线 Bridge 节点</div>
+      <Button size="sm" class="h-8 text-xs gap-1.5" @click="openBridgePairing">
+        <Plus class="w-3.5 h-3.5" />
+        接入 Bridge
+      </Button>
+    </div>
+
+    <div
+      v-else-if="filteredSkills.length === 0 && !loading"
+      class="rounded-lg border border-dashed border-zinc-800 p-10 text-center text-xs text-zinc-500"
+    >
+      暂无共享技能（可在电脑状态栏 Bee 图标的「共享技能权限」中勾选开放）
+    </div>
+
+    <!-- Shared Skills Grid -->
+    <div v-else class="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
       <div
-        v-for="s in skills"
+        v-for="s in filteredSkills"
         :key="s.id"
-        class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-2.5 flex flex-col justify-between"
+        role="button"
+        tabindex="0"
+        class="rounded-lg border border-zinc-800 bg-zinc-900/45 hover:border-amber-500/40 hover:bg-zinc-900/80 p-4 space-y-2.5 flex flex-col justify-between transition-colors"
+        @click="openDetail(s)"
       >
         <div class="space-y-2">
           <div class="flex items-start justify-between gap-2">
@@ -126,27 +183,87 @@ onMounted(loadSkills)
               <BookOpen class="w-4 h-4 text-amber-400 shrink-0" />
               <span class="font-semibold text-sm text-zinc-100 truncate">{{ s.name }}</span>
             </div>
-            <div class="flex items-center gap-1 shrink-0">
-              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">
-                {{ s.category }}
-              </span>
-              <button
-                v-if="!s.is_builtin"
-                type="button"
-                class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
-                @click="removeSkill(s.id)"
+            <div class="flex items-center gap-1 shrink-0 flex-wrap justify-end">
+              <span
+                v-for="sc in s.scopes"
+                :key="sc"
+                class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-amber-400"
               >
-                <Trash2 class="w-3.5 h-3.5" />
-              </button>
+                {{ sc }}
+              </span>
             </div>
           </div>
 
-          <div class="font-mono text-[11px] text-zinc-500">{{ s.slug }}</div>
-          <p v-if="s.description" class="text-xs text-zinc-400 line-clamp-2">{{ s.description }}</p>
+          <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-500">
+            <span class="truncate">{{ s.slug }}</span>
+            <span class="text-zinc-600 shrink-0">{{ s.device_name }}</span>
+          </div>
+
+          <p v-if="s.description" class="text-xs text-zinc-400 line-clamp-3 leading-relaxed">
+            {{ s.description }}
+          </p>
         </div>
 
-        <pre class="text-[11px] font-mono bg-zinc-950/80 border border-zinc-800/80 p-2.5 rounded max-h-24 overflow-hidden whitespace-pre-wrap text-zinc-400">{{ s.content_md }}</pre>
+        <div class="pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] font-mono text-zinc-500">
+          <span class="truncate">{{ s.location_scope === 'workspace' ? '项目技能' : '全局技能' }}</span>
+          <span v-if="s.files?.length" class="inline-flex items-center gap-1 text-zinc-400 shrink-0">
+            <FileCode2 class="w-3 h-3" />
+            {{ s.files.length }} 附属文件
+          </span>
+        </div>
       </div>
     </div>
+
+    <!-- SKILL.md Full Detail Dialog -->
+    <Dialog v-model:open="detailOpen">
+      <DialogContent class="sm:max-w-2xl max-h-[85vh] flex flex-col">
+        <DialogHeader>
+          <div class="flex items-center justify-between gap-2 pr-6">
+            <DialogTitle class="flex items-center gap-2 text-base truncate">
+              <BookOpen class="w-4 h-4 text-amber-400 shrink-0" />
+              <span class="truncate">{{ activeSkill?.name }}</span>
+              <span class="text-xs font-mono font-normal text-zinc-500">({{ activeSkill?.slug }})</span>
+            </DialogTitle>
+
+            <Button variant="secondary" size="sm" class="h-7 text-xs gap-1 shrink-0" @click="copySkillMd">
+              <Check v-if="copiedMd" class="w-3 h-3 text-emerald-400" />
+              <Copy v-else class="w-3 h-3" />
+              {{ copiedMd ? '已复制' : '复制 SKILL.md' }}
+            </Button>
+          </div>
+        </DialogHeader>
+
+        <div v-if="activeSkill" class="flex-1 min-h-0 overflow-y-auto space-y-3 py-1 text-xs">
+          <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono text-zinc-400">
+            <span
+              v-for="sc in activeSkill.scopes"
+              :key="sc"
+              class="px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-amber-300"
+            >
+              {{ sc }}
+            </span>
+            <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+              {{ activeSkill.device_name }}
+            </span>
+            <span v-if="activeSkill.skill_dir" class="inline-flex items-center gap-1 text-zinc-500 truncate">
+              <FolderOpen class="w-3 h-3 shrink-0" />
+              {{ activeSkill.skill_dir }}
+            </span>
+          </div>
+
+          <div v-if="activeSkill.files?.length" class="flex flex-wrap gap-1.5">
+            <span
+              v-for="f in activeSkill.files"
+              :key="f"
+              class="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
+            >
+              {{ f }}
+            </span>
+          </div>
+
+          <pre class="p-3.5 rounded-md bg-zinc-950 border border-zinc-800 text-xs font-mono whitespace-pre-wrap break-words text-zinc-200 leading-relaxed">{{ activeSkill.content_md }}</pre>
+        </div>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

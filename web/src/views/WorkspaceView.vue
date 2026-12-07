@@ -132,15 +132,10 @@ interface SkillSummary {
   id: string
   slug: string
   name: string
-}
-
-interface AgentSkillBinding {
-  id: string
-  skill_id: string
-  slug: string
-  name: string
-  sync_status: string
-  synced_path: string
+  description?: string
+  scopes?: string[]
+  device_id?: string
+  device_name?: string
 }
 
 interface FileEntry {
@@ -207,7 +202,8 @@ const newSched = ref({ name: '', cron_expr: '0 9 * * *', prompt: '', target_agen
 // Skills modal
 const skillDialogOpen = ref(false)
 const allSkills = ref<SkillSummary[]>([])
-const agentSkills = ref<AgentSkillBinding[]>([])
+const syncedSkillSlugs = ref<Record<string, string>>({})
+const syncingSkillId = ref('')
 
 // Mount Session modal (device-free aggregated session pool)
 const addDialogOpen = ref(false)
@@ -746,21 +742,23 @@ async function removeSchedule(id: string) {
 
 async function openAgentSkills() {
   if (!selectedAgent.value) return
-  const { data } = await api.get(`/agents/${selectedAgent.value.id}/skills`)
-  agentSkills.value = data.items || []
+  const { data } = await api.get('/skills')
+  allSkills.value = data.items || []
   skillDialogOpen.value = true
 }
 
-async function toggleSkill(skillId: string) {
-  if (!selectedAgent.value) return
-  const existing = agentSkills.value.find((s) => s.skill_id === skillId)
-  if (existing) {
-    await api.delete(`/agents/${selectedAgent.value.id}/skills/${skillId}`)
-  } else {
-    await api.post(`/agents/${selectedAgent.value.id}/skills`, { skill_id: skillId })
+async function syncSharedSkillToSeat(sk: SkillSummary) {
+  if (!selectedAgent.value || !sk.device_id) return
+  syncingSkillId.value = sk.id
+  try {
+    const { data } = await api.post(`/agents/${selectedAgent.value.id}/skills/sync-shared`, {
+      source_device_id: sk.device_id,
+      slug: sk.slug,
+    })
+    syncedSkillSlugs.value[`${selectedAgent.value.id}:${sk.slug}`] = data.synced_path || 'synced'
+  } finally {
+    syncingSkillId.value = ''
   }
-  const { data } = await api.get(`/agents/${selectedAgent.value.id}/skills`)
-  agentSkills.value = data.items || []
 }
 
 onMounted(async () => {
@@ -1628,34 +1626,42 @@ onUnmounted(() => {
       </DialogContent>
     </Dialog>
 
-    <!-- Agent Skills Dialog -->
+    <!-- Agent Skills Dialog (Sync Bridge-Shared Skills to Seat Working Dir) -->
     <Dialog v-model:open="skillDialogOpen">
-      <DialogContent class="sm:max-w-md">
+      <DialogContent class="sm:max-w-md max-h-[80vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>技能装配 (@{{ selectedAgent?.slug }})</DialogTitle>
+          <DialogTitle>同步共享技能 (@{{ selectedAgent?.slug }})</DialogTitle>
         </DialogHeader>
-        <div class="space-y-2 py-1">
+        <div class="flex-1 overflow-y-auto space-y-2 py-1">
+          <div v-if="allSkills.length === 0" class="text-xs text-zinc-500 text-center py-6">
+            暂无在线 Bridge 共享技能
+          </div>
           <div
             v-for="sk in allSkills"
             :key="sk.id"
-            class="flex items-center justify-between border border-zinc-800 rounded-md p-2.5 text-xs bg-zinc-900/50"
+            class="flex items-center justify-between gap-2 border border-zinc-800 rounded-md p-2.5 text-xs bg-zinc-900/50"
           >
-            <div>
-              <div class="font-medium text-zinc-100">{{ sk.name }}</div>
-              <div class="text-[11px] text-zinc-500 font-mono">
+            <div class="min-w-0">
+              <div class="font-medium text-zinc-100 truncate">{{ sk.name }}</div>
+              <div class="text-[11px] text-zinc-500 font-mono truncate">
                 {{ sk.slug }}
-                <span v-if="agentSkills.find((b) => b.skill_id === sk.id)" class="text-amber-400 ml-1">
-                  {{ agentSkills.find((b) => b.skill_id === sk.id)?.sync_status }}
-                </span>
+                <span v-if="sk.device_name" class="text-zinc-600 ml-1">({{ sk.device_name }})</span>
               </div>
             </div>
             <Button
               size="sm"
-              class="h-7 text-xs"
-              :variant="agentSkills.some((b) => b.skill_id === sk.id) ? 'secondary' : 'default'"
-              @click="toggleSkill(sk.id)"
+              class="h-7 text-xs shrink-0"
+              :disabled="syncingSkillId === sk.id || !selectedAgent?.working_dir"
+              :variant="syncedSkillSlugs[`${selectedAgent?.id}:${sk.slug}`] ? 'secondary' : 'default'"
+              @click="syncSharedSkillToSeat(sk)"
             >
-              {{ agentSkills.some((b) => b.skill_id === sk.id) ? '卸载' : '装配' }}
+              {{
+                syncingSkillId === sk.id
+                  ? '同步中...'
+                  : syncedSkillSlugs[`${selectedAgent?.id}:${sk.slug}`]
+                    ? '已同步'
+                    : '同步到目录'
+              }}
             </Button>
           </div>
         </div>

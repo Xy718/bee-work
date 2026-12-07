@@ -22,18 +22,28 @@ class BridgeRuntimeStatus:
     providers_report: list[dict[str, Any]] = field(default_factory=list)
 
 
-def _render_status_html(status: dict[str, Any], sessions: list[dict[str, Any]]) -> str:
+def _escape_html(raw: str) -> str:
+    return (raw or "").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _render_status_html(
+    status: dict[str, Any],
+    sessions: list[dict[str, Any]],
+    skills: list[dict[str, Any]],
+) -> str:
     conn = "在线" if status["connected"] else "离线"
     conn_color = "#10b981" if status["connected"] else "#ef4444"
-    mode = status["config"].get("session_share_mode") or "all"
-    shared_count = sum(1 for s in sessions if s.get("shared"))
+    sess_mode = status["config"].get("session_share_mode") or "all"
+    skill_mode = status["config"].get("skill_share_mode") or "all"
+    shared_sess_count = sum(1 for s in sessions if s.get("shared"))
+    shared_skill_count = sum(1 for sk in skills if sk.get("shared"))
 
     session_rows = []
     for s in sessions:
         sid = str(s.get("external_session_id") or "")
-        prov = str(s.get("provider_id") or "")
-        title = str(s.get("title") or sid[:8]).replace("<", "&lt;").replace(">", "&gt;")
-        cwd = str(s.get("working_dir") or "").replace("<", "&lt;").replace(">", "&gt;")
+        prov = _escape_html(str(s.get("provider_id") or ""))
+        title = _escape_html(str(s.get("title") or sid[:8]))
+        cwd = _escape_html(str(s.get("working_dir") or ""))
         checked = "checked" if s.get("shared") else ""
         session_rows.append(
             f"""<tr>
@@ -43,8 +53,23 @@ def _render_status_html(status: dict[str, Any], sessions: list[dict[str, Any]]) 
               <td class="mono">#{sid[:8]}</td>
             </tr>"""
         )
-
     sessions_body = "".join(session_rows) or '<tr><td colspan="4" class="empty">白名单目录下暂无本地会话</td></tr>'
+
+    skill_rows = []
+    for sk in skills:
+        slug = _escape_html(str(sk.get("slug") or ""))
+        name = _escape_html(str(sk.get("name") or slug))
+        desc = _escape_html(str(sk.get("description") or ""))
+        scopes = ", ".join(_escape_html(str(x)) for x in (sk.get("scopes") or []))
+        checked = "checked" if sk.get("shared") else ""
+        skill_rows.append(
+            f"""<tr>
+              <td><input type="checkbox" {checked} onchange="toggleSkill('{slug}', this.checked)" /></td>
+              <td><span class="tag">{scopes or 'local'}</span></td>
+              <td><div class="title">{name} <span class="mono" style="color:#71717a;">({slug})</span></div><div class="sub">{desc}</div></td>
+            </tr>"""
+        )
+    skills_body = "".join(skill_rows) or '<tr><td colspan="3" class="empty">未扫描到本机 SKILL.md 技能</td></tr>'
 
     return f"""<!doctype html>
 <html lang="zh-CN">
@@ -52,22 +77,22 @@ def _render_status_html(status: dict[str, Any], sessions: list[dict[str, Any]]) 
 <meta charset="utf-8" />
 <title>bee-bridge 本地控制面板</title>
 <style>
-  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0a0a0b; color: #f4f4f5; max-width: 860px; margin: 32px auto; padding: 0 18px; }}
+  body {{ font-family: -apple-system, BlinkMacSystemFont, sans-serif; background: #0a0a0b; color: #f4f4f5; max-width: 880px; margin: 32px auto; padding: 0 18px 48px; }}
   .header {{ display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid #27272a; padding-bottom: 14px; }}
   .badge {{ display: inline-block; padding: 2px 10px; border-radius: 6px; color: #0a0a0b; font-weight: 600; font-size: 12px; background: {conn_color}; }}
   .card {{ background: #141416; border: 1px solid #27272a; border-radius: 8px; padding: 16px; margin-top: 16px; }}
   .meta {{ font-size: 12px; color: #a1a1aa; display: flex; gap: 18px; flex-wrap: wrap; }}
   code, .mono {{ font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #d4d4d8; }}
-  .toolbar {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; }}
+  .toolbar {{ display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; gap: 12px; flex-wrap: wrap; }}
   select {{ background: #18181b; color: #f4f4f5; border: 1px solid #3f3f46; border-radius: 6px; padding: 5px 10px; font-size: 12px; }}
   table {{ width: 100%; border-collapse: collapse; }}
-  th, td {{ text-align: left; border-bottom: 1px solid #222226; padding: 9px 6px; font-size: 13px; }}
+  th, td {{ text-align: left; border-bottom: 1px solid #222226; padding: 9px 6px; font-size: 13px; vertical-align: top; }}
   th {{ color: #71717a; font-size: 11px; font-weight: 500; }}
   .tag {{ background: #27272a; color: #fbbf24; padding: 2px 7px; border-radius: 4px; font-family: monospace; font-size: 11px; }}
   .title {{ color: #f4f4f5; font-weight: 500; }}
-  .sub {{ color: #71717a; font-family: monospace; font-size: 11px; margin-top: 2px; }}
+  .sub {{ color: #71717a; font-size: 12px; margin-top: 2px; line-height: 1.4; }}
   .empty {{ text-align: center; color: #71717a; padding: 24px; }}
-  input[type="checkbox"] {{ accent-color: #f59e0b; width: 15px; height: 15px; cursor: pointer; }}
+  input[type="checkbox"] {{ accent-color: #f59e0b; width: 15px; height: 15px; cursor: pointer; margin-top: 2px; }}
 </style>
 </head>
 <body>
@@ -90,16 +115,33 @@ def _render_status_html(status: dict[str, Any], sessions: list[dict[str, Any]]) 
     <div class="toolbar">
       <div>
         <strong style="font-size:14px;">允许作为工蜂分享到蜂巢的本机 Session</strong>
-        <span class="mono" style="color:#fbbf24;margin-left:8px;">{shared_count} / {len(sessions)} 已分享</span>
+        <span class="mono" style="color:#fbbf24;margin-left:8px;">{shared_sess_count} / {len(sessions)} 已分享</span>
       </div>
-      <select onchange="setShareMode(this.value)">
-        <option value="all" {'selected' if mode == 'all' else ''}>默认分享白名单目录下全部会话</option>
-        <option value="allowlist" {'selected' if mode == 'allowlist' else ''}>仅分享手动勾选的会话</option>
+      <select onchange="setSessionShareMode(this.value)">
+        <option value="all" {'selected' if sess_mode == 'all' else ''}>默认分享白名单目录下全部会话</option>
+        <option value="allowlist" {'selected' if sess_mode == 'allowlist' else ''}>仅分享手动勾选的会话</option>
       </select>
     </div>
     <table>
       <thead><tr><th style="width:42px;">分享</th><th style="width:90px;">Agent</th><th>会话摘要与目录</th><th style="width:95px;">ID</th></tr></thead>
       <tbody>{sessions_body}</tbody>
+    </table>
+  </div>
+
+  <div class="card">
+    <div class="toolbar">
+      <div>
+        <strong style="font-size:14px;">允许共享到蜂巢的本机 Skill</strong>
+        <span class="mono" style="color:#fbbf24;margin-left:8px;">{shared_skill_count} / {len(skills)} 已共享</span>
+      </div>
+      <select onchange="setSkillShareMode(this.value)">
+        <option value="all" {'selected' if skill_mode == 'all' else ''}>默认共享本机全部技能</option>
+        <option value="allowlist" {'selected' if skill_mode == 'allowlist' else ''}>仅共享手动勾选的技能</option>
+      </select>
+    </div>
+    <table>
+      <thead><tr><th style="width:42px;">共享</th><th style="width:120px;">归属环境</th><th>技能名称与说明</th></tr></thead>
+      <tbody>{skills_body}</tbody>
     </table>
   </div>
 
@@ -112,8 +154,24 @@ async function toggleSession(provider_id, external_session_id, shared) {{
   }});
   location.reload();
 }}
-async function setShareMode(mode) {{
+async function setSessionShareMode(mode) {{
   await fetch('/api/local/sessions/share', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ mode }})
+  }});
+  location.reload();
+}}
+async function toggleSkill(slug, shared) {{
+  await fetch('/api/local/skills/share', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ slug, shared }})
+  }});
+  location.reload();
+}}
+async function setSkillShareMode(mode) {{
+  await fetch('/api/local/skills/share', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
     body: JSON.stringify({{ mode }})
@@ -132,29 +190,34 @@ class LocalStatusServer:
         state: BridgeRuntimeStatus,
         on_refresh_probe: Callable[[], Awaitable[None]] | None = None,
         list_all_local_sessions: Callable[[], list[dict[str, Any]]] | None = None,
+        list_all_local_skills: Callable[[], list[dict[str, Any]]] | None = None,
         config_path: Path = DEFAULT_CONFIG_PATH,
     ) -> None:
         self._config = config
         self._state = state
         self._on_refresh_probe = on_refresh_probe
         self._list_all_local_sessions = list_all_local_sessions
+        self._list_all_local_skills = list_all_local_skills
         self._config_path = config_path
         self._server: asyncio.Server | None = None
 
     def get_sessions_with_share_state(self) -> list[dict[str, Any]]:
         if self._list_all_local_sessions is None:
             return []
-        raw_items = self._list_all_local_sessions()
         out: list[dict[str, Any]] = []
-        for item in raw_items:
+        for item in self._list_all_local_sessions():
             pid = str(item.get("provider_id") or "")
             sid = str(item.get("external_session_id") or "")
-            out.append(
-                {
-                    **item,
-                    "shared": self._config.is_session_shared(pid, sid),
-                }
-            )
+            out.append({**item, "shared": self._config.is_session_shared(pid, sid)})
+        return out
+
+    def get_skills_with_share_state(self) -> list[dict[str, Any]]:
+        if self._list_all_local_skills is None:
+            return []
+        out: list[dict[str, Any]] = []
+        for item in self._list_all_local_skills():
+            slug = str(item.get("slug") or "")
+            out.append({**item, "shared": self._config.is_skill_shared(slug)})
         return out
 
     def snapshot(self) -> dict[str, Any]:
@@ -165,6 +228,7 @@ class LocalStatusServer:
             "active_turns": self._state.active_turns,
             "providers_report": self._state.providers_report,
             "local_sessions": self.get_sessions_with_share_state()[:20],
+            "local_skills": self.get_skills_with_share_state()[:40],
             "config": serialize_config_summary(self._config),
         }
 
@@ -218,12 +282,8 @@ class LocalStatusServer:
             return
 
         if method == "GET" and path == "/api/local/sessions":
-            items = self.get_sessions_with_share_state()
             resp_body = json.dumps(
-                {
-                    "mode": self._config.session_share_mode,
-                    "items": items,
-                },
+                {"mode": self._config.session_share_mode, "items": self.get_sessions_with_share_state()},
                 ensure_ascii=False,
             ).encode("utf-8")
             await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
@@ -233,11 +293,7 @@ class LocalStatusServer:
             try:
                 payload = json.loads(body_bytes.decode("utf-8") or "{}")
                 if payload.get("mode") in ("all", "allowlist"):
-                    new_mode = str(payload["mode"])
-                    if new_mode == "allowlist" and self._config.session_share_mode != "allowlist":
-                        # 首次切到白名单模式时若列表为空，保持空或按传入初始化
-                        pass
-                    self._config.session_share_mode = new_mode
+                    self._config.session_share_mode = str(payload["mode"])
                 if payload.get("external_session_id"):
                     self._config.set_session_shared(
                         str(payload.get("provider_id") or ""),
@@ -246,11 +302,36 @@ class LocalStatusServer:
                     )
                 save_config(self._config, self._config_path)
                 resp_body = json.dumps(
-                    {
-                        "ok": True,
-                        "mode": self._config.session_share_mode,
-                        "items": self.get_sessions_with_share_state(),
-                    },
+                    {"ok": True, "mode": self._config.session_share_mode, "items": self.get_sessions_with_share_state()},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
+            except Exception as exc:
+                resp_body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                await self._write_http(writer, "400 Bad Request", "application/json", resp_body)
+            return
+
+        if method == "GET" and path == "/api/local/skills":
+            resp_body = json.dumps(
+                {"mode": self._config.skill_share_mode, "items": self.get_skills_with_share_state()},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
+            return
+
+        if method == "POST" and path == "/api/local/skills/share":
+            try:
+                payload = json.loads(body_bytes.decode("utf-8") or "{}")
+                if payload.get("mode") in ("all", "allowlist"):
+                    self._config.skill_share_mode = str(payload["mode"])
+                if payload.get("slug"):
+                    self._config.set_skill_shared(
+                        str(payload["slug"]),
+                        bool(payload.get("shared", True)),
+                    )
+                save_config(self._config, self._config_path)
+                resp_body = json.dumps(
+                    {"ok": True, "mode": self._config.skill_share_mode, "items": self.get_skills_with_share_state()},
                     ensure_ascii=False,
                 ).encode("utf-8")
                 await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
@@ -276,7 +357,11 @@ class LocalStatusServer:
             await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
             return
 
-        html = _render_status_html(self.snapshot(), self.get_sessions_with_share_state()).encode("utf-8")
+        html = _render_status_html(
+            self.snapshot(),
+            self.get_sessions_with_share_state(),
+            self.get_skills_with_share_state(),
+        ).encode("utf-8")
         await self._write_http(writer, "200 OK", "text/html; charset=utf-8", html)
 
     async def _write_http(

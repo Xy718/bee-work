@@ -7,6 +7,7 @@ from bee_bridge.config import BridgeConfig
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.session_store import ClaudeJsonlSessionAdapter, CodexJsonlSessionAdapter
 from bee_bridge.session_watcher import SessionWatchManager
+from bee_bridge.skill_store import discover_local_skills
 
 
 def test_claude_and_codex_session_discovery_respects_allowed_roots(tmp_path: Path):
@@ -250,3 +251,50 @@ def test_bridge_session_share_permissions():
     assert cfg.is_session_shared("claude", "s2") is False
     cfg.set_session_shared("claude", "s2", True)
     assert cfg.is_session_shared("claude", "s2") is True
+
+
+def test_local_skill_discovery_follows_symlinks_and_respects_sharing(tmp_path: Path):
+    real_skill_store = tmp_path / "real_skills" / "ego-browser"
+    real_skill_store.mkdir(parents=True)
+    (real_skill_store / "SKILL.md").write_text(
+        "---\nname: ego-browser\ndescription: Browser automation skill\n---\n\n# Steps\nOpen page.\n",
+        encoding="utf-8",
+    )
+    scripts_dir = real_skill_store / "scripts"
+    scripts_dir.mkdir()
+    (scripts_dir / "helper.py").write_text("print('ok')\n", encoding="utf-8")
+
+    # Symlink into custom skill dir + nested .system skill dir
+    link_root = tmp_path / "custom_skills"
+    link_root.mkdir()
+    (link_root / "ego-browser").symlink_to(real_skill_store, target_is_directory=True)
+
+    nested_sys = link_root / ".system" / "review-agent"
+    nested_sys.mkdir(parents=True)
+    (nested_sys / "SKILL.md").write_text(
+        "---\nname: review-agent\ndescription: Code review helper\n---\n\n# Review\n",
+        encoding="utf-8",
+    )
+
+    ws_root = tmp_path / "empty_ws"
+    ws_root.mkdir()
+    cfg = BridgeConfig(
+        server_url="http://127.0.0.1:4510",
+        token="t",
+        allowed_roots=[str(ws_root)],
+        extra_skill_dirs=[str(link_root)],
+    )
+    reg = ProviderRegistry(cfg)
+    for p in reg.list_providers():
+        p.global_skill_dirs = []
+
+    found = discover_local_skills(cfg, reg, shared_only=True)
+    slugs = [s.slug for s in found]
+    assert slugs == ["ego-browser", "review-agent"]
+    assert found[0].description == "Browser automation skill"
+    assert "scripts/helper.py" in found[0].files
+
+    # Hide ego-browser via bridge sharing permission
+    cfg.set_skill_shared("ego-browser", False)
+    filtered = discover_local_skills(cfg, reg, shared_only=True)
+    assert [s.slug for s in filtered] == ["review-agent"]

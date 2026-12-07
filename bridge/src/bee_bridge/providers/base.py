@@ -14,7 +14,8 @@ class ProviderProfile:
     provider_id: str
     display_name: str
     description: str
-    skill_dir_rel: str  # 例如 ".claude/skills" 或 ".agents/skills"
-    resume_cmd_template: str = ""  # 例如 "claude --resume {session_id}"
+    skill_dir_rel: str  # 项目内相对技能路径，如 ".claude/skills" 或 ".agents/skills"
+    global_skill_dirs: list[str] = field(default_factory=list)  # 宿主全局技能目录列表
+    resume_cmd_template: str = ""
     session_adapter: SessionStoreAdapter | None = None
     drivers: list[AgentDriver] = field(default_factory=list)

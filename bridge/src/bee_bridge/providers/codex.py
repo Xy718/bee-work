@@ -149,6 +149,7 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
         display_name="Codex",
         description="OpenAI Codex CLI / App",
         skill_dir_rel=".agents/skills",
+        global_skill_dirs=["~/.codex/skills", "~/.agents/skills"],
         resume_cmd_template="codex resume {session_id}",
         session_adapter=CodexJsonlSessionAdapter(),
         drivers=[cli_driver, rpc_driver, ext_driver],

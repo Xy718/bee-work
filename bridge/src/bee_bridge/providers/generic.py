@@ -49,5 +49,6 @@ def build_custom_provider(custom: CustomProviderConfig, config: BridgeConfig) ->
         display_name=custom.display_name,
         description="Custom Personal Agent Provider",
         skill_dir_rel=custom.skill_dir_rel,
+        global_skill_dirs=list(custom.global_skill_dirs),
         drivers=drivers,
     )

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -10,6 +12,7 @@ from app.core.auth import AuthContext, require_auth
 from app.core.database import get_db
 from app.models.agent import AgentProfile
 from app.models.base import utc_now
+from app.models.device import BridgeDevice
 from app.models.skill import AgentSkill, Skill
 
 router = APIRouter(tags=["skills"])
@@ -28,28 +31,68 @@ class BindAgentSkillRequest(BaseModel):
     skill_id: str
 
 
+class SyncSharedSkillRequest(BaseModel):
+    source_device_id: str
+    slug: str
+
+
 @router.get("/skills")
 async def list_skills(
     _ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    rows = (
-        await db.execute(select(Skill).where(Skill.deleted_at.is_(None)).order_by(Skill.is_builtin.desc(), Skill.created_at.desc()))
-    ).scalars().all()
+    """聚合所有在线 Bridge 允许共享的本机真实 SKILL.md 技能列表。"""
+    stmt = select(BridgeDevice).where(BridgeDevice.deleted_at.is_(None)).order_by(BridgeDevice.created_at.asc())
+    all_devices = (await db.execute(stmt)).scalars().all()
+    online_devices = [d for d in all_devices if bridge_hub.is_online(d.id)]
+
+    async def _fetch_from_device(dev: BridgeDevice) -> list[dict]:
+        try:
+            resp = await bridge_hub.call_rpc(
+                dev.id,
+                "skill.list",
+                {"include_content": True},
+                timeout=10.0,
+            )
+        except Exception:
+            return []
+        if not resp.get("ok"):
+            return []
+        out: list[dict] = []
+        for item in resp.get("items") or []:
+            if not isinstance(item, dict):
+                continue
+            slug = str(item.get("slug") or "")
+            if not slug:
+                continue
+            scopes = list(item.get("scopes") or [])
+            out.append(
+                {
+                    "id": f"{dev.id}:{slug}",
+                    "slug": slug,
+                    "name": str(item.get("name") or slug),
+                    "description": str(item.get("description") or ""),
+                    "category": scopes[0] if scopes else "local",
+                    "scopes": scopes,
+                    "location_scope": str(item.get("location_scope") or "global"),
+                    "skill_dir": str(item.get("skill_dir") or ""),
+                    "files": list(item.get("files") or []),
+                    "content_md": str(item.get("content_md") or ""),
+                    "device_id": dev.id,
+                    "device_name": dev.name,
+                    "updated_at": str(item.get("updated_at") or ""),
+                    "is_shared": True,
+                }
+            )
+        return out
+
+    groups = await asyncio.gather(*(_fetch_from_device(d) for d in online_devices))
+    shared_items = [sk for g in groups for sk in g]
+    shared_items.sort(key=lambda x: (x["slug"].lower(), x["device_name"].lower()))
+
     return {
-        "items": [
-            {
-                "id": s.id,
-                "slug": s.slug,
-                "name": s.name,
-                "description": s.description,
-                "category": s.category,
-                "content_md": s.content_md,
-                "scripts": s.scripts or {},
-                "is_builtin": s.is_builtin,
-            }
-            for s in rows
-        ]
+        "online_nodes": len(online_devices),
+        "items": shared_items,
     }
 
 
@@ -94,6 +137,64 @@ async def delete_skill(
     return {"ok": True}
 
 
+@router.post("/agents/{agent_id}/skills/sync-shared")
+async def sync_shared_skill_to_agent(
+    agent_id: str,
+    payload: SyncSharedSkillRequest,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """将某台 Bridge 共享出来的本机技能同步写入目标工蜂的工作目录原生技能路径。"""
+    agent = (
+        await db.execute(select(AgentProfile).where(AgentProfile.id == agent_id, AgentProfile.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+    if not agent.device_id or not bridge_hub.is_online(agent.device_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Target bridge is offline")
+    if not agent.working_dir:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Target agent has no working_dir")
+    if not bridge_hub.is_online(payload.source_device_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Source bridge is offline")
+
+    src_resp = await bridge_hub.call_rpc(
+        payload.source_device_id,
+        "skill.list",
+        {"slug": payload.slug, "include_content": True},
+        timeout=10.0,
+    )
+    items = src_resp.get("items") or []
+    if not src_resp.get("ok") or not items:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Shared skill not found on source bridge")
+
+    src_skill = items[0]
+    sync_res = await bridge_hub.call_rpc(
+        agent.device_id,
+        "skill.sync",
+        {
+            "provider_id": agent.provider_id,
+            "working_dir": agent.working_dir,
+            "skills": [
+                {
+                    "slug": src_skill["slug"],
+                    "content_md": src_skill.get("content_md") or "",
+                    "scripts": src_skill.get("scripts") or {},
+                }
+            ],
+        },
+        timeout=12.0,
+    )
+    if not sync_res.get("ok"):
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(sync_res.get("error") or "Sync failed"))
+
+    synced = (sync_res.get("result") or {}).get("synced") or []
+    return {
+        "ok": True,
+        "slug": src_skill["slug"],
+        "synced_path": synced[0]["path"] if synced else "",
+    }
+
+
 @router.get("/agents/{agent_id}/skills")
 async def list_agent_skills(
     agent_id: str,
@@ -125,120 +226,3 @@ async def list_agent_skills(
             for b, s in bindings
         ]
     }
-
-
-@router.post("/agents/{agent_id}/skills")
-async def bind_agent_skill(
-    agent_id: str,
-    payload: BindAgentSkillRequest,
-    _ctx: AuthContext = Depends(require_auth),
-    db: AsyncSession = Depends(get_db),
-):
-    agent = (
-        await db.execute(select(AgentProfile).where(AgentProfile.id == agent_id, AgentProfile.deleted_at.is_(None)))
-    ).scalar_one_or_none()
-    skill = (
-        await db.execute(select(Skill).where(Skill.id == payload.skill_id, Skill.deleted_at.is_(None)))
-    ).scalar_one_or_none()
-    if not agent or not skill:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent or skill not found")
-
-    binding = (
-        await db.execute(
-            select(AgentSkill).where(
-                AgentSkill.agent_profile_id == agent.id,
-                AgentSkill.skill_id == skill.id,
-                AgentSkill.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if binding is None:
-        binding = AgentSkill(agent_profile_id=agent.id, skill_id=skill.id, sync_status="pending")
-        db.add(binding)
-        await db.commit()
-        await db.refresh(binding)
-
-    if agent.device_id and bridge_hub.is_online(agent.device_id) and agent.working_dir:
-        try:
-            res = await bridge_hub.call_rpc(
-                agent.device_id,
-                "skill.sync",
-                {
-                    "provider_id": agent.provider_id,
-                    "working_dir": agent.working_dir,
-                    "skills": [
-                        {
-                            "slug": skill.slug,
-                            "content_md": skill.content_md,
-                            "scripts": skill.scripts or {},
-                        }
-                    ],
-                },
-            )
-            if res.get("ok"):
-                synced_items = (res.get("result") or {}).get("synced") or []
-                binding.sync_status = "synced"
-                binding.synced_path = synced_items[0]["path"] if synced_items else ""
-                binding.last_synced_at = utc_now()
-                binding.sync_error = ""
-            else:
-                binding.sync_status = "error"
-                binding.sync_error = str(res.get("error") or "Sync failed")
-        except Exception as exc:
-            binding.sync_status = "error"
-            binding.sync_error = str(exc)
-        await db.commit()
-
-    return {
-        "id": binding.id,
-        "skill_id": skill.id,
-        "slug": skill.slug,
-        "sync_status": binding.sync_status,
-        "synced_path": binding.synced_path,
-        "sync_error": binding.sync_error,
-    }
-
-
-@router.delete("/agents/{agent_id}/skills/{skill_id}")
-async def unbind_agent_skill(
-    agent_id: str,
-    skill_id: str,
-    _ctx: AuthContext = Depends(require_auth),
-    db: AsyncSession = Depends(get_db),
-):
-    agent = (
-        await db.execute(select(AgentProfile).where(AgentProfile.id == agent_id, AgentProfile.deleted_at.is_(None)))
-    ).scalar_one_or_none()
-    skill = (
-        await db.execute(select(Skill).where(Skill.id == skill_id, Skill.deleted_at.is_(None)))
-    ).scalar_one_or_none()
-    binding = (
-        await db.execute(
-            select(AgentSkill).where(
-                AgentSkill.agent_profile_id == agent_id,
-                AgentSkill.skill_id == skill_id,
-                AgentSkill.deleted_at.is_(None),
-            )
-        )
-    ).scalar_one_or_none()
-    if not binding:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Skill binding not found")
-
-    if agent and skill and agent.device_id and bridge_hub.is_online(agent.device_id) and agent.working_dir:
-        try:
-            await bridge_hub.call_rpc(
-                agent.device_id,
-                "skill.sync",
-                {
-                    "provider_id": agent.provider_id,
-                    "working_dir": agent.working_dir,
-                    "skills": [],
-                    "remove_slugs": [skill.slug],
-                },
-            )
-        except Exception:
-            pass
-
-    binding.deleted_at = utc_now()
-    await db.commit()
-    return {"ok": True}

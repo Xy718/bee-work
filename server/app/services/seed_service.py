@@ -3,6 +3,7 @@ from __future__ import annotations
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.base import utc_now
 from app.models.skill import Skill
 from app.models.workspace import WorkspaceTemplate
 
@@ -132,12 +133,14 @@ BUILTIN_TEMPLATES = [
 
 
 async def ensure_seed_data(db: AsyncSession) -> None:
-    for sk in BUILTIN_SKILLS:
-        existing = (
-            await db.execute(select(Skill).where(Skill.slug == sk["slug"], Skill.deleted_at.is_(None)))
-        ).scalar_one_or_none()
-        if existing is None:
-            db.add(Skill(**sk, is_builtin=True))
+    # 清理早期遗留的内置演示技能（技能统一改由在线 Bridge 共享本机真实 SKILL.md）
+    legacy_builtins = (
+        await db.execute(select(Skill).where(Skill.is_builtin.is_(True), Skill.deleted_at.is_(None)))
+    ).scalars().all()
+    if legacy_builtins:
+        now = utc_now()
+        for sk in legacy_builtins:
+            sk.deleted_at = now
 
     for tpl in BUILTIN_TEMPLATES:
         existing = (
