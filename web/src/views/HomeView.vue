@@ -354,6 +354,7 @@ onUnmounted(() => {
           ref="hiveRef"
           :workspaces="workspaces"
           :selected-workspace-id="selectedWorkspaceId"
+          :safe-inset-right="selectedWorkspace ? 300 : 0"
           @select-floor="onSelectFloorFrom3D"
           @enter-floor="enterWorkspace"
           @create-floor="createOpen = true"

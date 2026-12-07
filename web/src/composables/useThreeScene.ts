@@ -5,6 +5,7 @@ export interface ThreeSceneState {
   scene: THREE.Scene
   camera: THREE.PerspectiveCamera
   renderer: Ref<THREE.WebGLRenderer | null>
+  setCenterOffset: (offsetX: number, offsetY?: number) => void
   addToLoop: (fn: (delta: number) => void) => void
   removeFromLoop: (fn: (delta: number) => void) => void
   dispose: () => void
@@ -12,7 +13,11 @@ export interface ThreeSceneState {
 
 export function useThreeScene(
   containerRef: Ref<HTMLElement | null>,
-  options?: { cameraPos?: [number, number, number]; fov?: number },
+  options?: {
+    cameraPos?: [number, number, number]
+    fov?: number
+    centerOffset?: [number, number]
+  },
 ) {
   const scene = new THREE.Scene()
   const fov = options?.fov ?? 50
@@ -20,6 +25,9 @@ export function useThreeScene(
   const cameraPos = options?.cameraPos ?? [0, 8, 10]
   camera.position.set(...cameraPos)
   camera.lookAt(0, 0, 0)
+
+  let viewOffsetX = options?.centerOffset?.[0] ?? 0
+  let viewOffsetY = options?.centerOffset?.[1] ?? 0
 
   const rendererRef = shallowRef<THREE.WebGLRenderer | null>(null)
   const clock = new THREE.Clock()
@@ -36,6 +44,28 @@ export function useThreeScene(
     loopCallbacks.delete(fn)
   }
 
+  function applyCameraProjection(w: number, h: number) {
+    if (w <= 0 || h <= 0) return
+    const clampedX = Math.max(-w * 0.28, Math.min(w * 0.28, viewOffsetX))
+    const clampedY = Math.max(-h * 0.28, Math.min(h * 0.28, viewOffsetY))
+    if (Math.abs(clampedX) > 0.5 || Math.abs(clampedY) > 0.5) {
+      camera.setViewOffset(w, h, clampedX, clampedY, w, h)
+    } else {
+      camera.clearViewOffset()
+      camera.aspect = w / h
+      camera.updateProjectionMatrix()
+    }
+  }
+
+  function setCenterOffset(offsetX: number, offsetY = 0) {
+    viewOffsetX = offsetX
+    viewOffsetY = offsetY
+    const el = containerRef.value
+    if (!el) return
+    applyCameraProjection(el.clientWidth, el.clientHeight)
+    rendererRef.value?.render(scene, camera)
+  }
+
   function loop() {
     if (disposed) return
     animationId = requestAnimationFrame(loop)
@@ -50,8 +80,7 @@ export function useThreeScene(
     const w = el.clientWidth
     const h = el.clientHeight
     if (w === 0 || h === 0) return
-    camera.aspect = w / h
-    camera.updateProjectionMatrix()
+    applyCameraProjection(w, h)
     rendererRef.value.setSize(w, h)
     rendererRef.value.render(scene, camera)
   }
@@ -68,8 +97,7 @@ export function useThreeScene(
     el.appendChild(renderer.domElement)
     rendererRef.value = renderer
 
-    camera.aspect = el.clientWidth / el.clientHeight
-    camera.updateProjectionMatrix()
+    applyCameraProjection(el.clientWidth, el.clientHeight)
 
     ro = new ResizeObserver(resize)
     ro.observe(el)
@@ -109,6 +137,7 @@ export function useThreeScene(
     scene,
     camera,
     renderer: rendererRef,
+    setCenterOffset,
     addToLoop,
     removeFromLoop,
     dispose,

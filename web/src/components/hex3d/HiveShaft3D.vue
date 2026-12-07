@@ -40,6 +40,7 @@ export interface HiveWorkspaceFloor {
 const props = defineProps<{
   workspaces: HiveWorkspaceFloor[]
   selectedWorkspaceId: string | null
+  safeInsetRight?: number
 }>()
 
 const emit = defineEmits<{
@@ -49,14 +50,27 @@ const emit = defineEmits<{
 }>()
 
 const FOV = 42
+const CALLOUT_OPTICAL_BIAS_PX = 20
 const containerRef = ref<HTMLElement | null>(null)
 const autoRotateEnabled = ref(true)
 const initialView = hiveOverviewCamera(Math.max(props.workspaces.length, 4), FOV)
 
-const { scene, camera, renderer, addToLoop } = useThreeScene(containerRef, {
+function computeOpticalOffsetX(): number {
+  return (props.safeInsetRight ?? 0) * 0.5 + CALLOUT_OPTICAL_BIAS_PX
+}
+
+const { scene, camera, renderer, setCenterOffset, addToLoop } = useThreeScene(containerRef, {
   cameraPos: initialView.camPos,
   fov: FOV,
+  centerOffset: [computeOpticalOffsetX(), 0],
 })
+
+watch(
+  () => props.safeInsetRight,
+  () => {
+    setCenterOffset(computeOpticalOffsetX(), 0)
+  },
+)
 
 scene.background = new THREE.Color(0x0a0a0b)
 scene.fog = new THREE.FogExp2(0x0a0a0b, 0.003)
