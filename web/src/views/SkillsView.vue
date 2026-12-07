@@ -3,16 +3,13 @@ import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { BookOpen, Plus, Trash2 } from 'lucide-vue-next'
 import { api } from '@/services/api'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -63,80 +60,93 @@ onMounted(loadSkills)
 </script>
 
 <template>
-  <div class="max-w-6xl mx-auto w-full p-6 space-y-6">
+  <div class="max-w-5xl mx-auto w-full p-6 space-y-5">
     <div class="flex items-center justify-between gap-4">
-      <div>
-        <h1 class="text-2xl font-semibold tracking-tight">{{ t('nav.skills') }}</h1>
-        <p class="text-sm text-muted-foreground">
-          标准 `SKILL.md` 技能库，可一键下发同步到电脑端对应个人 Agent 原生技能目录
-        </p>
+      <div class="flex items-center gap-2.5">
+        <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('nav.skills') }}</h1>
+        <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+          {{ skills.length }}
+        </span>
       </div>
+
       <Dialog v-model:open="open">
         <DialogTrigger as-child>
-          <Button size="sm" class="gap-1.5">
-            <Plus class="w-4 h-4" /> 新建技能
+          <Button size="sm" class="h-8 text-xs gap-1.5">
+            <Plus class="w-3.5 h-3.5" /> 新建技能
           </Button>
         </DialogTrigger>
-        <DialogContent class="max-w-xl">
+        <DialogContent class="sm:max-w-lg">
           <DialogHeader>
-            <DialogTitle>创建 SKILL.md 技能</DialogTitle>
-            <DialogDescription>同步到工位时会自动写入对应工作目录的原生技能文件夹。</DialogDescription>
+            <DialogTitle>新建技能</DialogTitle>
           </DialogHeader>
-          <div class="space-y-3 py-2 text-sm">
+          <div class="space-y-3 py-1 text-xs">
             <div class="grid grid-cols-2 gap-3">
               <div class="space-y-1">
-                <Label>Slug</Label>
-                <Input v-model="form.slug" placeholder="例如 code-review" />
+                <Label class="text-xs">标识 (slug)</Label>
+                <Input v-model="form.slug" placeholder="code-review" class="font-mono" />
               </div>
               <div class="space-y-1">
-                <Label>名称</Label>
-                <Input v-model="form.name" placeholder="例如 代码审查规范" />
+                <Label class="text-xs">名称</Label>
+                <Input v-model="form.name" placeholder="代码审查规范" />
               </div>
             </div>
             <div class="grid grid-cols-2 gap-3">
               <div class="space-y-1">
-                <Label>分类</Label>
-                <Input v-model="form.category" placeholder="engineering" />
+                <Label class="text-xs">分类</Label>
+                <Input v-model="form.category" placeholder="engineering" class="font-mono" />
               </div>
               <div class="space-y-1">
-                <Label>简介</Label>
-                <Input v-model="form.description" placeholder="简短说明技能用途" />
+                <Label class="text-xs">简介（可选）</Label>
+                <Input v-model="form.description" placeholder="用途简述" />
               </div>
             </div>
             <div class="space-y-1">
-              <Label>SKILL.md 内容</Label>
+              <Label class="text-xs">SKILL.md</Label>
               <Textarea v-model="form.content_md" rows="8" class="font-mono text-xs" />
             </div>
           </div>
           <DialogFooter>
-            <Button @click="createSkill" :disabled="!form.slug.trim() || !form.name.trim()">保存技能</Button>
+            <Button size="sm" :disabled="!form.slug.trim() || !form.name.trim()" @click="createSkill">
+              保存
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
 
-    <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
-      <Card v-for="s in skills" :key="s.id">
-        <CardHeader class="pb-2">
+    <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+      <div
+        v-for="s in skills"
+        :key="s.id"
+        class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-2.5 flex flex-col justify-between"
+      >
+        <div class="space-y-2">
           <div class="flex items-start justify-between gap-2">
-            <div class="flex items-center gap-2">
-              <BookOpen class="w-4 h-4 text-primary" />
-              <CardTitle class="text-base">{{ s.name }}</CardTitle>
+            <div class="flex items-center gap-2 min-w-0">
+              <BookOpen class="w-4 h-4 text-amber-400 shrink-0" />
+              <span class="font-semibold text-sm text-zinc-100 truncate">{{ s.name }}</span>
             </div>
-            <div class="flex items-center gap-1">
-              <Badge variant="outline">{{ s.category }}</Badge>
-              <Button v-if="!s.is_builtin" variant="ghost" size="sm" @click="removeSkill(s.id)" class="h-7 w-7 p-0 text-destructive">
+            <div class="flex items-center gap-1 shrink-0">
+              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-400">
+                {{ s.category }}
+              </span>
+              <button
+                v-if="!s.is_builtin"
+                type="button"
+                class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
+                @click="removeSkill(s.id)"
+              >
                 <Trash2 class="w-3.5 h-3.5" />
-              </Button>
+              </button>
             </div>
           </div>
-          <CardDescription class="font-mono text-xs">{{ s.slug }}</CardDescription>
-        </CardHeader>
-        <CardContent class="space-y-2">
-          <p class="text-sm text-muted-foreground">{{ s.description }}</p>
-          <pre class="text-xs bg-muted/60 p-2 rounded max-h-28 overflow-hidden whitespace-pre-wrap">{{ s.content_md }}</pre>
-        </CardContent>
-      </Card>
+
+          <div class="font-mono text-[11px] text-zinc-500">{{ s.slug }}</div>
+          <p v-if="s.description" class="text-xs text-zinc-400 line-clamp-2">{{ s.description }}</p>
+        </div>
+
+        <pre class="text-[11px] font-mono bg-zinc-950/80 border border-zinc-800/80 p-2.5 rounded max-h-24 overflow-hidden whitespace-pre-wrap text-zinc-400">{{ s.content_md }}</pre>
+      </div>
     </div>
   </div>
 </template>

@@ -1,27 +1,21 @@
 export default {
   app: {
     name: 'bee-work',
-    subtitle: 'Personal Agent Cyber Workspace',
   },
   nav: {
-    workspaces: 'Workspaces',
-    devices: 'Devices & Bridge',
+    workspaces: 'Hive',
+    devices: 'Devices',
     skills: 'Skills',
-    usage: 'Usage Ledger',
+    usage: 'Usage',
     logout: 'Sign Out',
-    localBypass: 'Local Bypass Mode',
+    localBypass: 'Local',
   },
   auth: {
     title: 'Sign in to bee-work',
-    subtitle: 'Remote access detected. Please sign in to continue.',
     username: 'Username',
     password: 'Password',
     submit: 'Sign In',
-    invalid: 'Invalid username or password',
-    mustChangePassword: 'Please update your initial password',
-    newPassword: 'New Password',
-    oldPassword: 'Current Password',
-    savePassword: 'Update Password',
+    invalid: 'Invalid credentials',
   },
   common: {
     loading: 'Loading...',

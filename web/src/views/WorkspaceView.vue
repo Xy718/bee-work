@@ -4,17 +4,16 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
   BookOpen,
-  Bot,
   Clock,
   FileText,
   FolderOpen,
+  Hexagon,
   LayoutGrid,
   MessageSquare,
   Play,
   Plus,
   Save,
   Send,
-  Sparkles,
   Square,
   Trash2,
 } from 'lucide-vue-next'
@@ -30,7 +29,6 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -115,17 +113,14 @@ const activeTab = ref('chat')
 const chatInput = ref('')
 const streamingBuffers = ref<Record<string, { text: string; thoughts: string }>>({})
 
-// Blackboard
 const blackboardText = ref('')
 const blackboardVersion = ref(1)
 const savingBb = ref(false)
 
-// Tasks
 const tasks = ref<TaskItem[]>([])
 const newTaskTitle = ref('')
 const newTaskAssignee = ref('')
 
-// Files
 const browseDeviceId = ref('')
 const browsePath = ref('')
 const fileEntries = ref<FileEntry[]>([])
@@ -133,11 +128,9 @@ const previewContent = ref('')
 const previewPath = ref('')
 const fileError = ref('')
 
-// Schedules
 const schedules = ref<ScheduleItem[]>([])
 const newSched = ref({ name: '', cron_expr: '0 9 * * *', prompt: '', target_agent_id: '' })
 
-// Skills modal for selected agent
 const skillDialogOpen = ref(false)
 const allSkills = ref<SkillSummary[]>([])
 const agentSkills = ref<AgentSkillBinding[]>([])
@@ -406,22 +399,29 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex-1 flex flex-col h-[calc(100vh-3.5rem)] overflow-hidden">
-    <div class="h-12 border-b px-4 flex items-center justify-between bg-card shrink-0">
-      <div class="flex items-center gap-3">
-        <Button variant="ghost" size="sm" @click="router.push('/')" class="gap-1">
-          <ArrowLeft class="w-4 h-4" /> 返回
-        </Button>
-        <span class="font-semibold text-sm">{{ workspaceName || '赛博办公室' }}</span>
-        <Badge variant="outline">{{ agents.length }} 工位</Badge>
+  <div class="flex-1 flex flex-col h-[calc(100vh-3rem)] overflow-hidden bg-[#0a0a0b]">
+    <div class="h-11 border-b border-zinc-800/80 px-4 flex items-center justify-between bg-zinc-950 shrink-0">
+      <div class="flex items-center gap-2.5">
+        <button
+          type="button"
+          class="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
+          title="返回蜂巢"
+          @click="router.push('/')"
+        >
+          <ArrowLeft class="w-4 h-4" />
+        </button>
+        <span class="font-semibold text-sm text-zinc-100">{{ workspaceName || '工作区' }}</span>
+        <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+          {{ agents.length }} 工位
+        </span>
       </div>
-      <Button size="sm" @click="openCreateAt({ q: 1, r: 0 })" class="gap-1.5">
-        <Plus class="w-4 h-4" /> 添加 AI 员工
+      <Button size="sm" class="h-7 text-xs gap-1" @click="openCreateAt({ q: 1, r: 0 })">
+        <Plus class="w-3.5 h-3.5" /> 新增工位
       </Button>
     </div>
 
-    <div class="flex-1 grid lg:grid-cols-[1.2fr_1fr] min-h-0">
-      <div class="p-3 bg-slate-950/95 flex flex-col min-h-0">
+    <div class="flex-1 grid lg:grid-cols-[1.15fr_1fr] min-h-0">
+      <div class="p-2.5 bg-[#0a0a0b] flex flex-col min-h-0">
         <HexWorkspace3D
           :agents="agents"
           :selected-agent-id="selectedAgent?.id || null"
@@ -431,147 +431,177 @@ onUnmounted(() => {
         />
       </div>
 
-      <div class="border-l flex flex-col min-h-0 bg-background">
+      <div class="border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/80">
         <Tabs v-model="activeTab" class="flex-1 flex flex-col min-h-0">
-          <div class="border-b px-3 pt-2 shrink-0">
-            <TabsList class="w-full justify-start">
+          <div class="border-b border-zinc-800/80 px-3 py-1.5 shrink-0">
+            <TabsList class="w-full justify-start bg-zinc-900/80">
               <TabsTrigger value="chat" class="gap-1.5 text-xs">
-                <MessageSquare class="w-3.5 h-3.5" /> 群聊
+                <MessageSquare class="w-3.5 h-3.5" /> 对话
               </TabsTrigger>
               <TabsTrigger value="blackboard" class="gap-1.5 text-xs">
                 <FileText class="w-3.5 h-3.5" /> 黑板
               </TabsTrigger>
               <TabsTrigger value="tasks" class="gap-1.5 text-xs">
-                <LayoutGrid class="w-3.5 h-3.5" /> 看板
+                <LayoutGrid class="w-3.5 h-3.5" /> 任务
               </TabsTrigger>
               <TabsTrigger value="files" class="gap-1.5 text-xs">
                 <FolderOpen class="w-3.5 h-3.5" /> 文件
               </TabsTrigger>
               <TabsTrigger value="schedules" class="gap-1.5 text-xs">
-                <Clock class="w-3.5 h-3.5" /> 巡检
+                <Clock class="w-3.5 h-3.5" /> 定时
               </TabsTrigger>
             </TabsList>
           </div>
 
           <TabsContent value="chat" class="flex-1 flex flex-col min-h-0 m-0">
-            <div v-if="selectedAgent" class="px-4 py-2 border-b bg-muted/30 flex items-center justify-between text-xs">
+            <div
+              v-if="selectedAgent"
+              class="px-3.5 py-2 border-b border-zinc-800/80 bg-zinc-900/50 flex items-center justify-between text-xs"
+            >
               <div class="flex items-center gap-2">
-                <Bot class="w-4 h-4 text-primary" />
-                <span class="font-medium">{{ selectedAgent.display_name }}</span>
-                <Badge variant="secondary">{{ selectedAgent.provider_id }}</Badge>
-                <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'">
+                <Hexagon class="w-3.5 h-3.5 text-amber-400" />
+                <span class="font-medium text-zinc-100">{{ selectedAgent.display_name }}</span>
+                <span class="text-[11px] font-mono text-zinc-400">{{ selectedAgent.provider_id }}</span>
+                <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-5">
                   {{ selectedAgent.runtime_state }}
                 </Badge>
               </div>
               <div class="flex items-center gap-1">
-                <Button variant="outline" size="sm" @click="openAgentSkills" class="h-7 px-2 text-xs gap-1">
+                <Button variant="outline" size="sm" class="h-6 px-2 text-xs gap-1" @click="openAgentSkills">
                   <BookOpen class="w-3 h-3" /> 技能
                 </Button>
                 <Button
                   v-if="selectedAgent.runtime_state === 'thinking' || selectedAgent.runtime_state === 'tool_running'"
                   variant="destructive"
                   size="sm"
+                  class="h-6 px-2 text-xs gap-1"
                   @click="cancelTurn(selectedAgent.id)"
-                  class="h-7 px-2 text-xs gap-1"
                 >
                   <Square class="w-3 h-3" /> 停止
                 </Button>
-                <Button variant="ghost" size="sm" @click="removeAgent(selectedAgent.id)" class="h-7 px-2 text-destructive">
+                <button
+                  type="button"
+                  class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
+                  @click="removeAgent(selectedAgent.id)"
+                >
                   <Trash2 class="w-3.5 h-3.5" />
-                </Button>
+                </button>
               </div>
             </div>
 
-            <div class="flex-1 overflow-y-auto p-4 space-y-3">
-              <div v-for="m in messages" :key="m.id" class="rounded-lg border p-3 text-sm space-y-1 bg-card">
-                <div class="flex items-center justify-between text-xs text-muted-foreground">
-                  <span class="font-medium text-foreground">{{ m.sender_name }}</span>
-                  <span v-if="m.meta?.provider_id">{{ m.meta.provider_id }} / {{ m.meta.driver_id || 'auto' }}</span>
+            <div class="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+              <div
+                v-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0"
+                class="h-full flex items-center justify-center text-xs text-zinc-500"
+              >
+                暂无对话
+              </div>
+
+              <div
+                v-for="m in messages"
+                :key="m.id"
+                class="rounded-md border p-3 text-sm space-y-1.5"
+                :class="
+                  m.sender_type === 'user'
+                    ? 'border-amber-500/25 bg-amber-500/5'
+                    : 'border-zinc-800/90 bg-zinc-900/70'
+                "
+              >
+                <div class="flex items-center justify-between text-xs text-zinc-500">
+                  <span class="font-medium text-zinc-200">{{ m.sender_name }}</span>
+                  <span v-if="m.meta?.provider_id" class="font-mono text-[11px]">
+                    {{ m.meta.provider_id }}
+                  </span>
                 </div>
-                <details v-if="m.meta?.thoughts" class="text-xs text-muted-foreground bg-muted/40 rounded p-2">
-                  <summary class="cursor-pointer">思考过程</summary>
-                  <pre class="whitespace-pre-wrap mt-1">{{ m.meta.thoughts }}</pre>
+                <details v-if="m.meta?.thoughts" class="text-xs text-zinc-400 bg-zinc-950/70 rounded p-2 border border-zinc-800/70">
+                  <summary class="cursor-pointer select-none">思考过程</summary>
+                  <pre class="whitespace-pre-wrap mt-1.5 font-mono text-[11px]">{{ m.meta.thoughts }}</pre>
                 </details>
-                <div class="whitespace-pre-wrap leading-relaxed">{{ m.content }}</div>
+                <div class="whitespace-pre-wrap leading-relaxed text-zinc-100">{{ m.content }}</div>
               </div>
 
               <div
                 v-for="(buf, aid) in streamingBuffers"
                 :key="aid"
-                class="rounded-lg border border-primary/40 p-3 text-sm space-y-1 bg-primary/5"
+                class="rounded-md border border-amber-500/40 p-3 text-sm space-y-1 bg-amber-500/5"
               >
-                <div class="text-xs text-primary font-medium flex items-center gap-1.5">
-                  <Sparkles class="w-3.5 h-3.5 animate-pulse" />
-                  {{ agents.find((a) => a.id === aid)?.display_name || 'Agent' }} 正在输出...
+                <div class="text-xs text-amber-400 font-medium flex items-center gap-1.5">
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                  {{ agents.find((a) => a.id === aid)?.display_name || 'Agent' }}
                 </div>
-                <div class="whitespace-pre-wrap text-xs text-muted-foreground" v-if="buf.thoughts">{{ buf.thoughts }}</div>
-                <div class="whitespace-pre-wrap">{{ buf.text }}</div>
+                <div v-if="buf.thoughts" class="whitespace-pre-wrap text-xs text-zinc-400 font-mono">{{ buf.thoughts }}</div>
+                <div class="whitespace-pre-wrap text-zinc-100">{{ buf.text }}</div>
               </div>
             </div>
 
-            <div class="border-t p-3 space-y-2 shrink-0 bg-card">
-              <div class="flex flex-wrap gap-1.5">
+            <div class="border-t border-zinc-800/80 p-3 space-y-2 shrink-0 bg-zinc-950">
+              <div v-if="agents.length" class="flex flex-wrap gap-1">
                 <button
                   v-for="a in agents"
                   :key="a.id"
                   type="button"
+                  class="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300 transition-colors"
                   @click="insertMention(a.slug)"
-                  class="text-xs px-2 py-0.5 rounded bg-muted hover:bg-accent transition-colors"
                 >
                   @{{ a.slug }}
                 </button>
               </div>
-              <form @submit.prevent="sendMessage" class="flex gap-2">
-                <Input v-model="chatInput" placeholder="输入指令或 @指定员工，例如 @coder 请检查测试" />
-                <Button type="submit" size="sm" class="gap-1.5 shrink-0">
-                  <Send class="w-4 h-4" /> 发送
+              <form class="flex gap-2" @submit.prevent="sendMessage">
+                <Input v-model="chatInput" placeholder="输入指令，支持 @工位" class="h-8 text-xs" />
+                <Button type="submit" size="sm" class="h-8 px-3 text-xs gap-1 shrink-0">
+                  <Send class="w-3.5 h-3.5" /> 发送
                 </Button>
               </form>
             </div>
           </TabsContent>
 
-          <TabsContent value="blackboard" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3">
+          <TabsContent value="blackboard" class="flex-1 flex flex-col min-h-0 m-0 p-3.5 space-y-2.5">
             <div class="flex items-center justify-between">
-              <span class="text-xs text-muted-foreground">版本号 v{{ blackboardVersion }}（所有 AI 员工执行前自动读取）</span>
-              <Button size="sm" @click="saveBlackboard" :disabled="savingBb" class="gap-1.5">
-                <Save class="w-3.5 h-3.5" /> 保存黑板
+              <span class="text-xs font-mono text-zinc-500">v{{ blackboardVersion }}</span>
+              <Button size="sm" :disabled="savingBb" class="h-7 text-xs gap-1" @click="saveBlackboard">
+                <Save class="w-3.5 h-3.5" /> 保存
               </Button>
             </div>
             <Textarea v-model="blackboardText" class="flex-1 font-mono text-xs min-h-[300px]" />
           </TabsContent>
 
-          <TabsContent value="tasks" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3 overflow-y-auto">
-            <form @submit.prevent="createTask" class="flex gap-2">
-              <Input v-model="newTaskTitle" placeholder="新增协作任务标题" />
-              <select v-model="newTaskAssignee" class="h-9 rounded-md border bg-background px-2 text-xs">
+          <TabsContent value="tasks" class="flex-1 flex flex-col min-h-0 m-0 p-3.5 space-y-3 overflow-y-auto">
+            <form class="flex gap-2" @submit.prevent="createTask">
+              <Input v-model="newTaskTitle" placeholder="新增任务" class="h-8 text-xs" />
+              <select v-model="newTaskAssignee" class="h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200">
                 <option value="">未指派</option>
                 <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
               </select>
-              <Button type="submit" size="sm">添加</Button>
+              <Button type="submit" size="sm" class="h-8 text-xs">添加</Button>
             </form>
+            <div v-if="tasks.length === 0" class="text-xs text-zinc-500 text-center py-8">暂无任务</div>
             <div class="space-y-2">
-              <div v-for="tk in tasks" :key="tk.id" class="border rounded-lg p-3 text-sm flex items-center justify-between gap-2">
-                <div class="space-y-1">
-                  <div class="font-medium">{{ tk.title }}</div>
-                  <div class="text-xs text-muted-foreground flex items-center gap-2">
-                    <Badge variant="outline">{{ tk.status }}</Badge>
+              <div
+                v-for="tk in tasks"
+                :key="tk.id"
+                class="border border-zinc-800 rounded-md p-2.5 text-xs flex items-center justify-between gap-2 bg-zinc-900/50"
+              >
+                <div class="space-y-1 min-w-0">
+                  <div class="font-medium text-zinc-100 truncate">{{ tk.title }}</div>
+                  <div class="text-[11px] text-zinc-500 flex items-center gap-2">
+                    <span class="font-mono">{{ tk.status }}</span>
                     <span v-if="tk.assignee_agent_id">
-                      指派: {{ agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || '-' }}
+                      {{ agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || '-' }}
                     </span>
                   </div>
                 </div>
-                <div class="flex items-center gap-1">
+                <div class="flex items-center gap-1.5 shrink-0">
                   <select
                     :value="tk.status"
+                    class="h-7 rounded border border-zinc-800 bg-zinc-900 px-1.5 text-xs text-zinc-200"
                     @change="setTaskStatus(tk.id, ($event.target as HTMLSelectElement).value)"
-                    class="h-7 rounded border bg-background px-1.5 text-xs"
                   >
                     <option value="todo">todo</option>
                     <option value="in_progress">in_progress</option>
                     <option value="review">review</option>
                     <option value="done">done</option>
                   </select>
-                  <Button size="sm" variant="secondary" @click="dispatchTask(tk.id)" class="h-7 px-2 text-xs gap-1">
+                  <Button size="sm" variant="secondary" class="h-7 px-2 text-xs gap-1" @click="dispatchTask(tk.id)">
                     <Play class="w-3 h-3" /> 派发
                   </Button>
                 </div>
@@ -579,58 +609,70 @@ onUnmounted(() => {
             </div>
           </TabsContent>
 
-          <TabsContent value="files" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3 overflow-y-auto">
+          <TabsContent value="files" class="flex-1 flex flex-col min-h-0 m-0 p-3.5 space-y-3 overflow-y-auto">
             <div class="flex gap-2">
-              <select v-model="browseDeviceId" class="h-9 rounded-md border bg-background px-2 text-xs">
-                <option value="">选择在线设备</option>
-                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
+              <select v-model="browseDeviceId" class="h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200">
+                <option value="">选择设备</option>
+                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }}</option>
               </select>
-              <Input v-model="browsePath" placeholder="输入设备授权目录路径" class="text-xs" />
-              <Button size="sm" @click="loadFiles()">浏览</Button>
+              <Input v-model="browsePath" placeholder="目录路径" class="h-8 text-xs font-mono" />
+              <Button size="sm" class="h-8 text-xs" @click="loadFiles()">浏览</Button>
             </div>
             <p v-if="fileError" class="text-xs text-destructive">{{ fileError }}</p>
-            <div class="grid gap-1 text-xs">
+            <div class="grid gap-0.5 text-xs">
               <button
                 v-for="entry in fileEntries"
                 :key="entry.path"
                 type="button"
+                class="text-left px-2.5 py-1.5 rounded hover:bg-zinc-900 flex items-center justify-between font-mono"
                 @click="openEntry(entry)"
-                class="text-left px-2.5 py-1.5 rounded hover:bg-muted flex items-center justify-between"
               >
-                <span class="truncate">{{ entry.is_dir ? '[DIR] ' : '' }}{{ entry.name }}</span>
-                <span class="text-muted-foreground">{{ entry.is_dir ? '' : `${entry.size} B` }}</span>
+                <span class="truncate text-zinc-200">{{ entry.is_dir ? `${entry.name}/` : entry.name }}</span>
+                <span class="text-zinc-500 text-[11px]">{{ entry.is_dir ? '' : `${entry.size} B` }}</span>
               </button>
             </div>
-            <div v-if="previewPath" class="border rounded-lg p-3 space-y-1 bg-muted/30">
-              <div class="text-xs font-mono text-muted-foreground truncate">{{ previewPath }}</div>
-              <pre class="text-xs overflow-x-auto max-h-60 whitespace-pre-wrap">{{ previewContent }}</pre>
+            <div v-if="previewPath" class="border border-zinc-800 rounded-md p-3 space-y-1.5 bg-zinc-900/60">
+              <div class="text-[11px] font-mono text-zinc-400 truncate">{{ previewPath }}</div>
+              <pre class="text-xs font-mono overflow-x-auto max-h-60 whitespace-pre-wrap text-zinc-200">{{ previewContent }}</pre>
             </div>
           </TabsContent>
 
-          <TabsContent value="schedules" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3 overflow-y-auto">
-            <form @submit.prevent="createSchedule" class="space-y-2 border rounded-lg p-3 bg-muted/20">
+          <TabsContent value="schedules" class="flex-1 flex flex-col min-h-0 m-0 p-3.5 space-y-3 overflow-y-auto">
+            <form class="space-y-2 border border-zinc-800 rounded-md p-3 bg-zinc-900/40" @submit.prevent="createSchedule">
               <div class="grid grid-cols-2 gap-2">
-                <Input v-model="newSched.name" placeholder="巡检名称，如每日代码巡检" class="text-xs" />
-                <Input v-model="newSched.cron_expr" placeholder="Cron 如 0 9 * * *" class="text-xs font-mono" />
+                <Input v-model="newSched.name" placeholder="任务名称" class="h-8 text-xs" />
+                <Input v-model="newSched.cron_expr" placeholder="0 9 * * *" class="h-8 text-xs font-mono" />
               </div>
               <div class="flex gap-2">
-                <Input v-model="newSched.prompt" placeholder="定时触发指令" class="text-xs" />
-                <select v-model="newSched.target_agent_id" class="h-9 rounded-md border bg-background px-2 text-xs">
-                  <option value="">默认协调员</option>
+                <Input v-model="newSched.prompt" placeholder="触发指令" class="h-8 text-xs" />
+                <select v-model="newSched.target_agent_id" class="h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200">
+                  <option value="">协调员</option>
                   <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
                 </select>
-                <Button type="submit" size="sm">新增</Button>
+                <Button type="submit" size="sm" class="h-8 text-xs">新增</Button>
               </div>
             </form>
+            <div v-if="schedules.length === 0" class="text-xs text-zinc-500 text-center py-8">暂无定时任务</div>
             <div class="space-y-2">
-              <div v-for="s in schedules" :key="s.id" class="border rounded-lg p-3 text-xs flex items-center justify-between">
-                <div class="space-y-1">
-                  <div class="font-medium text-sm">{{ s.name }} <span class="font-mono text-xs text-muted-foreground">({{ s.cron_expr }})</span></div>
-                  <div class="text-muted-foreground">{{ s.prompt }}</div>
+              <div
+                v-for="s in schedules"
+                :key="s.id"
+                class="border border-zinc-800 rounded-md p-2.5 text-xs flex items-center justify-between bg-zinc-900/50"
+              >
+                <div class="space-y-0.5 min-w-0">
+                  <div class="font-medium text-zinc-100">
+                    {{ s.name }}
+                    <span class="font-mono text-[11px] text-zinc-500 ml-1.5">{{ s.cron_expr }}</span>
+                  </div>
+                  <div class="text-zinc-400 truncate">{{ s.prompt }}</div>
                 </div>
-                <Button variant="ghost" size="sm" @click="removeSchedule(s.id)" class="text-destructive">
-                  <Trash2 class="w-4 h-4" />
-                </Button>
+                <button
+                  type="button"
+                  class="p-1.5 rounded text-zinc-500 hover:text-red-400 transition-colors"
+                  @click="removeSchedule(s.id)"
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                </button>
               </div>
             </div>
           </TabsContent>
@@ -639,33 +681,32 @@ onUnmounted(() => {
     </div>
 
     <Dialog v-model:open="addDialogOpen">
-      <DialogContent class="max-w-lg">
+      <DialogContent class="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>添加 AI 员工工位 ({{ newAgent.hex_q }}, {{ newAgent.hex_r }})</DialogTitle>
-          <DialogDescription>从在线电脑设备中选择个人 Agent 产品并绑定本地工作目录。</DialogDescription>
+          <DialogTitle>新增工位 ({{ newAgent.hex_q }}, {{ newAgent.hex_r }})</DialogTitle>
         </DialogHeader>
-        <div class="grid gap-3 py-2 text-sm">
+        <div class="grid gap-3 py-1 text-xs">
           <div class="grid grid-cols-2 gap-3">
             <div class="space-y-1">
-              <Label>显示名称</Label>
-              <Input v-model="newAgent.display_name" placeholder="例如 架构师 Claude" />
+              <Label class="text-xs">名称</Label>
+              <Input v-model="newAgent.display_name" placeholder="架构师 Claude" />
             </div>
             <div class="space-y-1">
-              <Label>唯一标识 (slug)</Label>
-              <Input v-model="newAgent.slug" placeholder="例如 architect" />
+              <Label class="text-xs">标识 (slug)</Label>
+              <Input v-model="newAgent.slug" placeholder="architect" class="font-mono" />
             </div>
           </div>
           <div class="space-y-1">
-            <Label>绑定设备 (bee-bridge)</Label>
-            <select v-model="newAgent.device_id" class="w-full h-9 rounded-md border bg-background px-3 text-sm">
-              <option value="">暂不绑定设备</option>
+            <Label class="text-xs">设备</Label>
+            <select v-model="newAgent.device_id" class="w-full h-9 rounded-md border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100">
+              <option value="">不绑定</option>
               <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
             </select>
           </div>
           <div class="grid grid-cols-2 gap-3">
             <div class="space-y-1">
-              <Label>个人 Agent 产品</Label>
-              <select v-model="newAgent.provider_id" class="w-full h-9 rounded-md border bg-background px-3 text-sm">
+              <Label class="text-xs">Agent 产品</Label>
+              <select v-model="newAgent.provider_id" class="w-full h-9 rounded-md border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100">
                 <option v-for="p in availableProviders" :key="p.provider_id" :value="p.provider_id">
                   {{ p.display_name }} ({{ p.available ? '就绪' : '未就绪' }})
                 </option>
@@ -675,9 +716,9 @@ onUnmounted(() => {
               </select>
             </div>
             <div class="space-y-1">
-              <Label>指定 Driver 通道（可选）</Label>
-              <select v-model="newAgent.driver_id" class="w-full h-9 rounded-md border bg-background px-3 text-sm">
-                <option value="">自动选择可用通道</option>
+              <Label class="text-xs">通道</Label>
+              <select v-model="newAgent.driver_id" class="w-full h-9 rounded-md border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100">
+                <option value="">自动</option>
                 <option v-for="dr in selectedProviderObj?.drivers || []" :key="dr.driver_id" :value="dr.driver_id">
                   {{ dr.driver_id }} ({{ dr.status }})
                 </option>
@@ -685,39 +726,45 @@ onUnmounted(() => {
             </div>
           </div>
           <div class="space-y-1">
-            <Label>本地工作目录 (working_dir)</Label>
-            <Input v-model="newAgent.working_dir" placeholder="/Users/you/workspace/project" />
+            <Label class="text-xs">工作目录</Label>
+            <Input v-model="newAgent.working_dir" placeholder="/Users/you/workspace/project" class="font-mono" />
           </div>
           <div class="space-y-1">
-            <Label>角色设定 (System Prompt)</Label>
-            <Textarea v-model="newAgent.system_prompt" rows="3" placeholder="描述该员工的职责、输出风格与协作边界" />
+            <Label class="text-xs">系统提示词</Label>
+            <Textarea v-model="newAgent.system_prompt" rows="3" placeholder="角色职责与约束" />
           </div>
         </div>
         <DialogFooter>
-          <Button @click="submitNewAgent" :disabled="!newAgent.slug.trim() || !newAgent.display_name.trim()">创建工位</Button>
+          <Button size="sm" :disabled="!newAgent.slug.trim() || !newAgent.display_name.trim()" @click="submitNewAgent">
+            创建
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
 
     <Dialog v-model:open="skillDialogOpen">
-      <DialogContent>
+      <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>工位技能装配 ({{ selectedAgent?.display_name }})</DialogTitle>
-          <DialogDescription>勾选技能后将自动同步至该设备工作目录的原生技能路径。</DialogDescription>
+          <DialogTitle>技能装配 ({{ selectedAgent?.display_name }})</DialogTitle>
         </DialogHeader>
-        <div class="space-y-2 py-2">
-          <div v-for="sk in allSkills" :key="sk.id" class="flex items-center justify-between border rounded-lg p-2.5 text-sm">
+        <div class="space-y-2 py-1">
+          <div
+            v-for="sk in allSkills"
+            :key="sk.id"
+            class="flex items-center justify-between border border-zinc-800 rounded-md p-2.5 text-xs bg-zinc-900/50"
+          >
             <div>
-              <div class="font-medium">{{ sk.name }}</div>
-              <div class="text-xs text-muted-foreground font-mono">
+              <div class="font-medium text-zinc-100">{{ sk.name }}</div>
+              <div class="text-[11px] text-zinc-500 font-mono">
                 {{ sk.slug }}
-                <span v-if="agentSkills.find((b) => b.skill_id === sk.id)">
-                  ({{ agentSkills.find((b) => b.skill_id === sk.id)?.sync_status }})
+                <span v-if="agentSkills.find((b) => b.skill_id === sk.id)" class="text-amber-400 ml-1">
+                  {{ agentSkills.find((b) => b.skill_id === sk.id)?.sync_status }}
                 </span>
               </div>
             </div>
             <Button
               size="sm"
+              class="h-7 text-xs"
               :variant="agentSkills.some((b) => b.skill_id === sk.id) ? 'secondary' : 'default'"
               @click="toggleSkill(sk.id)"
             >

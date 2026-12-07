@@ -2,9 +2,8 @@
 import { ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { Lock } from 'lucide-vue-next'
+import { Hexagon } from 'lucide-vue-next'
 import { useAuthStore } from '@/stores/auth'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Button } from '@/components/ui/button'
@@ -33,31 +32,31 @@ async function handleLogin() {
 </script>
 
 <template>
-  <div class="flex-1 flex items-center justify-center p-6">
-    <Card class="w-full max-w-md">
-      <CardHeader class="space-y-1">
-        <div class="w-10 h-10 rounded-xl bg-primary/10 text-primary flex items-center justify-center mb-2">
-          <Lock class="w-5 h-5" />
+  <div class="flex-1 flex items-center justify-center p-6 bg-[#0a0a0b]">
+    <div class="w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 p-6 space-y-5">
+      <div class="flex items-center gap-2.5">
+        <div class="w-8 h-8 rounded-md bg-amber-500 text-zinc-950 flex items-center justify-center">
+          <Hexagon class="w-4 h-4 stroke-[2.5]" />
         </div>
-        <CardTitle class="text-xl">{{ t('auth.title') }}</CardTitle>
-        <CardDescription>{{ t('auth.subtitle') }}</CardDescription>
-      </CardHeader>
-      <CardContent>
-        <form @submit.prevent="handleLogin" class="space-y-4">
-          <div class="space-y-2">
-            <Label for="username">{{ t('auth.username') }}</Label>
-            <Input id="username" v-model="username" autocomplete="username" required />
-          </div>
-          <div class="space-y-2">
-            <Label for="password">{{ t('auth.password') }}</Label>
-            <Input id="password" v-model="password" type="password" autocomplete="current-password" required />
-          </div>
-          <p v-if="error" class="text-sm text-destructive">{{ error }}</p>
-          <Button type="submit" class="w-full" :disabled="loading">
-            {{ loading ? t('common.loading') : t('auth.submit') }}
-          </Button>
-        </form>
-      </CardContent>
-    </Card>
+        <h1 class="text-base font-semibold tracking-tight text-zinc-100 font-mono">
+          {{ t('auth.title') }}
+        </h1>
+      </div>
+
+      <form class="space-y-3.5" @submit.prevent="handleLogin">
+        <div class="space-y-1.5">
+          <Label for="username" class="text-xs">{{ t('auth.username') }}</Label>
+          <Input id="username" v-model="username" autocomplete="username" required />
+        </div>
+        <div class="space-y-1.5">
+          <Label for="password" class="text-xs">{{ t('auth.password') }}</Label>
+          <Input id="password" v-model="password" type="password" autocomplete="current-password" required />
+        </div>
+        <p v-if="error" class="text-xs text-destructive">{{ error }}</p>
+        <Button type="submit" class="w-full" :disabled="loading">
+          {{ loading ? t('common.loading') : t('auth.submit') }}
+        </Button>
+      </form>
+    </div>
   </div>
 </template>
