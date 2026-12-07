@@ -74,8 +74,8 @@ def parse_codex_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
                 )
             )
         elif item_type == "error" and item.get("message"):
-            state["reported_error"] = True
-            events.append(TurnStreamEvent(type="error", content=str(item["message"])))
+            # codex CLI 会在 turn.started 前以 item.type=error 输出非致命告警，暂存而不中断流
+            state["last_warning"] = str(item["message"])
         return events
 
     if ev_type == "turn.completed":
@@ -99,7 +99,7 @@ def parse_codex_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
         err = ev.get("error") or {}
         msg = err.get("message") if isinstance(err, dict) else str(err)
         state["reported_error"] = True
-        events.append(TurnStreamEvent(type="error", content=str(msg or "Codex turn failed")))
+        events.append(TurnStreamEvent(type="error", content=str(msg or state.get("last_warning") or "Codex turn failed")))
         return events
 
     if ev_type == "error" and ev.get("message"):
