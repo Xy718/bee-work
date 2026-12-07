@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 def build_ws_target(server_url: str, connect_host: str | None = None) -> tuple[str, dict[str, Any]]:
-    """构造 WebSocket 目标地址；当指定 connect_host 时保持原域名 Host 与 TLS SNI。"""
+    """构造 WebSocket 目标地址；当指定 connect_host 时保持原域名 URI/Host/SNI，底层 TCP 直连 connect_host。"""
     parsed = urlparse(server_url.rstrip("/"))
     scheme = "wss" if parsed.scheme == "https" else "ws"
     orig_host = parsed.hostname or "127.0.0.1"
@@ -34,21 +34,17 @@ def build_ws_target(server_url: str, connect_host: str | None = None) -> tuple[s
 
     default_port = (scheme == "wss" and port == 443) or (scheme == "ws" and port == 80)
     host_header = orig_host if default_port else f"{orig_host}:{port}"
-
-    if connect_host:
-        ws_uri = f"{scheme}://{connect_host}:{port}{ws_path}"
-        kwargs: dict[str, Any] = {
-            "additional_headers": {"Host": host_header},
-        }
-        if scheme == "wss":
-            kwargs["ssl"] = ssl.create_default_context()
-            kwargs["server_hostname"] = orig_host
-        return ws_uri, kwargs
-
     ws_uri = f"{scheme}://{host_header}{ws_path}"
-    kwargs = {}
+
+    kwargs: dict[str, Any] = {}
     if scheme == "wss":
         kwargs["ssl"] = ssl.create_default_context()
+    if connect_host:
+        kwargs["host"] = connect_host
+        kwargs["port"] = port
+        kwargs["proxy"] = None
+        if scheme == "wss":
+            kwargs["server_hostname"] = orig_host
     return ws_uri, kwargs
 
 

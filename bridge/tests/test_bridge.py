@@ -29,8 +29,9 @@ def test_allowed_roots_sandbox(tmp_path: Path):
 
 def test_build_ws_target_with_connect_host():
     uri, kwargs = build_ws_target("https://bee-work.example.com", "alb.example.net")
-    assert uri == "wss://alb.example.net:443/api/v1/bridge/ws"
-    assert kwargs["additional_headers"]["Host"] == "bee-work.example.com"
+    assert uri == "wss://bee-work.example.com/api/v1/bridge/ws"
+    assert kwargs["host"] == "alb.example.net"
+    assert kwargs["port"] == 443
     assert kwargs["server_hostname"] == "bee-work.example.com"
 
 
