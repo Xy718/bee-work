@@ -8,6 +8,7 @@ import { useOrbitControls } from '@/composables/useOrbitControls'
 import { useHexRaycaster } from '@/composables/useHexRaycaster'
 import { axialToWorld, HEX_SIZE, spiralLayout } from '@/composables/useHexLayout'
 import {
+  DEFAULT_HIVE_FOV,
   floorCode,
   floorDepthMeters,
   floorIndexToY,
@@ -49,8 +50,8 @@ const emit = defineEmits<{
   (e: 'create-floor'): void
 }>()
 
-const FOV = 42
-const CALLOUT_OPTICAL_BIAS_PX = 24
+const FOV = DEFAULT_HIVE_FOV
+const CALLOUT_OPTICAL_BIAS_PX = 28
 const containerRef = ref<HTMLElement | null>(null)
 const autoRotateEnabled = ref(true)
 const initialView = hiveOverviewCamera(Math.max(props.workspaces.length, 4), FOV)
@@ -73,10 +74,10 @@ watch(
 )
 
 scene.background = new THREE.Color(0x0a0a0b)
-scene.fog = new THREE.FogExp2(0x0a0a0b, 0.003)
+scene.fog = new THREE.FogExp2(0x0a0a0b, 0.0068)
 
 const orbitControls = useOrbitControls(camera, renderer, {
-  minDistance: 7,
+  minDistance: 6,
   maxDistance: 185,
   minPolarAngle: 0.14,
   maxPolarAngle: Math.PI * 0.85,
@@ -112,8 +113,10 @@ scene.add(hiveGroup)
 
 // Shared reusable geometries
 const MINI_SCALE = 0.62
-const deckPlateGeo = new THREE.CylinderGeometry(4.85, 4.72, 0.2, 6)
-const deckCollarGeo = new THREE.CylinderGeometry(0.96, 0.96, 0.26, 6)
+const deckPlateGeo = new THREE.CylinderGeometry(4.88, 4.74, 0.22, 6)
+const deckUnderHullGeo = new THREE.CylinderGeometry(4.68, 3.35, 0.46, 6)
+const deckSpineConeGeo = new THREE.CylinderGeometry(1.18, 0.52, 0.82, 6)
+const deckCollarGeo = new THREE.CylinderGeometry(0.98, 0.98, 0.28, 6)
 const miniCellGeo = new THREE.CylinderGeometry(
   HEX_SIZE * MINI_SCALE * 0.86,
   HEX_SIZE * MINI_SCALE * 0.86,
@@ -122,10 +125,12 @@ const miniCellGeo = new THREE.CylinderGeometry(
 )
 const nodePedestalGeo = new THREE.CylinderGeometry(0.25, 0.31, 0.14, 6)
 const nodeCoreGeo = new THREE.CylinderGeometry(0.13, 0.13, 0.24, 6)
-const ghostDeckGeo = new THREE.CylinderGeometry(4.5, 4.42, 0.1, 6)
+const ghostDeckGeo = new THREE.CylinderGeometry(4.55, 4.42, 0.12, 6)
 
 const sharedGeos = new Set<THREE.BufferGeometry>([
   deckPlateGeo,
+  deckUnderHullGeo,
+  deckSpineConeGeo,
   deckCollarGeo,
   miniCellGeo,
   nodePedestalGeo,
@@ -238,37 +243,50 @@ function buildSurfaceDatum() {
   const surfaceGroup = new THREE.Group()
   surfaceGroup.position.set(0, SURFACE_Y, 0)
 
-  const outerRingGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(5.6, 0))
+  // Monumental wide-rim surface portal collar for strong foreground perspective scale
+  const portalOuterGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(6.15, 0.18))
+  const portalOuterMat = new THREE.LineBasicMaterial({
+    color: 0x71717a,
+    transparent: true,
+    opacity: 0.9,
+  })
+  surfaceGroup.add(new THREE.Line(portalOuterGeo, portalOuterMat))
+
+  const outerRingGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(5.65, 0))
   const outerRingMat = new THREE.LineBasicMaterial({
     color: 0x52525b,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.88,
   })
   surfaceGroup.add(new THREE.Line(outerRingGeo, outerRingMat))
 
-  const innerRingGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(1.25, 0))
+  const innerRingGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(1.38, 0))
   const innerRingMat = new THREE.LineBasicMaterial({
-    color: 0xd97706,
+    color: 0xf59e0b,
     transparent: true,
-    opacity: 0.85,
+    opacity: 0.92,
   })
   surfaceGroup.add(new THREE.Line(innerRingGeo, innerRingMat))
 
   const girderPts: THREE.Vector3[] = []
   for (let i = 0; i < 6; i++) {
     const angle = (Math.PI / 3) * i + Math.PI / 6
+    const ca = Math.cos(angle)
+    const sa = Math.sin(angle)
     girderPts.push(
-      new THREE.Vector3(1.25 * Math.cos(angle), 0, 1.25 * Math.sin(angle)),
-      new THREE.Vector3(5.6 * Math.cos(angle), 0, 5.6 * Math.sin(angle)),
+      new THREE.Vector3(1.38 * ca, 0, 1.38 * sa),
+      new THREE.Vector3(5.65 * ca, 0, 5.65 * sa),
+      new THREE.Vector3(5.65 * ca, 0, 5.65 * sa),
+      new THREE.Vector3(6.15 * ca, 0.18, 6.15 * sa),
     )
   }
   surfaceGroup.add(
     new THREE.LineSegments(
       new THREE.BufferGeometry().setFromPoints(girderPts),
       new THREE.LineBasicMaterial({
-        color: 0x2e2e33,
+        color: 0x38383f,
         transparent: true,
-        opacity: 0.8,
+        opacity: 0.85,
       }),
     ),
   )
@@ -277,83 +295,145 @@ function buildSurfaceDatum() {
   calloutPivot.add(
     new THREE.Line(
       new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(5.7, 0, 0),
-        new THREE.Vector3(6.65, 0, 0),
+        new THREE.Vector3(6.25, 0.12, 0),
+        new THREE.Vector3(7.05, 0.12, 0),
       ]),
-      new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.75 }),
+      new THREE.LineBasicMaterial({ color: 0x52525b, transparent: true, opacity: 0.8 }),
     ),
   )
-  calloutPivot.add(makeText('00M', 0.25, 0x71717a, [6.9, 0, 0], 'left'))
+  calloutPivot.add(makeText('00M', 0.28, 0xa1a1aa, [7.28, 0.12, 0], 'left'))
   surfaceGroup.add(calloutPivot)
   calloutPivots.push(calloutPivot)
 
   hiveGroup.add(surfaceGroup)
 }
 
-function buildVerticalShaftSpine(bottomY: number) {
+function buildVerticalShaftSpine(bottomY: number, floorCount: number) {
   const topY = SURFACE_Y
   const lowestY = bottomY
   const height = topY - lowestY
   const centerY = (topY + lowestY) * 0.5
 
-  // Central amber laser filament + subtle warm sheath
-  const sheathGeo = new THREE.CylinderGeometry(0.11, 0.11, height, 12)
+  // Central amber laser filament + warm volumetric sheath
+  const sheathGeo = new THREE.CylinderGeometry(0.13, 0.1, height, 12)
   const sheathMat = new THREE.MeshBasicMaterial({
     color: 0xf59e0b,
     transparent: true,
-    opacity: 0.15,
+    opacity: 0.18,
     depthWrite: false,
   })
   const sheathMesh = new THREE.Mesh(sheathGeo, sheathMat)
   sheathMesh.position.set(0, centerY, 0)
   hiveGroup.add(sheathMesh)
 
-  const filamentGeo = new THREE.CylinderGeometry(0.035, 0.035, height, 8)
+  const filamentGeo = new THREE.CylinderGeometry(0.042, 0.032, height, 8)
   const filamentMat = new THREE.MeshBasicMaterial({
-    color: 0xf59e0b,
+    color: 0xfbbf24,
     transparent: true,
-    opacity: 0.8,
+    opacity: 0.9,
   })
   const filamentMesh = new THREE.Mesh(filamentGeo, filamentMat)
   filamentMesh.position.set(0, centerY, 0)
   hiveGroup.add(filamentMesh)
 
-  // 6 inner elevator guide rails + 6 outer shaft structural columns
+  // 6 inner elevator guide rails + 6 outer shaft structural columns converging in 3-point perspective
   const innerRailPts: THREE.Vector3[] = []
   const outerWallPts: THREE.Vector3[] = []
+  const shaftRadius = 5.65
   for (let i = 0; i < 6; i++) {
     const angle = (Math.PI / 3) * i + Math.PI / 6
-    const ix = 0.88 * Math.cos(angle)
-    const iz = 0.88 * Math.sin(angle)
+    const ix = 0.9 * Math.cos(angle)
+    const iz = 0.9 * Math.sin(angle)
     innerRailPts.push(new THREE.Vector3(ix, topY, iz), new THREE.Vector3(ix, lowestY, iz))
 
-    const ox = 5.6 * Math.cos(angle)
-    const oz = 5.6 * Math.sin(angle)
+    const ox = shaftRadius * Math.cos(angle)
+    const oz = shaftRadius * Math.sin(angle)
     outerWallPts.push(new THREE.Vector3(ox, topY, oz), new THREE.Vector3(ox, lowestY, oz))
   }
 
   hiveGroup.add(
     new THREE.LineSegments(
       new THREE.BufferGeometry().setFromPoints(innerRailPts),
-      new THREE.LineBasicMaterial({ color: 0x3f3f46, transparent: true, opacity: 0.8 }),
+      new THREE.LineBasicMaterial({ color: 0x45454d, transparent: true, opacity: 0.85 }),
     ),
   )
 
   hiveGroup.add(
     new THREE.LineSegments(
       new THREE.BufferGeometry().setFromPoints(outerWallPts),
-      new THREE.LineBasicMaterial({ color: 0x2a2a30, transparent: true, opacity: 0.85 }),
+      new THREE.LineBasicMaterial({ color: 0x383840, transparent: true, opacity: 0.9 }),
     ),
   )
 
-  // Bottom hexagonal shaft foundation ring (matches top 00M outer ring so shaft base is crisp)
-  const baseOuterRingGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(5.6, lowestY))
+  // Periodic outer shaft compression rings + diagonal truss bracing to accentuate vertical perspective taper
+  const trussPts: THREE.Vector3[] = []
+  const totalBays = Math.max(floorCount, 1) + 1
+  for (let bay = 0; bay < totalBays; bay++) {
+    const bayTopY = bay === 0 ? topY : floorIndexToY(bay - 1)
+    const bayBotY = floorIndexToY(bay)
+    const midBayY = (bayTopY + bayBotY) * 0.5
+
+    // Mid-bay perimeter tension ring
+    const midRingPts = makeHexLoopPoints(shaftRadius, midBayY)
+    for (let s = 0; s < 6; s++) {
+      trussPts.push(midRingPts[s], midRingPts[s + 1])
+    }
+
+    // Diagonal cross-braces on outer shaft wall panels
+    for (let i = 0; i < 6; i++) {
+      const a1 = (Math.PI / 3) * i + Math.PI / 6
+      const a2 = (Math.PI / 3) * ((i + 1) % 6) + Math.PI / 6
+      const pTop = new THREE.Vector3(
+        shaftRadius * Math.cos(i % 2 === 0 ? a1 : a2),
+        bayTopY,
+        shaftRadius * Math.sin(i % 2 === 0 ? a1 : a2),
+      )
+      const pBot = new THREE.Vector3(
+        shaftRadius * Math.cos(i % 2 === 0 ? a2 : a1),
+        bayBotY,
+        shaftRadius * Math.sin(i % 2 === 0 ? a2 : a1),
+      )
+      trussPts.push(pTop, pBot)
+    }
+  }
+
+  hiveGroup.add(
+    new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(trussPts),
+      new THREE.LineBasicMaterial({ color: 0x222227, transparent: true, opacity: 0.72 }),
+    ),
+  )
+
+  // Crisp bottom hexagonal shaft foundation ring
+  const baseOuterRingGeo = new THREE.BufferGeometry().setFromPoints(
+    makeHexLoopPoints(shaftRadius, lowestY),
+  )
   const baseOuterRingMat = new THREE.LineBasicMaterial({
-    color: 0x3f3f46,
+    color: 0x52525b,
     transparent: true,
-    opacity: 0.8,
+    opacity: 0.85,
   })
   hiveGroup.add(new THREE.Line(baseOuterRingGeo, baseOuterRingMat))
+
+  // Fading abyssal continuation below foundation ring to suggest infinite subterranean depth
+  const abyssDepth = 10.5
+  const abyssPts: THREE.Vector3[] = []
+  for (let i = 0; i < 6; i++) {
+    const angle = (Math.PI / 3) * i + Math.PI / 6
+    const ox = shaftRadius * Math.cos(angle)
+    const oz = shaftRadius * Math.sin(angle)
+    abyssPts.push(
+      new THREE.Vector3(ox, lowestY, oz),
+      new THREE.Vector3(ox, lowestY - abyssDepth, oz),
+    )
+  }
+  abyssPts.push(new THREE.Vector3(0, lowestY, 0), new THREE.Vector3(0, lowestY - abyssDepth, 0))
+  hiveGroup.add(
+    new THREE.LineSegments(
+      new THREE.BufferGeometry().setFromPoints(abyssPts),
+      new THREE.LineBasicMaterial({ color: 0x1d1d22, transparent: true, opacity: 0.45 }),
+    ),
+  )
 
   // Sleek architectural hexagonal elevator platform
   const carriage = new THREE.Group()
@@ -407,6 +487,33 @@ function buildFloorDeck(ws: HiveWorkspaceFloor, idx: number) {
   plateMesh.userData = { hexId: hexTag, isHex: true }
   floorGroup.add(plateMesh)
 
+  // Tapered architectural under-deck hull + central reactor spine cone for heavy 3D structural mass
+  const underHullMat = new THREE.MeshStandardMaterial({
+    color: 0x101013,
+    emissive: new THREE.Color(isSelected ? 0x451a03 : 0x09090b),
+    emissiveIntensity: isSelected ? 0.3 : 0.1,
+    metalness: 0.55,
+    roughness: 0.55,
+    transparent: true,
+    opacity: 0.9,
+  })
+  const underHullMesh = new THREE.Mesh(deckUnderHullGeo, underHullMat)
+  underHullMesh.position.set(0, -0.34, 0)
+  underHullMesh.userData = { hexId: hexTag, isHex: true }
+  floorGroup.add(underHullMesh)
+
+  const spineConeMat = new THREE.MeshStandardMaterial({
+    color: 0x18181c,
+    emissive: new THREE.Color(isSelected ? 0xb45309 : 0x27272a),
+    emissiveIntensity: isSelected ? 0.35 : 0.15,
+    metalness: 0.7,
+    roughness: 0.35,
+  })
+  const spineConeMesh = new THREE.Mesh(deckSpineConeGeo, spineConeMat)
+  spineConeMesh.position.set(0, -0.52, 0)
+  spineConeMesh.userData = { hexId: hexTag, isHex: true }
+  floorGroup.add(spineConeMesh)
+
   // Central shaft collar
   const collarMat = new THREE.MeshStandardMaterial({
     color: 0x1c1c20,
@@ -420,9 +527,9 @@ function buildFloorDeck(ws: HiveWorkspaceFloor, idx: number) {
   collarMesh.userData = { hexId: hexTag, isHex: true }
   floorGroup.add(collarMesh)
 
-  // Crisp perimeter rim
+  // Crisp perimeter rim + outer shaft structural ring
   const rimColor = isSelected ? 0xf59e0b : isHovered ? 0xf4f4f5 : 0x52525b
-  const rimGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(4.9, 0.11))
+  const rimGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(4.92, 0.11))
   const rimMat = new THREE.LineBasicMaterial({
     color: rimColor,
     transparent: true,
@@ -430,23 +537,35 @@ function buildFloorDeck(ws: HiveWorkspaceFloor, idx: number) {
   })
   floorGroup.add(new THREE.Line(rimGeo, rimMat))
 
+  const shaftRingGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(5.65, 0.28))
+  const shaftRingMat = new THREE.LineBasicMaterial({
+    color: isSelected ? 0xb45309 : 0x32323a,
+    transparent: true,
+    opacity: isSelected ? 0.85 : 0.72,
+  })
+  floorGroup.add(new THREE.Line(shaftRingGeo, shaftRingMat))
+
   if (isSelected) {
-    const haloGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(5.22, 0.12))
+    const haloGeo = new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(5.26, 0.12))
     const haloMat = new THREE.LineBasicMaterial({
       color: 0xfbbf24,
       transparent: true,
-      opacity: 0.6,
+      opacity: 0.65,
     })
     floorGroup.add(new THREE.Line(haloGeo, haloMat))
   }
 
-  // Structural anchor struts to outer shaft columns
+  // Structural anchor struts to outer shaft columns + under-hull ribs
   const anchorPts: THREE.Vector3[] = []
   for (let i = 0; i < 6; i++) {
     const angle = (Math.PI / 3) * i + Math.PI / 6
+    const ca = Math.cos(angle)
+    const sa = Math.sin(angle)
     anchorPts.push(
-      new THREE.Vector3(4.86 * Math.cos(angle), 0.06, 4.86 * Math.sin(angle)),
-      new THREE.Vector3(5.6 * Math.cos(angle), 0.26, 5.6 * Math.sin(angle)),
+      new THREE.Vector3(4.88 * ca, 0.08, 4.88 * sa),
+      new THREE.Vector3(5.65 * ca, 0.28, 5.65 * sa),
+      new THREE.Vector3(3.35 * ca, -0.57, 3.35 * sa),
+      new THREE.Vector3(5.65 * ca, 0.28, 5.65 * sa),
     )
   }
   floorGroup.add(
@@ -659,7 +778,7 @@ function rebuildHive() {
   const bottomY = floorIndexToY(count)
 
   buildSurfaceDatum()
-  buildVerticalShaftSpine(bottomY)
+  buildVerticalShaftSpine(bottomY, count)
 
   props.workspaces.forEach((ws, idx) => {
     buildFloorDeck(ws, idx)
@@ -678,7 +797,7 @@ function rebuildHive() {
 
 function focusFloor(index: number) {
   const y = floorIndexToY(index)
-  orbitControls.focusOnPoint(0, y, 0, [5.4, 4.2, 11.8])
+  orbitControls.focusOnPoint(0, y, 0, [3.9, 3.8, 8.4])
 }
 
 function focusOverview() {

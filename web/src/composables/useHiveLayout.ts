@@ -15,9 +15,11 @@ export function floorDepthMeters(index: number): number {
   return (index + 1) * DEPTH_PER_LEVEL_M
 }
 
+export const DEFAULT_HIVE_FOV = 60
+
 export function hiveOverviewCamera(
   floorCount: number,
-  fovDeg = 42,
+  fovDeg = DEFAULT_HIVE_FOV,
 ): {
   camPos: [number, number, number]
   target: [number, number, number]
@@ -25,26 +27,31 @@ export function hiveOverviewCamera(
   const effectiveLevels = Math.max(floorCount, 1)
   const topY = SURFACE_Y
   const bottomY = floorIndexToY(effectiveLevels)
-  const outerRadius = 5.6
+  const topOuterRadius = 6.15
+  const bottomOuterRadius = 5.65
   const tanHalfFov = Math.tan((fovDeg * 0.5 * Math.PI) / 180)
-  // Frame top 00M ring ~3.2% from top (+0.936) and bottom foundation ring ~2.5% from bottom (-0.95)
-  const targetTopNdc = 0.936
+
+  // Wide-angle 3-point perspective: top portal ~2.8% from top (+0.944), bottom base ~2.5% from bottom (-0.95)
+  const targetTopNdc = 0.944
   const targetBotNdc = -0.95
   const desiredMid = (targetTopNdc + targetBotNdc) * 0.5
   const desiredSpan = (targetTopNdc - targetBotNdc) * 0.5
-  const pitchRad = 0.24
-  const minCamY = 4.8
+  // Plunging ~31.5 deg downward pitch from above the surface portal for dramatic vertical convergence
+  const pitchRad = 0.55
+  const minCamY = 8.6
+  const minHorizDist = 13.5
 
-  let targetY = (topY + bottomY) * 0.5
-  let dist = Math.max(((topY - bottomY) * 0.5) / (tanHalfFov * desiredSpan), 14)
+  let targetY = (topY + bottomY) * 0.45
+  let dist = Math.max(((topY - bottomY) * 0.5) / (tanHalfFov * desiredSpan), 16)
 
-  for (let iter = 0; iter < 16; iter++) {
+  for (let iter = 0; iter < 20; iter++) {
     const camY = Math.max(targetY + dist * Math.sin(pitchRad), minCamY)
     const dy = camY - targetY
-    if (dy > dist * 0.62) {
-      dist = dy / 0.62
+    const minDistForHoriz = Math.hypot(minHorizDist, dy)
+    if (dist < minDistForHoriz) {
+      dist = minDistForHoriz
     }
-    const horizDist = Math.sqrt(Math.max(dist * dist - dy * dy, 49))
+    const horizDist = Math.sqrt(Math.max(dist * dist - dy * dy, minHorizDist * minHorizDist))
     const len = Math.hypot(horizDist, dy)
     const sinP = dy / len
     const cosP = horizDist / len
@@ -55,19 +62,25 @@ export function hiveOverviewCamera(
       return yCam / (depth * tanHalfFov)
     }
 
-    const maxTop = Math.max(projectNdcY(outerRadius, topY), projectNdcY(-outerRadius, topY))
-    const minBot = Math.min(projectNdcY(outerRadius, bottomY), projectNdcY(-outerRadius, bottomY))
+    const maxTop = Math.max(
+      projectNdcY(topOuterRadius, topY),
+      projectNdcY(-topOuterRadius, topY),
+    )
+    const minBot = Math.min(
+      projectNdcY(bottomOuterRadius, bottomY),
+      projectNdcY(-bottomOuterRadius, bottomY),
+    )
     const curMid = (maxTop + minBot) * 0.5
     const curSpan = (maxTop - minBot) * 0.5
 
-    targetY += (curMid - desiredMid) * dist * tanHalfFov * 0.85
-    dist = Math.min(Math.max(dist * (curSpan / desiredSpan), 14), 165)
+    targetY += (curMid - desiredMid) * dist * tanHalfFov * 0.75
+    dist = Math.min(Math.max(dist * (curSpan / desiredSpan), minDistForHoriz), 165)
   }
 
   const camY = Math.max(targetY + dist * Math.sin(pitchRad), minCamY)
   const dy = camY - targetY
-  const horizDist = Math.sqrt(Math.max(dist * dist - dy * dy, 49))
-  const azimuth = 0.36
+  const horizDist = Math.sqrt(Math.max(dist * dist - dy * dy, minHorizDist * minHorizDist))
+  const azimuth = 0.4
 
   return {
     camPos: [horizDist * Math.sin(azimuth), camY, horizDist * Math.cos(azimuth)],
