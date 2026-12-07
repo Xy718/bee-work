@@ -89,7 +89,7 @@ def _render_status_html(status: dict[str, Any], sessions: list[dict[str, Any]]) 
   <div class="card">
     <div class="toolbar">
       <div>
-        <strong style="font-size:14px;">允许分享到蜂巢会话池的本机 Session</strong>
+        <strong style="font-size:14px;">允许作为工蜂分享到蜂巢的本机 Session</strong>
         <span class="mono" style="color:#fbbf24;margin-left:8px;">{shared_count} / {len(sessions)} 已分享</span>
       </div>
       <select onchange="setShareMode(this.value)">

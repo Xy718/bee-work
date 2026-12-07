@@ -4,7 +4,7 @@ export default {
   },
   nav: {
     workspaces: 'Hive',
-    sessions: 'Sessions',
+    sessions: 'Workers',
     skills: 'Skills',
     usage: 'Usage',
     logout: 'Sign Out',

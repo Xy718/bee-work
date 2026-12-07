@@ -218,16 +218,16 @@ onMounted(loadPool)
     <!-- Top Header & Filters -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
-        <h1 class="text-lg font-semibold tracking-tight text-zinc-100">会话池</h1>
+        <h1 class="text-lg font-semibold tracking-tight text-zinc-100">工蜂</h1>
         <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ sessions.length }} 已分享
+          {{ sessions.length }} 可用
         </span>
       </div>
 
       <div class="flex items-center gap-2">
         <div class="relative w-56">
           <Search class="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <Input v-model="keyword" placeholder="搜索会话或目录" class="h-8 pl-8 text-xs" />
+          <Input v-model="keyword" placeholder="搜索工蜂或目录" class="h-8 pl-8 text-xs" />
         </div>
         <Button variant="outline" size="sm" :disabled="loading" class="h-8 text-xs gap-1.5" @click="loadPool">
           <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
@@ -342,7 +342,7 @@ onMounted(loadPool)
             @click="openMountToFloor(item)"
           >
             <Plus class="w-3 h-3" />
-            挂载到楼层
+            派驻楼层
           </Button>
         </div>
       </div>
@@ -352,7 +352,7 @@ onMounted(loadPool)
     <Dialog v-model:open="mountDialogOpen">
       <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>挂载到蜂巢楼层</DialogTitle>
+          <DialogTitle>派驻工蜂到楼层</DialogTitle>
         </DialogHeader>
 
         <div v-if="targetSession" class="space-y-3 py-1 text-xs">
@@ -371,7 +371,7 @@ onMounted(loadPool)
               @change="onTargetFloorChange"
             >
               <option v-for="(ws, idx) in workspaces" :key="ws.id" :value="ws.id">
-                {{ floorCode(idx) }}  {{ ws.name }} ({{ ws.agents.length }} 会话)
+                {{ floorCode(idx) }}  {{ ws.name }} ({{ ws.agents.length }} 工蜂)
               </option>
             </select>
           </div>
@@ -386,7 +386,7 @@ onMounted(loadPool)
 
         <DialogFooter>
           <Button size="sm" :disabled="!targetWorkspaceId || !targetSlug.trim()" @click="submitMountToFloor">
-            挂载并进入楼层
+            派驻并进入楼层
           </Button>
         </DialogFooter>
       </DialogContent>

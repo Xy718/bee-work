@@ -803,12 +803,12 @@ onUnmounted(() => {
         </button>
         <span class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || '工作区' }}</span>
         <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ agents.length }} 会话
+          {{ agents.length }} 工蜂
         </span>
       </div>
 
       <Button size="sm" class="h-7 text-xs gap-1" @click="openCreateAt({ q: 1, r: 0 })">
-        <Plus class="w-3.5 h-3.5" /> 挂载 Session
+        <Plus class="w-3.5 h-3.5" /> 添加工蜂
       </Button>
     </div>
 
@@ -1329,7 +1329,7 @@ onUnmounted(() => {
     <Dialog v-model:open="addDialogOpen">
       <DialogContent class="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>挂载 Session ({{ newAgent.hex_q }}, {{ newAgent.hex_r }})</DialogTitle>
+          <DialogTitle>添加工蜂 ({{ newAgent.hex_q }}, {{ newAgent.hex_r }})</DialogTitle>
         </DialogHeader>
 
         <div class="grid gap-3 py-1 text-xs">
@@ -1555,7 +1555,7 @@ onUnmounted(() => {
             :disabled="!newAgent.slug.trim() || (mountMode === 'existing' && !newAgent.external_session_id.trim())"
             @click="submitNewAgent"
           >
-            挂载上座
+            派驻上座
           </Button>
         </DialogFooter>
       </DialogContent>
