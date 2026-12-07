@@ -13,7 +13,9 @@ export function useOrbitControls(
     dampingFactor?: number
     minDistance?: number
     maxDistance?: number
+    minPolarAngle?: number
     maxPolarAngle?: number
+    verticalPan?: boolean
   },
 ) {
   let controls: OrbitControls | null = null
@@ -28,17 +30,30 @@ export function useOrbitControls(
     controls.dampingFactor = options?.dampingFactor ?? 0.08
     controls.minDistance = options?.minDistance ?? 4
     controls.maxDistance = options?.maxDistance ?? 30
+    if (options?.minPolarAngle !== undefined) {
+      controls.minPolarAngle = options.minPolarAngle
+    }
     controls.maxPolarAngle = options?.maxPolarAngle ?? Math.PI / 2.2
     controls.target.set(0, 0, 0)
     controls.enablePan = true
     controls.screenSpacePanning = true
-    controls.mouseButtons = {
-      LEFT: THREE.MOUSE.ROTATE,
-      MIDDLE: THREE.MOUSE.DOLLY,
-    }
+    controls.mouseButtons = options?.verticalPan
+      ? {
+          LEFT: THREE.MOUSE.ROTATE,
+          MIDDLE: THREE.MOUSE.DOLLY,
+          RIGHT: THREE.MOUSE.PAN,
+        }
+      : {
+          LEFT: THREE.MOUSE.ROTATE,
+          MIDDLE: THREE.MOUSE.DOLLY,
+        }
     controls.touches = {
       ONE: THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_PAN,
+    }
+
+    if (options?.verticalPan) {
+      return
     }
 
     const el = renderer.domElement
@@ -173,6 +188,29 @@ export function useOrbitControls(
     _animateTo(newCamPos, newTarget)
   }
 
+  function focusOnPoint(
+    worldX: number,
+    worldY: number,
+    worldZ: number,
+    camOffset?: [number, number, number],
+  ) {
+    const newTarget = new THREE.Vector3(worldX, worldY, worldZ)
+    const offset = camOffset
+      ? new THREE.Vector3(camOffset[0], camOffset[1], camOffset[2])
+      : controls
+        ? camera.position.clone().sub(controls.target)
+        : new THREE.Vector3(5.5, 4.6, 10.5)
+    const newCamPos = newTarget.clone().add(offset)
+    _animateTo(newCamPos, newTarget)
+  }
+
+  function animateToView(camPos: [number, number, number], target: [number, number, number]) {
+    _animateTo(
+      new THREE.Vector3(camPos[0], camPos[1], camPos[2]),
+      new THREE.Vector3(target[0], target[1], target[2]),
+    )
+  }
+
   function getCameraXZDirections(): { right: { x: number; z: number }; forward: { x: number; z: number } } {
     if (!controls) return { right: { x: 1, z: 0 }, forward: { x: 0, z: -1 } }
 
@@ -196,5 +234,18 @@ export function useOrbitControls(
     controls = null
   })
 
-  return { update, zoomIn, zoomOut, resetView, panBy, focusOnPosition, getCameraXZDirections, get controls() { return controls } }
+  return {
+    update,
+    zoomIn,
+    zoomOut,
+    resetView,
+    panBy,
+    focusOnPosition,
+    focusOnPoint,
+    animateToView,
+    getCameraXZDirections,
+    get controls() {
+      return controls
+    },
+  }
 }

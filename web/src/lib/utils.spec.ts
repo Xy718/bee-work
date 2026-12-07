@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { cn } from './utils'
 import { axialToWorld, HEX_SIZE } from '@/composables/useHexLayout'
+import {
+  DEPTH_PER_LEVEL_M,
+  floorCode,
+  floorDepthMeters,
+  floorIndexToY,
+  hiveOverviewCamera,
+  LEVEL_SPACING,
+} from '@/composables/useHiveLayout'
 
 describe('web core helpers', () => {
   it('merges tailwind classes cleanly', () => {
@@ -12,5 +20,19 @@ describe('web core helpers', () => {
     const neighbor = axialToWorld(1, 0)
     expect(neighbor.x).toBeCloseTo(HEX_SIZE * Math.sqrt(3))
     expect(neighbor.y).toBe(0)
+  })
+
+  it('computes underground hive vertical stacking coordinates and labels', () => {
+    expect(floorIndexToY(0)).toBe(0)
+    expect(floorIndexToY(1)).toBeCloseTo(-LEVEL_SPACING)
+    expect(floorIndexToY(3)).toBeCloseTo(-3 * LEVEL_SPACING)
+    expect(floorCode(0)).toBe('B1')
+    expect(floorCode(3)).toBe('B4')
+    expect(floorDepthMeters(0)).toBe(DEPTH_PER_LEVEL_M)
+    expect(floorDepthMeters(3)).toBe(4 * DEPTH_PER_LEVEL_M)
+
+    const overview = hiveOverviewCamera(4)
+    expect(overview.camPos[2]).toBeGreaterThan(15)
+    expect(overview.target[1]).toBeLessThan(0)
   })
 })

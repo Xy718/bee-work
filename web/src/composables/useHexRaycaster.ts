@@ -7,7 +7,10 @@ export function useHexRaycaster(
   scene: THREE.Scene,
   camera: THREE.PerspectiveCamera,
   containerRef: Ref<HTMLElement | null>,
-  options?: { meshFilter?: (obj: THREE.Object3D) => boolean },
+  options?: {
+    meshFilter?: (obj: THREE.Object3D) => boolean
+    preferClosestHit?: boolean
+  },
 ) {
   const raycaster = new THREE.Raycaster()
   const pointer = new THREE.Vector2()
@@ -35,10 +38,17 @@ export function useHexRaycaster(
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
     raycaster.setFromCamera(pointer, camera)
 
-    const targets = options?.meshFilter
-      ? scene.children.filter(options.meshFilter)
-      : scene.children
-    return raycaster.intersectObjects(targets, true)
+    const rawHits = raycaster.intersectObjects(scene.children, true)
+    if (!options?.meshFilter) return rawHits
+    const filterFn = options.meshFilter
+    return rawHits.filter((hit) => {
+      let cur: THREE.Object3D | null = hit.object
+      while (cur) {
+        if (filterFn(cur)) return true
+        cur = cur.parent
+      }
+      return false
+    })
   }
 
   const _proj = new THREE.Vector3()
@@ -51,19 +61,26 @@ export function useHexRaycaster(
   function pickBestHexId(hits: THREE.Intersection[]): string | null {
     if (hits.length === 0) return null
 
+    if (options?.preferClosestHit) {
+      for (const hit of hits) {
+        const hexId = getHexId(hit.object)
+        if (hexId) return hexId
+      }
+      return null
+    }
+
     const seen = new Set<string>()
     const candidates: { hexId: string; sx: number; sy: number }[] = []
 
     for (const hit of hits) {
-      const hexId = getHexId(hit.object)
-      if (!hexId || seen.has(hexId)) continue
+      let obj: THREE.Object3D | null = hit.object
+      while (obj && !obj.userData?.hexId) obj = obj.parent
+      if (!obj) continue
+      const hexId = obj.userData.hexId as string
+      if (seen.has(hexId)) continue
       seen.add(hexId)
 
-      let obj: THREE.Object3D | null = hit.object
-      while (obj?.parent && obj.parent !== scene) obj = obj.parent
-      if (!obj) continue
-
-      _proj.set(obj.position.x, 0, obj.position.z)
+      obj.getWorldPosition(_proj)
       _proj.project(camera)
       candidates.push({ hexId, sx: _proj.x, sy: _proj.y })
     }
