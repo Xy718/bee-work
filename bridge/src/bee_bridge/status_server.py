@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,9 +69,15 @@ def _render_status_html(status: dict[str, Any]) -> str:
 
 
 class LocalStatusServer:
-    def __init__(self, config: BridgeConfig, state: BridgeRuntimeStatus) -> None:
+    def __init__(
+        self,
+        config: BridgeConfig,
+        state: BridgeRuntimeStatus,
+        on_refresh_probe: Callable[[], Awaitable[None]] | None = None,
+    ) -> None:
         self._config = config
         self._state = state
+        self._on_refresh_probe = on_refresh_probe
         self._server: asyncio.Server | None = None
 
     def snapshot(self) -> dict[str, Any]:
@@ -128,6 +135,18 @@ class LocalStatusServer:
             except Exception as exc:
                 resp_body = json.dumps({"error": str(exc)}).encode("utf-8")
                 await self._write_http(writer, "400 Bad Request", "application/json", resp_body)
+            return
+
+        if method == "POST" and path == "/api/local/probe-refresh":
+            if self._on_refresh_probe is not None:
+                try:
+                    await self._on_refresh_probe()
+                except Exception as exc:
+                    resp_body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                    await self._write_http(writer, "500 Internal Server Error", "application/json", resp_body)
+                    return
+            resp_body = json.dumps({"ok": True}).encode("utf-8")
+            await self._write_http(writer, "200 OK", "application/json", resp_body)
             return
 
         if path == "/status":

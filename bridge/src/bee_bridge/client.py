@@ -53,7 +53,7 @@ class BridgeClient:
         self._config = config
         self._registry = ProviderRegistry(config)
         self._state = BridgeRuntimeStatus(server_url=config.server_url)
-        self._status_server = LocalStatusServer(config, self._state)
+        self._status_server = LocalStatusServer(config, self._state, on_refresh_probe=self._refresh_probe)
         self._turn_cancels: dict[str, asyncio.Event] = {}
         self._send_lock = asyncio.Lock()
         self._ws: Any = None
@@ -66,6 +66,12 @@ class BridgeClient:
         async with self._send_lock:
             if self._ws is not None:
                 await self._ws.send(raw)
+
+    async def _refresh_probe(self) -> None:
+        if self._ws is not None:
+            await self._send_hello()
+        else:
+            self._state.providers_report = await self._registry.probe_all()
 
     async def _send_hello(self) -> None:
         providers = await self._registry.probe_all()

@@ -12,6 +12,33 @@ from bee_bridge.providers.codex import parse_codex_stream_line
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
 from bee_bridge.skill_sync import sync_skills_to_working_dir
+from bee_bridge.status_server import BridgeRuntimeStatus, LocalStatusServer
+
+
+async def test_local_status_server_and_probe_refresh():
+    import httpx
+
+    refreshed = {"called": False}
+
+    async def _on_refresh() -> None:
+        refreshed["called"] = True
+
+    cfg = BridgeConfig(local_status_port=14519)
+    state = BridgeRuntimeStatus(connected=True, server_url="https://example.com")
+    srv = LocalStatusServer(cfg, state, on_refresh_probe=_on_refresh)
+    await srv.start()
+    try:
+        async with httpx.AsyncClient() as ac:
+            r1 = await ac.get("http://127.0.0.1:14519/status")
+            assert r1.status_code == 200
+            assert r1.json()["connected"] is True
+
+            r2 = await ac.post("http://127.0.0.1:14519/api/local/probe-refresh")
+            assert r2.status_code == 200
+            assert r2.json()["ok"] is True
+            assert refreshed["called"] is True
+    finally:
+        await srv.stop()
 
 
 def test_allowed_roots_sandbox(tmp_path: Path):

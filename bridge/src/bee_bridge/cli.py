@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import platform
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -64,6 +65,22 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_menubar(args: argparse.Namespace) -> int:
+    if platform.system() != "Darwin":
+        print("Error: menu bar app is only supported on macOS.")
+        return 1
+    app_path = Path.home() / "Applications" / "BeeBridge.app"
+    if args.rebuild or not app_path.exists():
+        script = Path(__file__).resolve().parents[2] / "macos" / "build_menubar_app.sh"
+        if not script.exists():
+            print(f"Error: build script not found at {script}")
+            return 1
+        subprocess.run(["bash", str(script), str(app_path)], check=True)
+    subprocess.run(["open", "-a", str(app_path)], check=True)
+    print(f"Opened {app_path}")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(prog="bee-bridge", description="bee-work lightweight bridge & status agent")
     parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to bridge.json")
@@ -85,6 +102,10 @@ def main() -> int:
 
     run_p = sub.add_parser("run", help="Run the bridge daemon")
     run_p.set_defaults(func=_cmd_run)
+
+    mb_p = sub.add_parser("menubar", help="Build and open the macOS menu bar status app")
+    mb_p.add_argument("--rebuild", action="store_true", help="Force rebuild BeeBridge.app before opening")
+    mb_p.set_defaults(func=_cmd_menubar)
 
     args = parser.parse_args()
     return int(args.func(args))
