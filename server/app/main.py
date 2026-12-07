@@ -15,6 +15,7 @@ from app.core.config import get_settings
 from app.core.database import get_session_factory
 from app.services.auth_service import ensure_initial_admin
 from app.services.schedule_service import schedule_runner_loop
+from app.services.seed_service import ensure_seed_data
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
 logger = logging.getLogger(__name__)
@@ -39,6 +40,7 @@ async def lifespan(_app: FastAPI):
     factory = get_session_factory()
     async with factory() as db:
         await ensure_initial_admin(db)
+        await ensure_seed_data(db)
     stop_event = asyncio.Event()
     sched_task = asyncio.create_task(schedule_runner_loop(stop_event))
     logger.info("bee-work server started (AUTH_MODE=%s)", settings.AUTH_MODE)

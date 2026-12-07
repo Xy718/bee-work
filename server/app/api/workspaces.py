@@ -16,10 +16,84 @@ from app.core.events import event_bus
 from app.models.agent import AgentProfile
 from app.models.base import utc_now
 from app.models.collaboration import Blackboard, WorkspaceMessage
-from app.models.workspace import Workspace
+from app.models.workspace import Workspace, WorkspaceTemplate
 from app.services.orchestrator import orchestrator
 
-router = APIRouter(prefix="/workspaces", tags=["workspaces"])
+router = APIRouter(tags=["workspaces"])
+
+
+@router.get("/workspace-templates")
+async def list_workspace_templates(
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    rows = (
+        await db.execute(select(WorkspaceTemplate).where(WorkspaceTemplate.deleted_at.is_(None)))
+    ).scalars().all()
+    return {
+        "items": [
+            {
+                "id": t.id,
+                "slug": t.slug,
+                "name": t.name,
+                "description": t.description,
+                "category": t.category,
+                "agents_spec": t.agents_spec or [],
+            }
+            for t in rows
+        ]
+    }
+
+
+@router.post("/workspaces/from-template", status_code=status.HTTP_201_CREATED)
+async def create_workspace_from_template(
+    payload: CreateFromTemplateRequest,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    tpl = (
+        await db.execute(
+            select(WorkspaceTemplate).where(
+                WorkspaceTemplate.slug == payload.template_slug,
+                WorkspaceTemplate.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if not tpl:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Template not found")
+
+    dup = (
+        await db.execute(select(Workspace).where(Workspace.slug == payload.slug, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if dup:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Workspace slug already exists")
+
+    ws = Workspace(slug=payload.slug, name=payload.name.strip(), description=tpl.description)
+    db.add(ws)
+    await db.flush()
+    db.add(Blackboard(workspace_id=ws.id, content=tpl.blackboard_seed or f"# {ws.name}", version=1))
+
+    created_agents: list[AgentProfile] = []
+    for spec in tpl.agents_spec or []:
+        ag = AgentProfile(
+            workspace_id=ws.id,
+            device_id=payload.device_id,
+            slug=str(spec.get("slug") or "agent"),
+            display_name=str(spec.get("display_name") or "Agent"),
+            role_title=str(spec.get("role_title") or "AI Partner"),
+            provider_id=str(spec.get("provider_id") or "claude"),
+            working_dir=payload.working_dir.strip(),
+            is_coordinator=bool(spec.get("is_coordinator", False)),
+            hex_q=int(spec.get("hex_q", 0)),
+            hex_r=int(spec.get("hex_r", 0)),
+            system_prompt=str(spec.get("system_prompt") or ""),
+        )
+        db.add(ag)
+        created_agents.append(ag)
+
+    await db.commit()
+    await db.refresh(ws)
+    return _serialize_workspace(ws, created_agents)
 
 
 class CreateWorkspaceRequest(BaseModel):
@@ -37,6 +111,14 @@ class UpdateWorkspaceRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     content: str = Field(min_length=1, max_length=20000)
+
+
+class CreateFromTemplateRequest(BaseModel):
+    template_slug: str = Field(min_length=1, max_length=64)
+    slug: str = Field(min_length=1, max_length=64, pattern=r"^[a-z0-9-]+$")
+    name: str = Field(min_length=1, max_length=128)
+    device_id: str | None = None
+    working_dir: str = ""
 
 
 def _serialize_agent(a: AgentProfile) -> dict:
@@ -78,7 +160,7 @@ def _serialize_workspace(ws: Workspace, agents: list[AgentProfile] | None = None
     return data
 
 
-@router.get("")
+@router.get("/workspaces")
 async def list_workspaces(
     _ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
@@ -95,7 +177,7 @@ async def list_workspaces(
     return {"items": [_serialize_workspace(w, by_ws.get(w.id, [])) for w in rows]}
 
 
-@router.post("", status_code=status.HTTP_201_CREATED)
+@router.post("/workspaces", status_code=status.HTTP_201_CREATED)
 async def create_workspace(
     payload: CreateWorkspaceRequest,
     _ctx: AuthContext = Depends(require_auth),
@@ -121,7 +203,7 @@ async def create_workspace(
     return _serialize_workspace(ws, [])
 
 
-@router.get("/{workspace_id}")
+@router.get("/workspaces/{workspace_id}")
 async def get_workspace(
     workspace_id: str,
     _ctx: AuthContext = Depends(require_auth),
@@ -142,7 +224,7 @@ async def get_workspace(
     return _serialize_workspace(ws, list(agents))
 
 
-@router.patch("/{workspace_id}")
+@router.patch("/workspaces/{workspace_id}")
 async def update_workspace(
     workspace_id: str,
     payload: UpdateWorkspaceRequest,
@@ -165,7 +247,7 @@ async def update_workspace(
     return _serialize_workspace(ws)
 
 
-@router.delete("/{workspace_id}")
+@router.delete("/workspaces/{workspace_id}")
 async def delete_workspace(
     workspace_id: str,
     _ctx: AuthContext = Depends(require_auth),
@@ -187,7 +269,7 @@ async def delete_workspace(
     return {"ok": True}
 
 
-@router.get("/{workspace_id}/messages")
+@router.get("/workspaces/{workspace_id}/messages")
 async def list_messages(
     workspace_id: str,
     limit: int = 100,
@@ -220,7 +302,7 @@ async def list_messages(
     }
 
 
-@router.post("/{workspace_id}/chat")
+@router.post("/workspaces/{workspace_id}/chat")
 async def send_chat(
     workspace_id: str,
     payload: ChatRequest,
@@ -242,7 +324,7 @@ async def send_chat(
     return {"id": msg.id, "mentions": msg.mentions}
 
 
-@router.get("/{workspace_id}/events")
+@router.get("/workspaces/{workspace_id}/events")
 async def stream_workspace_events(
     workspace_id: str,
     request: Request,
