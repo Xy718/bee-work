@@ -2,31 +2,56 @@ import Cocoa
 import Foundation
 import SwiftUI
 
-// MARK: - Tactical Black-Gold Carbon Palette (Zero Blue / Zero Purple)
+// MARK: - SHD / ISAC Ultra-Thin Tactical Palette (Zero Blue / Zero Purple / Zero Heavy Blobs)
 
-enum TacticalTheme {
-    static let bgBase = Color(red: 10 / 255, green: 10 / 255, blue: 11 / 255)       // #0a0a0b
-    static let bgSidebar = Color(red: 14 / 255, green: 14 / 255, blue: 17 / 255)    // #0e0e11
-    static let bgSurface = Color(red: 20 / 255, green: 20 / 255, blue: 23 / 255)    // #141417
-    static let bgElevated = Color(red: 26 / 255, green: 26 / 255, blue: 31 / 255)   // #1a1a1f
-    static let border = Color(red: 39 / 255, green: 39 / 255, blue: 44 / 255)       // #27272c
-    static let borderStrong = Color(red: 63 / 255, green: 63 / 255, blue: 70 / 255) // #3f3f46
+enum SHDTheme {
+    static let canvasWash = Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255).opacity(0.86)
+    static let sidebarWash = Color(red: 7 / 255, green: 7 / 255, blue: 9 / 255).opacity(0.92)
+    static let glassRow = Color.white.opacity(0.022)
+    static let glassHover = Color.white.opacity(0.045)
+    static let hairline = Color.white.opacity(0.085)
+    static let hairlineSubtle = Color.white.opacity(0.055)
+    static let hairlineStrong = Color.white.opacity(0.16)
 
-    static let amber = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)      // #f59e0b
-    static let amberBright = Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255)// #fbbf24
-    static let amberDim = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255).opacity(0.14)
+    // SHD Tactical Amber-Orange
+    static let shd = Color(red: 245 / 255, green: 148 / 255, blue: 12 / 255)        // #F5940C
+    static let shdBright = Color(red: 252 / 255, green: 186 / 255, blue: 48 / 255)  // #FCBA30
+    static let shdWash = Color(red: 245 / 255, green: 148 / 255, blue: 12 / 255).opacity(0.11)
+    static let shdHairline = Color(red: 245 / 255, green: 148 / 255, blue: 12 / 255).opacity(0.52)
 
-    static let emerald = Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255)    // #10b981
-    static let red = Color(red: 239 / 255, green: 68 / 255, blue: 68 / 255)         // #ef4444
+    static let emerald = Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255)    // #10B981
+    static let red = Color(red: 239 / 255, green: 68 / 255, blue: 68 / 255)         // #EF4444
 
-    static let textPrimary = Color(red: 244 / 255, green: 244 / 255, blue: 245 / 255)
-    static let textSecondary = Color(red: 161 / 255, green: 161 / 255, blue: 170 / 255)
-    static let textMuted = Color(red: 113 / 255, green: 113 / 255, blue: 122 / 255)
+    static let textPrimary = Color(red: 244 / 255, green: 244 / 255, blue: 246 / 255)
+    static let textSecondary = Color(red: 168 / 255, green: 168 / 255, blue: 178 / 255)
+    static let textMuted = Color(red: 108 / 255, green: 108 / 255, blue: 118 / 255)
 
-    static let nsAmber = NSColor(calibratedRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1.0)
+    static let nsSHD = NSColor(calibratedRed: 245 / 255, green: 148 / 255, blue: 12 / 255, alpha: 1.0)
     static let nsEmerald = NSColor(calibratedRed: 16 / 255, green: 185 / 255, blue: 129 / 255, alpha: 1.0)
     static let nsRed = NSColor(calibratedRed: 239 / 255, green: 68 / 255, blue: 68 / 255, alpha: 1.0)
-    static let nsBg = NSColor(calibratedRed: 10 / 255, green: 10 / 255, blue: 11 / 255, alpha: 1.0)
+    static let nsBg = NSColor(calibratedRed: 9 / 255, green: 9 / 255, blue: 11 / 255, alpha: 1.0)
+}
+
+// MARK: - Native Smoked HUD Glass Backdrop
+
+struct SmokedHUDGlass: NSViewRepresentable {
+    var material: NSVisualEffectView.Material = .hudWindow
+    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
+
+    func makeNSView(context: Context) -> NSVisualEffectView {
+        let v = NSVisualEffectView()
+        v.material = material
+        v.blendingMode = blendingMode
+        v.state = .active
+        v.appearance = NSAppearance(named: .darkAqua)
+        return v
+    }
+
+    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
+        nsView.material = material
+        nsView.blendingMode = blendingMode
+        nsView.state = .active
+    }
 }
 
 // MARK: - IPC Data Models
@@ -118,19 +143,28 @@ enum OverallState {
 
     var label: String {
         switch self {
-        case .daemonDown: return "未运行"
+        case .daemonDown: return "离线"
         case .reconnecting: return "重连中"
         case .ready: return "在线"
-        case .busy: return "执行中"
+        case .busy: return "运行中"
+        }
+    }
+
+    var code: String {
+        switch self {
+        case .daemonDown: return "OFFLINE"
+        case .reconnecting: return "SYNCING"
+        case .ready: return "ONLINE"
+        case .busy: return "ACTIVE"
         }
     }
 
     var color: Color {
         switch self {
-        case .daemonDown: return TacticalTheme.red
-        case .reconnecting: return TacticalTheme.amber
-        case .ready: return TacticalTheme.emerald
-        case .busy: return TacticalTheme.amberBright
+        case .daemonDown: return SHDTheme.red
+        case .reconnecting: return SHDTheme.shd
+        case .ready: return SHDTheme.emerald
+        case .busy: return SHDTheme.shdBright
         }
     }
 }
@@ -143,17 +177,17 @@ enum ConsoleSection: String, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var symbol: String {
+    var code: String {
         switch self {
-        case .overview: return "cpu"
-        case .sessions: return "terminal"
-        case .skills: return "square.stack.3d.up"
-        case .logs: return "doc.text.magnifyingglass"
+        case .overview: return "01"
+        case .sessions: return "02"
+        case .skills: return "03"
+        case .logs: return "04"
         }
     }
 }
 
-// MARK: - Shared ViewModel
+// MARK: - Shared Store
 
 final class BridgeStore: ObservableObject {
     @Published var daemonReachable = false
@@ -180,7 +214,7 @@ final class BridgeStore: ObservableObject {
     @Published var refreshing = false
     @Published var restarting = false
 
-    @Published var selectedSection: ConsoleSection = .overview
+    @Published var selectedSection: ConsoleSection = .sessions
     @Published var logKind: String = "err"
     @Published var logText: String = ""
 
@@ -211,21 +245,14 @@ final class BridgeStore: ObservableObject {
         return .ready
     }
 
-    var sharedSessionCount: Int {
-        sessions.filter(\.shared).count
-    }
-
-    var sharedSkillCount: Int {
-        skills.filter(\.shared).count
-    }
+    var sharedSessionCount: Int { sessions.filter(\.shared).count }
+    var sharedSkillCount: Int { skills.filter(\.shared).count }
 
     var serverHostDisplay: String {
         guard let comps = URLComponents(string: serverURL), let host = comps.host else {
             return serverURL.isEmpty ? "未配置服务端" : serverURL
         }
-        if let port = comps.port {
-            return "\(host):\(port)"
-        }
+        if let port = comps.port { return "\(host):\(port)" }
         return host
     }
 
@@ -287,9 +314,7 @@ final class BridgeStore: ObservableObject {
                 "external_session_id": item.external_session_id,
                 "shared": shared,
             ]
-        ) { [weak self] in
-            self?.fetchStatus()
-        }
+        ) { [weak self] in self?.fetchStatus() }
     }
 
     func setSessionMode(_ mode: String) {
@@ -305,11 +330,7 @@ final class BridgeStore: ObservableObject {
             sessions[i].shared = shared
         }
         let entries: [[String: Any]] = targets.map {
-            [
-                "provider_id": $0.provider_id,
-                "external_session_id": $0.external_session_id,
-                "shared": shared,
-            ]
+            ["provider_id": $0.provider_id, "external_session_id": $0.external_session_id, "shared": shared]
         }
         postJSON(path: "/api/local/sessions/share", payload: ["items": entries]) { [weak self] in
             self?.fetchStatus()
@@ -320,10 +341,7 @@ final class BridgeStore: ObservableObject {
         if let idx = skills.firstIndex(where: { $0.slug == item.slug }) {
             skills[idx].shared = shared
         }
-        postJSON(
-            path: "/api/local/skills/share",
-            payload: ["slug": item.slug, "shared": shared]
-        ) { [weak self] in
+        postJSON(path: "/api/local/skills/share", payload: ["slug": item.slug, "shared": shared]) { [weak self] in
             self?.fetchStatus()
         }
     }
@@ -454,8 +472,7 @@ final class BridgeStore: ObservableObject {
 
     func revealPath(_ rawPath: String) {
         let expanded = (rawPath as NSString).expandingTildeInPath
-        let url = URL(fileURLWithPath: expanded)
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: expanded)])
     }
 
     func openLogsFolder() {
@@ -470,16 +487,12 @@ final class BridgeStore: ObservableObject {
             .appendingPathComponent(".bee-work/logs/\(fileName)")
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let data = try? Data(contentsOf: logURL), !data.isEmpty else {
-                DispatchQueue.main.async {
-                    self?.logText = "暂无日志输出 (\(fileName))"
-                }
+                DispatchQueue.main.async { self?.logText = "暂无日志记录 (\(fileName))" }
                 return
             }
             let slice = data.count > 48_000 ? data.suffix(48_000) : data
             let text = String(decoding: slice, as: UTF8.self)
-            DispatchQueue.main.async {
-                self?.logText = text
-            }
+            DispatchQueue.main.async { self?.logText = text }
         }
     }
 
@@ -502,9 +515,88 @@ final class BridgeStore: ObservableObject {
     }
 }
 
-// MARK: - Reusable Tactical UI Components
+// MARK: - SHD / ISAC Razor-Thin Geometric Primitives
 
-struct TacticalSwitch: View {
+/// Delicate hollow hexagonal SHD reticle (never a heavy solid block)
+struct SHDHexReticle: View {
+    var size: CGFloat = 18
+    var color: Color = SHDTheme.shd
+
+    var body: some View {
+        Canvas { ctx, sz in
+            let cx = sz.width * 0.5
+            let cy = sz.height * 0.5
+            let r = min(cx, cy) - 1.2
+            var hex = Path()
+            for i in 0..<6 {
+                let a = (Double.pi / 3.0) * Double(i) + Double.pi / 6.0
+                let pt = CGPoint(x: cx + r * cos(a), y: cy + r * sin(a))
+                if i == 0 { hex.move(to: pt) } else { hex.addLine(to: pt) }
+            }
+            hex.closeSubpath()
+            ctx.stroke(hex, with: .color(color), lineWidth: 1.1)
+
+            let core = Path(CGRect(x: cx - 1.6, y: cy - 1.6, width: 3.2, height: 3.2))
+            ctx.fill(core, with: .color(color))
+        }
+        .frame(width: size, height: size)
+    }
+}
+
+/// Hairline horizontal rule with a subtle 10pt SHD orange tick at the left anchor
+struct SHDDivider: View {
+    var accentTick: Bool = true
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            Rectangle()
+                .fill(SHDTheme.hairline)
+                .frame(height: 0.5)
+            if accentTick {
+                Rectangle()
+                    .fill(SHDTheme.shd.opacity(0.8))
+                    .frame(width: 10, height: 1)
+            }
+        }
+    }
+}
+
+/// Delicate 4-corner L-reticle brackets (signature The Division HUD framing)
+struct SHDCornerBrackets: View {
+    var color: Color = SHDTheme.hairlineStrong
+    var length: CGFloat = 5
+    var lineWidth: CGFloat = 0.8
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            Path { p in
+                // Top-left
+                p.move(to: CGPoint(x: 0, y: length))
+                p.addLine(to: CGPoint(x: 0, y: 0))
+                p.addLine(to: CGPoint(x: length, y: 0))
+                // Top-right
+                p.move(to: CGPoint(x: w - length, y: 0))
+                p.addLine(to: CGPoint(x: w, y: 0))
+                p.addLine(to: CGPoint(x: w, y: length))
+                // Bottom-left
+                p.move(to: CGPoint(x: 0, y: h - length))
+                p.addLine(to: CGPoint(x: 0, y: h))
+                p.addLine(to: CGPoint(x: length, y: h))
+                // Bottom-right
+                p.move(to: CGPoint(x: w - length, y: h))
+                p.addLine(to: CGPoint(x: w, y: h))
+                p.addLine(to: CGPoint(x: w, y: h - length))
+            }
+            .stroke(color, lineWidth: lineWidth)
+        }
+        .allowsHitTesting(false)
+    }
+}
+
+/// Slim, angular SHD wireframe toggle (replaces heavy rounded iOS pill switch)
+struct SHDToggle: View {
     let isOn: Bool
     let action: (Bool) -> Void
 
@@ -513,509 +605,417 @@ struct TacticalSwitch: View {
             action(!isOn)
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(isOn ? TacticalTheme.amber : TacticalTheme.bgElevated)
+                Rectangle()
+                    .fill(isOn ? SHDTheme.shdWash : Color.white.opacity(0.02))
+                    .frame(width: 28, height: 13)
                     .overlay(
-                        RoundedRectangle(cornerRadius: 9, style: .continuous)
-                            .stroke(isOn ? TacticalTheme.amberBright.opacity(0.6) : TacticalTheme.borderStrong, lineWidth: 1)
+                        Rectangle()
+                            .stroke(isOn ? SHDTheme.shdHairline : SHDTheme.hairlineStrong, lineWidth: 0.75)
                     )
-                    .frame(width: 32, height: 18)
 
-                Circle()
-                    .fill(isOn ? TacticalTheme.bgBase : TacticalTheme.textSecondary)
-                    .frame(width: 12, height: 12)
+                Rectangle()
+                    .fill(isOn ? SHDTheme.shd : SHDTheme.textMuted.opacity(0.55))
+                    .frame(width: 11, height: 7)
                     .padding(.horizontal, 3)
             }
-            .animation(.easeOut(duration: 0.14), value: isOn)
+            .animation(.easeOut(duration: 0.12), value: isOn)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 }
 
-struct TacticalBadge: View {
-    let text: String
-    var amber: Bool = false
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold, design: .monospaced))
-            .foregroundColor(amber ? TacticalTheme.amberBright : TacticalTheme.textSecondary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .fill(amber ? TacticalTheme.amberDim : TacticalTheme.bgElevated)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 4, style: .continuous)
-                    .stroke(amber ? TacticalTheme.amber.opacity(0.35) : TacticalTheme.border, lineWidth: 1)
-            )
-    }
-}
-
-struct TacticalActionButton: View {
+/// Razor-thin SHD ghost wireframe button with 1.5pt left tactical bar (never a fat filled orange pill)
+struct SHDButton: View {
     let title: String
     var symbol: String? = nil
-    var primary: Bool = false
+    var accent: Bool = false
     var compact: Bool = false
     let action: () -> Void
 
+    @State private var hovered = false
+
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 if let symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: compact ? 10 : 11, weight: .semibold))
+                        .font(.system(size: compact ? 10 : 10.5, weight: .regular))
                 }
                 Text(title)
-                    .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                    .font(.system(size: compact ? 11 : 11.5, weight: .medium))
+                    .kerning(0.4)
             }
-            .foregroundColor(primary ? TacticalTheme.bgBase : TacticalTheme.textPrimary)
-            .padding(.horizontal, compact ? 8 : 11)
-            .padding(.vertical, compact ? 4 : 6)
+            .foregroundColor(
+                accent
+                    ? (hovered ? SHDTheme.shdBright : SHDTheme.textPrimary)
+                    : (hovered ? SHDTheme.textPrimary : SHDTheme.textSecondary)
+            )
+            .padding(.horizontal, compact ? 9 : 12)
+            .padding(.vertical, compact ? 4.5 : 6)
             .background(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .fill(primary ? TacticalTheme.amber : TacticalTheme.bgElevated)
+                ZStack(alignment: .leading) {
+                    Rectangle()
+                        .fill(
+                            accent
+                                ? (hovered ? SHDTheme.shd.opacity(0.18) : SHDTheme.shdWash)
+                                : (hovered ? SHDTheme.glassHover : SHDTheme.glassRow)
+                        )
+                    if accent {
+                        Rectangle()
+                            .fill(SHDTheme.shd)
+                            .frame(width: 2)
+                    }
+                }
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 5, style: .continuous)
-                    .stroke(primary ? TacticalTheme.amberBright.opacity(0.5) : TacticalTheme.borderStrong, lineWidth: 1)
+                Rectangle()
+                    .stroke(accent ? SHDTheme.shdHairline : SHDTheme.hairline, lineWidth: 0.5)
             )
         }
         .buttonStyle(.plain)
+        .onHover { hovered = $0 }
     }
 }
 
-struct ShareModeSegmented: View {
+/// Hairline micro-tag
+struct SHDTag: View {
+    let text: String
+    var accent: Bool = false
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+            .kerning(0.6)
+            .foregroundColor(accent ? SHDTheme.shdBright : SHDTheme.textMuted)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1.5)
+            .overlay(
+                Rectangle()
+                    .stroke(accent ? SHDTheme.shd.opacity(0.35) : SHDTheme.hairline, lineWidth: 0.5)
+            )
+    }
+}
+
+/// Minimalist SHD policy switcher (underline hairline style, zero chunky box)
+struct SHDModeSelector: View {
     let mode: String
     let onSelect: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
-            modeBtn(key: "all", label: "默认共享全部")
-            modeBtn(key: "allowlist", label: "仅白名单")
+        HStack(spacing: 14) {
+            item(key: "all", label: "默认共享全部")
+            item(key: "allowlist", label: "仅白名单")
         }
-        .padding(2)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(TacticalTheme.bgBase)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(TacticalTheme.border, lineWidth: 1)
-        )
     }
 
-    private func modeBtn(key: String, label: String) -> some View {
+    private func item(key: String, label: String) -> some View {
         let active = (mode == key)
         return Button {
             if !active { onSelect(key) }
         } label: {
-            Text(label)
-                .font(.system(size: 11, weight: active ? .semibold : .medium))
-                .foregroundColor(active ? TacticalTheme.amberBright : TacticalTheme.textMuted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                        .fill(active ? TacticalTheme.amberDim : Color.clear)
-                )
+            VStack(spacing: 3) {
+                Text(label)
+                    .font(.system(size: 11, weight: active ? .medium : .regular))
+                    .foregroundColor(active ? SHDTheme.shdBright : SHDTheme.textMuted)
+                Rectangle()
+                    .fill(active ? SHDTheme.shd : Color.clear)
+                    .frame(height: 1.5)
+            }
+            .fixedSize()
         }
         .buttonStyle(.plain)
     }
 }
 
-struct TacticalSearchField: View {
+/// Feather-light bottom-hairline search input
+struct SHDSearchField: View {
     let placeholder: String
     @Binding var text: String
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(TacticalTheme.textMuted)
+                .font(.system(size: 10.5, weight: .light))
+                .foregroundColor(SHDTheme.textMuted)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12))
-                .foregroundColor(TacticalTheme.textPrimary)
+                .font(.system(size: 11.5, weight: .regular))
+                .foregroundColor(SHDTheme.textPrimary)
             if !text.isEmpty {
-                Button {
-                    text = ""
-                } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundColor(TacticalTheme.textMuted)
+                Button { text = "" } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 9.5, weight: .regular))
+                        .foregroundColor(SHDTheme.textMuted)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(TacticalTheme.bgBase)
-        )
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(Color.white.opacity(0.02))
         .overlay(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .stroke(TacticalTheme.border, lineWidth: 1)
+            Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5)
         )
     }
 }
 
-// MARK: - Surface 1: Menu Bar Tactical Popover
+// MARK: - Surface 1: Airy SHD Telemetry HUD Popover (No Lists — Lists Live in Console)
 
 struct MenuBarPopoverView: View {
     @ObservedObject var store: BridgeStore
-    @State private var activeTab: String = "sessions"
-    @State private var query: String = ""
-
-    private var filteredSessions: [LocalSessionItem] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.sessions }
-        return store.sessions.filter {
-            $0.title.lowercased().contains(q)
-                || $0.provider_id.lowercased().contains(q)
-                || $0.working_dir.lowercased().contains(q)
-                || $0.external_session_id.lowercased().contains(q)
-        }
-    }
-
-    private var filteredSkills: [LocalSkillItem] {
-        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !q.isEmpty else { return store.skills }
-        return store.skills.filter {
-            $0.name.lowercased().contains(q)
-                || $0.slug.lowercased().contains(q)
-                || ($0.scopes ?? []).joined(separator: " ").lowercased().contains(q)
-        }
-    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            // Top Amber Hairline
-            Rectangle()
-                .fill(
-                    LinearGradient(
-                        colors: [TacticalTheme.amber.opacity(0.85), TacticalTheme.amber.opacity(0.15)],
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
-                .frame(height: 2)
+        ZStack {
+            SmokedHUDGlass()
+            SHDTheme.canvasWash
 
-            // Header
-            HStack(spacing: 10) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .fill(TacticalTheme.amber)
-                        .frame(width: 26, height: 26)
-                    Image(systemName: "hexagon.fill")
-                        .font(.system(size: 13, weight: .bold))
-                        .foregroundColor(TacticalTheme.bgBase)
+            VStack(alignment: .leading, spacing: 0) {
+                // Ultra-thin 1pt SHD top telemetry beam
+                GeometryReader { geo in
+                    HStack(spacing: 0) {
+                        Rectangle()
+                            .fill(SHDTheme.shd)
+                            .frame(width: geo.size.width * 0.28, height: 1.5)
+                        Rectangle()
+                            .fill(SHDTheme.hairline)
+                            .frame(height: 0.5)
+                    }
                 }
+                .frame(height: 1.5)
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
+                // 1. Header Telemetry
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .center, spacing: 9) {
+                        SHDHexReticle(size: 17, color: SHDTheme.shd)
+
                         Text("BEE-BRIDGE")
-                            .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .foregroundColor(TacticalTheme.textPrimary)
+                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                            .kerning(2.2)
+                            .foregroundColor(SHDTheme.textPrimary)
 
-                        HStack(spacing: 4) {
-                            Circle()
+                        Spacer()
+
+                        HStack(spacing: 5) {
+                            Rectangle()
                                 .fill(store.overallState.color)
-                                .frame(width: 6, height: 6)
+                                .frame(width: 4.5, height: 4.5)
                             Text(store.overallState.label)
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(.system(size: 10.5, weight: .regular))
+                                .kerning(0.8)
                                 .foregroundColor(store.overallState.color)
                         }
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 1.5)
-                        .background(
-                            Capsule().fill(store.overallState.color.opacity(0.14))
-                        )
                     }
 
-                    Text(store.deviceName.isEmpty ? "本地桥接节点" : "\(store.deviceName) / \(store.serverHostDisplay)")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(TacticalTheme.textMuted)
-                        .lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(store.deviceName.isEmpty ? "LOCAL NODE" : store.deviceName)
+                            .foregroundColor(SHDTheme.textSecondary)
+                        Text("//")
+                            .foregroundColor(SHDTheme.shd.opacity(0.65))
+                        Text(store.serverHostDisplay)
+                            .foregroundColor(SHDTheme.textMuted)
+                            .lineLimit(1)
+                    }
+                    .font(.system(size: 10, weight: .regular, design: .monospaced))
                 }
+                .padding(.horizontal, 18)
+                .padding(.top, 15)
+                .padding(.bottom, 13)
 
-                Spacer()
+                SHDDivider()
+                    .padding(.horizontal, 18)
 
-                Button {
-                    store.refreshProbe()
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(TacticalTheme.textSecondary)
-                        .frame(width: 26, height: 26)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.bgElevated))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(TacticalTheme.border, lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .help("刷新探针")
-
-                Button {
-                    store.onOpenConsole?(.overview)
-                } label: {
-                    Image(systemName: "macwindow")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundColor(TacticalTheme.amberBright)
-                        .frame(width: 26, height: 26)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.amberDim))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(TacticalTheme.amber.opacity(0.4), lineWidth: 1))
-                }
-                .buttonStyle(.plain)
-                .help("打开本地控制台窗口")
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 10)
-            .background(TacticalTheme.bgSurface)
-
-            Divider().overlay(TacticalTheme.border)
-
-            // Agent Channels Strip
-            if !store.providers.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(store.providers) { p in
-                        HStack(spacing: 5) {
-                            Circle()
-                                .fill(p.available ? TacticalTheme.emerald : TacticalTheme.textMuted.opacity(0.5))
-                                .frame(width: 5.5, height: 5.5)
-                            Text(p.display_name)
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundColor(p.available ? TacticalTheme.textPrimary : TacticalTheme.textMuted)
-                                .lineLimit(1)
-                            Spacer(minLength: 0)
-                            Text(p.available ? "就绪" : "待机")
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                .foregroundColor(p.available ? TacticalTheme.emerald : TacticalTheme.textMuted)
+                // 2. Frameless Agent Channel Readout
+                VStack(alignment: .leading, spacing: 8) {
+                    if !store.daemonReachable {
+                        HStack {
+                            Text("后台守护进程未运行")
+                                .font(.system(size: 11.5, weight: .regular))
+                                .foregroundColor(SHDTheme.textSecondary)
+                            Spacer()
+                            SHDButton(title: "启动", symbol: "bolt", accent: true, compact: true) {
+                                store.restartDaemon()
+                            }
                         }
-                        .padding(.horizontal, 8)
                         .padding(.vertical, 6)
-                        .frame(maxWidth: .infinity)
-                        .background(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .fill(TacticalTheme.bgSurface)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                .stroke(TacticalTheme.border, lineWidth: 1)
-                        )
+                    } else if store.providers.isEmpty {
+                        Text("正在同步通道状态...")
+                            .font(.system(size: 11, weight: .light))
+                            .foregroundColor(SHDTheme.textMuted)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(store.providers) { p in
+                            HStack(spacing: 8) {
+                                Rectangle()
+                                    .fill(p.available ? SHDTheme.emerald : SHDTheme.textMuted.opacity(0.35))
+                                    .frame(width: 4, height: 4)
+
+                                Text(p.display_name)
+                                    .font(.system(size: 11.5, weight: .regular))
+                                    .foregroundColor(p.available ? SHDTheme.textPrimary : SHDTheme.textMuted)
+
+                                GeometryReader { g in
+                                    Path { path in
+                                        let y = g.size.height * 0.58
+                                        path.move(to: CGPoint(x: 4, y: y))
+                                        path.addLine(to: CGPoint(x: max(4, g.size.width - 4), y: y))
+                                    }
+                    .stroke(SHDTheme.hairlineSubtle, style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
+                                }
+                                .frame(height: 12)
+
+                                Text(p.available ? "就绪" : "待机")
+                                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                                    .foregroundColor(p.available ? SHDTheme.emerald : SHDTheme.textMuted)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 18)
+                .padding(.vertical, 13)
+
+                SHDDivider(accentTick: false)
+                    .padding(.horizontal, 18)
+
+                // 3. Two Airy SHD Metric Readout Tiles (Click jumps straight to Console section)
+                HStack(spacing: 0) {
+                    PopoverMetricTile(
+                        label: "工蜂会话",
+                        activeCount: store.sharedSessionCount,
+                        totalCount: store.sessions.count
+                    ) {
+                        store.onOpenConsole?(.sessions)
+                    }
+
+                    Rectangle()
+                        .fill(SHDTheme.hairline)
+                        .frame(width: 0.5, height: 46)
+
+                    PopoverMetricTile(
+                        label: "共享技能",
+                        activeCount: store.sharedSkillCount,
+                        totalCount: store.skills.count
+                    ) {
+                        store.onOpenConsole?(.skills)
                     }
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-            }
 
-            // Tab Switcher + Search
-            VStack(spacing: 8) {
-                HStack(spacing: 6) {
-                    popoverTabButton(
-                        key: "sessions",
-                        title: "工蜂会话",
-                        countText: "\(store.sharedSessionCount)/\(store.sessions.count)"
-                    )
-                    popoverTabButton(
-                        key: "skills",
-                        title: "共享技能",
-                        countText: "\(store.sharedSkillCount)/\(store.skills.count)"
-                    )
-                }
+                SHDDivider(accentTick: false)
 
-                HStack(spacing: 6) {
-                    TacticalSearchField(
-                        placeholder: activeTab == "sessions" ? "筛选会话..." : "筛选技能...",
-                        text: $query
-                    )
-
-                    ShareModeSegmented(
-                        mode: activeTab == "sessions" ? store.sessionShareMode : store.skillShareMode,
-                        onSelect: { m in
-                            if activeTab == "sessions" {
-                                store.setSessionMode(m)
-                            } else {
-                                store.setSkillMode(m)
-                            }
-                        }
-                    )
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.bottom, 8)
-
-            Divider().overlay(TacticalTheme.border)
-
-            // Quick Share List
-            ScrollView {
-                LazyVStack(spacing: 5) {
-                    if !store.daemonReachable {
-                        VStack(spacing: 8) {
-                            Text("后台守护服务未运行")
-                                .font(.system(size: 12, weight: .medium))
-                                .foregroundColor(TacticalTheme.textSecondary)
-                            TacticalActionButton(title: "启动后台服务", symbol: "bolt.fill", primary: true) {
-                                store.restartDaemon()
-                            }
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 40)
-                    } else if activeTab == "sessions" {
-                        if filteredSessions.isEmpty {
-                            emptyHint("无匹配本地会话")
-                        } else {
-                            ForEach(filteredSessions) { item in
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 5) {
-                                            TacticalBadge(text: item.provider_id, amber: true)
-                                            Text(item.title)
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundColor(TacticalTheme.textPrimary)
-                                                .lineLimit(1)
-                                        }
-                                        Text(compactPath(item.working_dir))
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundColor(TacticalTheme.textMuted)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                    TacticalSwitch(isOn: item.shared) { val in
-                                        store.toggleSession(item, shared: val)
-                                    }
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 7)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(TacticalTheme.bgSurface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .stroke(item.shared ? TacticalTheme.borderStrong.opacity(0.65) : TacticalTheme.border, lineWidth: 1)
-                                )
-                            }
-                        }
-                    } else {
-                        if filteredSkills.isEmpty {
-                            emptyHint("无匹配本机技能")
-                        } else {
-                            ForEach(filteredSkills) { sk in
-                                HStack(spacing: 8) {
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        HStack(spacing: 5) {
-                                            Text(sk.name)
-                                                .font(.system(size: 12, weight: .medium))
-                                                .foregroundColor(TacticalTheme.textPrimary)
-                                                .lineLimit(1)
-                                            ForEach((sk.scopes ?? []).prefix(2), id: \.self) { sc in
-                                                TacticalBadge(text: sc, amber: false)
-                                            }
-                                        }
-                                        Text(sk.slug)
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundColor(TacticalTheme.textMuted)
-                                            .lineLimit(1)
-                                    }
-                                    Spacer(minLength: 4)
-                                    TacticalSwitch(isOn: sk.shared) { val in
-                                        store.toggleSkill(sk, shared: val)
-                                    }
-                                }
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 7)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .fill(TacticalTheme.bgSurface)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                        .stroke(sk.shared ? TacticalTheme.borderStrong.opacity(0.65) : TacticalTheme.border, lineWidth: 1)
-                                )
-                            }
-                        }
+                // 4. Feather-Light Command Strip
+                HStack(spacing: 10) {
+                    SHDButton(title: "打开控制台", symbol: "slider.horizontal.3", accent: true, compact: true) {
+                        store.onOpenConsole?(.sessions)
                     }
+
+                    Spacer()
+
+                    PopoverIconAction(symbol: "arrow.clockwise", help: "刷新探针") {
+                        store.refreshProbe()
+                    }
+
+                    PopoverIconAction(symbol: "bolt.horizontal", help: "重启后台服务") {
+                        store.restartDaemon()
+                    }
+
+                    Button {
+                        NSApplication.shared.terminate(nil)
+                    } label: {
+                        Text("退出")
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundColor(SHDTheme.textMuted)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 3)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .padding(10)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
             }
 
-            Divider().overlay(TacticalTheme.border)
-
-            // Footer Actions (100% Native App Window, zero browser URL)
-            HStack(spacing: 8) {
-                TacticalActionButton(title: "打开控制台", symbol: "macwindow", primary: true, compact: true) {
-                    store.onOpenConsole?(activeTab == "skills" ? .skills : .sessions)
-                }
-
-                TacticalActionButton(
-                    title: store.restarting ? "重启中" : "重启服务",
-                    symbol: "arrow.triangle.2.circlepath",
-                    compact: true
-                ) {
-                    store.restartDaemon()
-                }
-
-                Spacer()
-
-                Button {
-                    NSApplication.shared.terminate(nil)
-                } label: {
-                    Text("退出")
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(TacticalTheme.textMuted)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 4)
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
-            .background(TacticalTheme.bgSurface)
+            SHDCornerBrackets(color: SHDTheme.shd.opacity(0.42), length: 6, lineWidth: 1)
+                .padding(3)
         }
-        .frame(width: 400, height: 530)
-        .background(TacticalTheme.bgBase)
+        .frame(width: 312)
+        .fixedSize(horizontal: false, vertical: true)
         .preferredColorScheme(.dark)
-    }
-
-    private func popoverTabButton(key: String, title: String, countText: String) -> some View {
-        let active = (activeTab == key)
-        return Button {
-            activeTab = key
-        } label: {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundColor(active ? TacticalTheme.textPrimary : TacticalTheme.textMuted)
-                Text(countText)
-                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                    .foregroundColor(active ? TacticalTheme.amberBright : TacticalTheme.textMuted)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 6)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(active ? TacticalTheme.amberDim : TacticalTheme.bgSurface)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(active ? TacticalTheme.amber.opacity(0.45) : TacticalTheme.border, lineWidth: 1)
-            )
-        }
-        .buttonStyle(.plain)
-    }
-
-    private func emptyHint(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 12))
-            .foregroundColor(TacticalTheme.textMuted)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 36)
     }
 }
 
-// MARK: - Surface 2: Standalone Native Desktop Console Window
+private struct PopoverMetricTile: View {
+    let label: String
+    let activeCount: Int
+    let totalCount: Int
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .center, spacing: 10) {
+                Rectangle()
+                    .fill(hovered ? SHDTheme.shdBright : SHDTheme.shd.opacity(0.75))
+                    .frame(width: 1.5, height: 30)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(String(format: "%02d", activeCount))
+                            .font(.system(size: 23, weight: .light, design: .monospaced))
+                            .foregroundColor(SHDTheme.textPrimary)
+                        Text("/\(String(format: "%02d", totalCount))")
+                            .font(.system(size: 11, weight: .light, design: .monospaced))
+                            .foregroundColor(SHDTheme.textMuted)
+                    }
+
+                    HStack(spacing: 4) {
+                        Text(label)
+                            .font(.system(size: 10.5, weight: .regular))
+                            .foregroundColor(hovered ? SHDTheme.shdBright : SHDTheme.textSecondary)
+                        Image(systemName: "chevron.right")
+                            .font(.system(size: 8.5, weight: .medium))
+                            .foregroundColor(hovered ? SHDTheme.shdBright : SHDTheme.textMuted)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(hovered ? SHDTheme.glassHover : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct PopoverIconAction: View {
+    let symbol: String
+    let help: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .regular))
+                .foregroundColor(hovered ? SHDTheme.shdBright : SHDTheme.textSecondary)
+                .frame(width: 24, height: 24)
+                .background(hovered ? SHDTheme.glassHover : Color.clear)
+                .overlay(
+                    Rectangle().stroke(hovered ? SHDTheme.hairlineStrong : Color.clear, lineWidth: 0.5)
+                )
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .onHover { hovered = $0 }
+    }
+}
+
+// MARK: - Surface 2: SHD / ISAC Native Desktop Console Window
 
 struct BridgeConsoleWindowView: View {
     @ObservedObject var store: BridgeStore
@@ -1025,145 +1025,120 @@ struct BridgeConsoleWindowView: View {
     @State private var skillScopeFilter = "all"
 
     var body: some View {
-        HStack(spacing: 0) {
-            // Left Tactical Sidebar
-            VStack(alignment: .leading, spacing: 0) {
-                // Brand Header
-                HStack(spacing: 10) {
-                    ZStack {
-                        RoundedRectangle(cornerRadius: 7, style: .continuous)
-                            .fill(TacticalTheme.amber)
-                            .frame(width: 28, height: 28)
-                        Image(systemName: "hexagon.fill")
-                            .font(.system(size: 14, weight: .bold))
-                            .foregroundColor(TacticalTheme.bgBase)
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text("BEE-BRIDGE")
-                            .font(.system(size: 13, weight: .bold, design: .monospaced))
-                            .foregroundColor(TacticalTheme.textPrimary)
-                        Text("LOCAL CLIENT")
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(TacticalTheme.amber)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+        ZStack {
+            SmokedHUDGlass()
+            SHDTheme.canvasWash
 
-                // Live Node Status Pill Card
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(store.overallState.color)
-                            .frame(width: 7, height: 7)
-                        Text(store.overallState.label)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundColor(store.overallState.color)
-                        Spacer()
-                        if !store.activeTurns.isEmpty {
-                            TacticalBadge(text: "\(store.activeTurns.count) 任务", amber: true)
+            HStack(spacing: 0) {
+                // Left Minimalist SHD Navigation Rail
+                VStack(alignment: .leading, spacing: 0) {
+                    // Top Window Safe Clearance + Brand Mark
+                    HStack(spacing: 9) {
+                        SHDHexReticle(size: 18, color: SHDTheme.shd)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("BEE-BRIDGE")
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .kerning(2.0)
+                                .foregroundColor(SHDTheme.textPrimary)
+                            Text("SHD LOCAL CONSOLE")
+                                .font(.system(size: 8.5, weight: .regular, design: .monospaced))
+                                .kerning(1.4)
+                                .foregroundColor(SHDTheme.shd.opacity(0.85))
                         }
                     }
-                    Text(store.deviceName.isEmpty ? "未命名节点" : store.deviceName)
-                        .font(.system(size: 11, weight: .medium, design: .monospaced))
-                        .foregroundColor(TacticalTheme.textPrimary)
-                        .lineLimit(1)
-                    Text(store.serverHostDisplay)
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundColor(TacticalTheme.textMuted)
-                        .lineLimit(1)
-                }
-                .padding(10)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(TacticalTheme.bgSurface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .stroke(TacticalTheme.border, lineWidth: 1)
-                )
-                .padding(.horizontal, 12)
-                .padding(.bottom, 14)
+                    .padding(.horizontal, 18)
+                    .padding(.top, 36)
+                    .padding(.bottom, 18)
 
-                // Navigation Rail
-                VStack(spacing: 4) {
-                    ForEach(ConsoleSection.allCases) { sec in
-                        sidebarNavButton(sec)
-                    }
-                }
-                .padding(.horizontal, 10)
+                    SHDDivider()
+                        .padding(.horizontal, 18)
 
-                Spacer()
-
-                Divider().overlay(TacticalTheme.border)
-
-                VStack(spacing: 6) {
-                    Button {
-                        store.refreshProbe()
-                    } label: {
+                    // Node Telemetry Summary
+                    VStack(alignment: .leading, spacing: 5) {
                         HStack(spacing: 6) {
-                            Image(systemName: "arrow.clockwise")
-                                .font(.system(size: 11, weight: .semibold))
-                            Text(store.refreshing ? "刷新中..." : "刷新探针与目录")
-                                .font(.system(size: 11.5, weight: .medium))
+                            Rectangle()
+                                .fill(store.overallState.color)
+                                .frame(width: 4.5, height: 4.5)
+                            Text(store.overallState.code)
+                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                .kerning(1.4)
+                                .foregroundColor(store.overallState.color)
                             Spacer()
+                            Text(store.overallState.label)
+                                .font(.system(size: 10, weight: .regular))
+                                .foregroundColor(SHDTheme.textSecondary)
                         }
-                        .foregroundColor(TacticalTheme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.bgSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(TacticalTheme.border, lineWidth: 1))
+                        Text(store.deviceName.isEmpty ? "LOCAL NODE" : store.deviceName)
+                            .font(.system(size: 11, weight: .regular, design: .monospaced))
+                            .foregroundColor(SHDTheme.textPrimary)
+                            .lineLimit(1)
+                        Text(store.serverHostDisplay)
+                            .font(.system(size: 10, weight: .light, design: .monospaced))
+                            .foregroundColor(SHDTheme.textMuted)
+                            .lineLimit(1)
                     }
-                    .buttonStyle(.plain)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 14)
 
-                    Button {
-                        store.restartDaemon()
-                    } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "bolt.horizontal.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(TacticalTheme.amber)
-                            Text(store.restarting ? "正在重启..." : "重启后台守护")
-                                .font(.system(size: 11.5, weight: .medium))
-                            Spacer()
+                    SHDDivider(accentTick: false)
+                        .padding(.horizontal, 18)
+                        .padding(.bottom, 12)
+
+                    // Nav Items (Hairline left-bar indicator, zero boxy backgrounds)
+                    VStack(spacing: 2) {
+                        ForEach(ConsoleSection.allCases) { sec in
+                            sidebarItem(sec)
                         }
-                        .foregroundColor(TacticalTheme.textPrimary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.bgSurface))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(TacticalTheme.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
+
+                    Spacer()
+
+                    SHDDivider(accentTick: false)
+                        .padding(.horizontal, 18)
+
+                    HStack(spacing: 8) {
+                        SHDButton(
+                            title: store.refreshing ? "同步中" : "刷新",
+                            symbol: "arrow.clockwise",
+                            compact: true
+                        ) {
+                            store.refreshProbe()
+                        }
+
+                        SHDButton(
+                            title: store.restarting ? "重启中" : "重启守护",
+                            symbol: "bolt.horizontal",
+                            compact: true
+                        ) {
+                            store.restartDaemon()
+                        }
+                    }
+                    .padding(16)
                 }
-                .padding(12)
-            }
-            .frame(width: 210)
-            .background(TacticalTheme.bgSidebar)
+                .frame(width: 204)
+                .background(SHDTheme.sidebarWash)
 
-            Rectangle()
-                .fill(TacticalTheme.border)
-                .frame(width: 1)
+                Rectangle()
+                    .fill(SHDTheme.hairline)
+                    .frame(width: 0.5)
 
-            // Main Content Stage
-            ZStack {
-                TacticalTheme.bgBase.ignoresSafeArea()
-
-                switch store.selectedSection {
-                case .overview:
-                    overviewPane
-                case .sessions:
-                    sessionsPane
-                case .skills:
-                    skillsPane
-                case .logs:
-                    logsPane
+                // Right Stage
+                VStack(spacing: 0) {
+                    switch store.selectedSection {
+                    case .overview:
+                        overviewPane
+                    case .sessions:
+                        sessionsPane
+                    case .skills:
+                        skillsPane
+                    case .logs:
+                        logsPane
+                    }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 820, minHeight: 540)
-        .background(TacticalTheme.bgBase)
+        .frame(minWidth: 840, minHeight: 560)
         .preferredColorScheme(.dark)
         .onChange(of: store.selectedSection) {
             if store.selectedSection == .logs {
@@ -1172,9 +1147,9 @@ struct BridgeConsoleWindowView: View {
         }
     }
 
-    private func sidebarNavButton(_ sec: ConsoleSection) -> some View {
+    private func sidebarItem(_ sec: ConsoleSection) -> some View {
         let active = (store.selectedSection == sec)
-        let badge: String? = {
+        let countText: String? = {
             switch sec {
             case .sessions: return "\(store.sharedSessionCount)/\(store.sessions.count)"
             case .skills: return "\(store.sharedSkillCount)/\(store.skills.count)"
@@ -1185,39 +1160,29 @@ struct BridgeConsoleWindowView: View {
         return Button {
             store.selectedSection = sec
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 10) {
                 Rectangle()
-                    .fill(active ? TacticalTheme.amber : Color.clear)
-                    .frame(width: 2.5, height: 15)
-                    .cornerRadius(1.5)
+                    .fill(active ? SHDTheme.shd : Color.clear)
+                    .frame(width: 2, height: 28)
 
-                Image(systemName: sec.symbol)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(active ? TacticalTheme.amberBright : TacticalTheme.textMuted)
-                    .frame(width: 16)
+                Text(sec.code)
+                    .font(.system(size: 10, weight: .light, design: .monospaced))
+                    .foregroundColor(active ? SHDTheme.shd : SHDTheme.textMuted)
 
                 Text(sec.rawValue)
-                    .font(.system(size: 12.5, weight: active ? .semibold : .medium))
-                    .foregroundColor(active ? TacticalTheme.textPrimary : TacticalTheme.textSecondary)
+                    .font(.system(size: 12.5, weight: active ? .medium : .regular))
+                    .foregroundColor(active ? SHDTheme.textPrimary : SHDTheme.textSecondary)
 
                 Spacer()
 
-                if let badge {
-                    Text(badge)
-                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundColor(active ? TacticalTheme.amberBright : TacticalTheme.textMuted)
+                if let countText {
+                    Text(countText)
+                        .font(.system(size: 10.5, weight: .light, design: .monospaced))
+                        .foregroundColor(active ? SHDTheme.shdBright : SHDTheme.textMuted)
                 }
             }
-            .padding(.trailing, 10)
-            .padding(.vertical, 7)
-            .background(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .fill(active ? TacticalTheme.amberDim : Color.clear)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .stroke(active ? TacticalTheme.amber.opacity(0.35) : Color.clear, lineWidth: 1)
-            )
+            .padding(.trailing, 18)
+            .background(active ? SHDTheme.shdWash : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -1227,105 +1192,102 @@ struct BridgeConsoleWindowView: View {
 
     private var overviewPane: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                paneHeader(title: "节点与通道", tag: store.overallState.label)
+            VStack(alignment: .leading, spacing: 26) {
+                paneHeader(code: "01 // TELEMETRY", title: "节点与通道", metric: store.overallState.label)
 
                 if !store.lastError.isEmpty && !store.connected {
                     HStack(spacing: 8) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .foregroundColor(TacticalTheme.red)
+                        Rectangle().fill(SHDTheme.red).frame(width: 2, height: 18)
                         Text(store.lastError)
-                            .font(.system(size: 11.5, design: .monospaced))
-                            .foregroundColor(TacticalTheme.red)
-                            .lineLimit(2)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(SHDTheme.red)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(TacticalTheme.red.opacity(0.1)))
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(TacticalTheme.red.opacity(0.35), lineWidth: 1))
+                    .overlay(Rectangle().stroke(SHDTheme.red.opacity(0.35), lineWidth: 0.5))
                 }
 
-                // Agent Providers Grid
+                // Agent Channels Matrix (Hairline architectural grid, zero bulky cards)
                 VStack(alignment: .leading, spacing: 10) {
-                    sectionTitle("本机 Agent 通道")
+                    microSectionHeader("AGENT CHANNELS // 本机通道")
 
-                    LazyVGrid(
-                        columns: [GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10), GridItem(.flexible(), spacing: 10)],
-                        spacing: 10
-                    ) {
+                    HStack(spacing: 12) {
                         ForEach(store.providers) { p in
-                            VStack(alignment: .leading, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 10) {
                                 HStack {
                                     HStack(spacing: 6) {
-                                        Circle()
-                                            .fill(p.available ? TacticalTheme.emerald : TacticalTheme.textMuted.opacity(0.5))
-                                            .frame(width: 7, height: 7)
+                                        Rectangle()
+                                            .fill(p.available ? SHDTheme.emerald : SHDTheme.textMuted.opacity(0.4))
+                                            .frame(width: 5, height: 5)
                                         Text(p.display_name)
-                                            .font(.system(size: 13, weight: .semibold))
-                                            .foregroundColor(TacticalTheme.textPrimary)
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundColor(SHDTheme.textPrimary)
                                     }
                                     Spacer()
-                                    TacticalBadge(text: p.available ? "就绪" : "待机", amber: p.available)
+                                    SHDTag(text: p.available ? "READY" : "STANDBY", accent: p.available)
                                 }
 
-                                VStack(alignment: .leading, spacing: 4) {
+                                SHDDivider(accentTick: p.available)
+
+                                VStack(alignment: .leading, spacing: 5) {
                                     ForEach(p.drivers) { dr in
                                         HStack {
                                             Text(dr.driver_id)
-                                                .font(.system(size: 10.5, design: .monospaced))
-                                                .foregroundColor(dr.available ? TacticalTheme.textSecondary : TacticalTheme.textMuted)
+                                                .font(.system(size: 10.5, weight: .light, design: .monospaced))
+                                                .foregroundColor(dr.available ? SHDTheme.textSecondary : SHDTheme.textMuted)
                                             Spacer()
                                             Text(dr.status)
-                                                .font(.system(size: 10, design: .monospaced))
-                                                .foregroundColor(dr.available ? TacticalTheme.emerald : TacticalTheme.textMuted)
+                                                .font(.system(size: 10, weight: .light, design: .monospaced))
+                                                .foregroundColor(dr.available ? SHDTheme.emerald : SHDTheme.textMuted)
                                         }
                                     }
                                 }
                             }
-                            .padding(12)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(TacticalTheme.bgSurface))
-                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(TacticalTheme.border, lineWidth: 1))
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .background(SHDTheme.glassRow)
+                            .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
+                            .overlay(SHDCornerBrackets(color: p.available ? SHDTheme.shd.opacity(0.4) : SHDTheme.hairlineStrong))
                         }
                     }
                 }
 
-                // Connection Config Card
-                VStack(alignment: .leading, spacing: 10) {
-                    sectionTitle("服务端连接配置")
+                // Connection Config
+                VStack(alignment: .leading, spacing: 12) {
+                    microSectionHeader("LINK CONFIG // 服务端连接")
 
-                    VStack(spacing: 10) {
-                        HStack(spacing: 12) {
-                            configField(label: "节点名称", placeholder: "macmini", text: $store.editDeviceName)
-                            configField(label: "服务端地址", placeholder: "https://bee-work.example.com", text: $store.editServerURL, mono: true)
+                    VStack(spacing: 14) {
+                        HStack(spacing: 16) {
+                            shdTextField(label: "节点名称", placeholder: "macmini", text: $store.editDeviceName)
+                            shdTextField(label: "服务端地址", placeholder: "https://bee-work.example.com", text: $store.editServerURL, mono: true)
                         }
 
-                        HStack(spacing: 12) {
-                            configField(
-                                label: "更新配对令牌 (留空保持现有 \(store.tokenMasked))",
-                                placeholder: "粘贴新配对 Token...",
-                                text: $store.editToken,
-                                mono: true
-                            )
-                        }
+                        shdTextField(
+                            label: "更新配对令牌 (留空保持现有 \(store.tokenMasked))",
+                            placeholder: "粘贴新配对 Token...",
+                            text: $store.editToken,
+                            mono: true
+                        )
 
-                        HStack {
+                        HStack(spacing: 10) {
                             Spacer()
-                            TacticalActionButton(title: "保存配置", symbol: "checkmark") {
+                            SHDButton(title: "保存配置", symbol: "checkmark") {
                                 store.saveConnectionConfig(restartAfter: false)
                             }
-                            TacticalActionButton(title: "保存并重连", symbol: "bolt.fill", primary: true) {
+                            SHDButton(title: "保存并重连", symbol: "bolt", accent: true) {
                                 store.saveConnectionConfig(restartAfter: true)
                             }
                         }
                     }
-                    .padding(14)
-                    .background(RoundedRectangle(cornerRadius: 7).fill(TacticalTheme.bgSurface))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(TacticalTheme.border, lineWidth: 1))
+                    .padding(16)
+                    .background(SHDTheme.glassRow)
+                    .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
                 }
 
-                // Allowed Workspace Roots + Extra Skill Dirs
-                HStack(alignment: .top, spacing: 12) {
-                    directoryListCard(
+                // Directories
+                HStack(alignment: .top, spacing: 16) {
+                    directoryPanel(
+                        code: "WORKSPACE ROOTS",
                         title: "授权工作目录",
                         paths: store.allowedRoots,
                         canRemoveLast: false,
@@ -1333,8 +1295,9 @@ struct BridgeConsoleWindowView: View {
                         onRemove: { store.removeAllowedRoot($0) }
                     )
 
-                    directoryListCard(
-                        title: "额外技能扫描目录",
+                    directoryPanel(
+                        code: "EXTRA SKILL ROOTS",
+                        title: "额外技能目录",
                         paths: store.extraSkillDirs,
                         canRemoveLast: true,
                         onAdd: { store.addExtraSkillDir() },
@@ -1342,23 +1305,23 @@ struct BridgeConsoleWindowView: View {
                     )
                 }
             }
-            .padding(20)
+            .padding(26)
         }
     }
 
-    private func configField(label: String, placeholder: String, text: Binding<String>, mono: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+    private func shdTextField(label: String, placeholder: String, text: Binding<String>, mono: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
             Text(label)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundColor(TacticalTheme.textSecondary)
+                .font(.system(size: 10.5, weight: .regular))
+                .foregroundColor(SHDTheme.textMuted)
             TextField(placeholder, text: text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 12, design: mono ? .monospaced : .default))
-                .foregroundColor(TacticalTheme.textPrimary)
+                .font(.system(size: 12, weight: .regular, design: mono ? .monospaced : .default))
+                .foregroundColor(SHDTheme.textPrimary)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.bgBase))
-                .overlay(RoundedRectangle(cornerRadius: 5).stroke(TacticalTheme.border, lineWidth: 1))
+                .background(Color.white.opacity(0.02))
+                .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
                 .onChange(of: text.wrappedValue) {
                     store.configDirty = true
                 }
@@ -1366,7 +1329,8 @@ struct BridgeConsoleWindowView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func directoryListCard(
+    private func directoryPanel(
+        code: String,
         title: String,
         paths: [String],
         canRemoveLast: Bool,
@@ -1375,66 +1339,63 @@ struct BridgeConsoleWindowView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                sectionTitle(title)
+                microSectionHeader("\(code) // \(title)")
                 Spacer()
-                TacticalActionButton(title: "添加目录", symbol: "plus", compact: true, action: onAdd)
+                SHDButton(title: "添加", symbol: "plus", compact: true, action: onAdd)
             }
 
-            VStack(spacing: 6) {
+            VStack(spacing: 0) {
                 if paths.isEmpty {
-                    Text("暂未配置额外目录")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(TacticalTheme.textMuted)
+                    Text("未配置额外目录")
+                        .font(.system(size: 11.5, weight: .light))
+                        .foregroundColor(SHDTheme.textMuted)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 8)
+                        .padding(14)
                 } else {
-                    ForEach(paths, id: \.self) { p in
-                        HStack(spacing: 8) {
-                            Image(systemName: "folder")
-                                .font(.system(size: 11))
-                                .foregroundColor(TacticalTheme.amber)
+                    ForEach(Array(paths.enumerated()), id: \.element) { idx, p in
+                        HStack(spacing: 10) {
+                            Rectangle()
+                                .fill(SHDTheme.shd.opacity(0.75))
+                                .frame(width: 1.5, height: 14)
                             Text(p)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(TacticalTheme.textPrimary)
+                                .font(.system(size: 11, weight: .regular, design: .monospaced))
+                                .foregroundColor(SHDTheme.textPrimary)
                                 .lineLimit(1)
                             Spacer()
-                            Button {
-                                store.revealPath(p)
-                            } label: {
-                                Image(systemName: "arrow.up.forward.square")
-                                    .font(.system(size: 11))
-                                    .foregroundColor(TacticalTheme.textMuted)
+                            Button { store.revealPath(p) } label: {
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10))
+                                    .foregroundColor(SHDTheme.textMuted)
                             }
                             .buttonStyle(.plain)
                             .help("在访达中显示")
 
                             if canRemoveLast || paths.count > 1 {
-                                Button {
-                                    onRemove(p)
-                                } label: {
-                                    Image(systemName: "trash")
-                                        .font(.system(size: 11))
-                                        .foregroundColor(TacticalTheme.textMuted)
+                                Button { onRemove(p) } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10))
+                                        .foregroundColor(SHDTheme.textMuted)
                                 }
                                 .buttonStyle(.plain)
-                                .help("移除目录")
+                                .help("移除")
                             }
                         }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.bgBase))
-                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(TacticalTheme.border, lineWidth: 1))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+
+                        if idx < paths.count - 1 {
+                            Rectangle().fill(SHDTheme.hairlineSubtle).frame(height: 0.5)
+                        }
                     }
                 }
             }
-            .padding(12)
-            .background(RoundedRectangle(cornerRadius: 7).fill(TacticalTheme.bgSurface))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(TacticalTheme.border, lineWidth: 1))
+            .background(SHDTheme.glassRow)
+            .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: Pane 2 - Sessions Sharing
+    // MARK: Pane 2 - Clean Hairline Sessions Table
 
     private var sessionProviders: [String] {
         Array(Set(store.sessions.map(\.provider_id))).sorted()
@@ -1443,9 +1404,7 @@ struct BridgeConsoleWindowView: View {
     private var filteredConsoleSessions: [LocalSessionItem] {
         let q = sessionSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return store.sessions.filter { s in
-            if sessionProviderFilter != "all" && s.provider_id != sessionProviderFilter {
-                return false
-            }
+            if sessionProviderFilter != "all" && s.provider_id != sessionProviderFilter { return false }
             if q.isEmpty { return true }
             return s.title.lowercased().contains(q)
                 || s.working_dir.lowercased().contains(q)
@@ -1455,109 +1414,67 @@ struct BridgeConsoleWindowView: View {
     }
 
     private var sessionsPane: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .bottom) {
                 paneHeader(
+                    code: "02 // WORKER SESSIONS",
                     title: "工蜂会话权限",
-                    tag: "\(store.sharedSessionCount) / \(store.sessions.count) 已共享"
+                    metric: "\(String(format: "%02d", store.sharedSessionCount)) / \(String(format: "%02d", store.sessions.count))"
                 )
                 Spacer()
-                ShareModeSegmented(mode: store.sessionShareMode) { m in
+                SHDModeSelector(mode: store.sessionShareMode) { m in
                     store.setSessionMode(m)
                 }
             }
 
-            HStack(spacing: 8) {
-                TacticalSearchField(placeholder: "搜索会话标题 / 目录 / ID...", text: $sessionSearch)
-                    .frame(maxWidth: 280)
+            HStack(spacing: 10) {
+                SHDSearchField(placeholder: "检索会话标题、目录或 ID...", text: $sessionSearch)
+                    .frame(maxWidth: 260)
 
-                filterPill(title: "全部", active: sessionProviderFilter == "all") {
-                    sessionProviderFilter = "all"
-                }
-                ForEach(sessionProviders, id: \.self) { pid in
-                    filterPill(title: pid, active: sessionProviderFilter == pid) {
-                        sessionProviderFilter = pid
+                HStack(spacing: 12) {
+                    filterTab(title: "ALL", active: sessionProviderFilter == "all") {
+                        sessionProviderFilter = "all"
+                    }
+                    ForEach(sessionProviders, id: \.self) { pid in
+                        filterTab(title: pid.uppercased(), active: sessionProviderFilter == pid) {
+                            sessionProviderFilter = pid
+                        }
                     }
                 }
+                .padding(.leading, 6)
 
                 Spacer()
 
-                TacticalActionButton(title: "当前全开", compact: true) {
+                SHDButton(title: "全部开启", compact: true) {
                     store.batchSetSessions(filteredConsoleSessions, shared: true)
                 }
-                TacticalActionButton(title: "当前全关", compact: true) {
+                SHDButton(title: "全部关闭", compact: true) {
                     store.batchSetSessions(filteredConsoleSessions, shared: false)
                 }
             }
 
+            SHDDivider()
+
             ScrollView {
-                LazyVStack(spacing: 6) {
+                LazyVStack(spacing: 0) {
                     if filteredConsoleSessions.isEmpty {
-                        Text("暂无匹配会话")
-                            .font(.system(size: 12.5))
-                            .foregroundColor(TacticalTheme.textMuted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 60)
+                        emptyTableState("未检索到匹配的本机会话")
                     } else {
                         ForEach(filteredConsoleSessions) { item in
-                            HStack(spacing: 12) {
-                                TacticalBadge(text: item.provider_id, amber: true)
-                                    .frame(width: 68, alignment: .leading)
-
-                                VStack(alignment: .leading, spacing: 3) {
-                                    HStack(spacing: 8) {
-                                        Text(item.title)
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                            .foregroundColor(TacticalTheme.textPrimary)
-                                            .lineLimit(1)
-                                        Text("#\(String(item.external_session_id.prefix(8)))")
-                                            .font(.system(size: 10.5, design: .monospaced))
-                                            .foregroundColor(TacticalTheme.textMuted)
-                                        if let cnt = item.message_count, cnt > 0 {
-                                            TacticalBadge(text: "\(cnt) 条", amber: false)
-                                        }
-                                    }
-                                    Text(item.working_dir)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundColor(TacticalTheme.textSecondary)
-                                        .lineLimit(1)
-                                }
-
-                                Spacer()
-
-                                Button {
-                                    store.revealPath(item.working_dir)
-                                } label: {
-                                    Image(systemName: "folder")
-                                        .font(.system(size: 11.5))
-                                        .foregroundColor(TacticalTheme.textMuted)
-                                        .frame(width: 26, height: 26)
-                                        .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.bgElevated))
-                                }
-                                .buttonStyle(.plain)
-                                .help("在访达中打开工作目录")
-
-                                TacticalSwitch(isOn: item.shared) { val in
-                                    store.toggleSession(item, shared: val)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(TacticalTheme.bgSurface))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(item.shared ? TacticalTheme.borderStrong.opacity(0.6) : TacticalTheme.border, lineWidth: 1)
+                            SHDSessionRow(
+                                item: item,
+                                onReveal: { store.revealPath(item.working_dir) },
+                                onToggle: { store.toggleSession(item, shared: $0) }
                             )
                         }
                     }
                 }
-                .padding(.bottom, 8)
             }
         }
-        .padding(20)
+        .padding(26)
     }
 
-    // MARK: Pane 3 - Skills Sharing
+    // MARK: Pane 3 - Clean Hairline Skills Table
 
     private var skillScopes: [String] {
         var set = Set<String>()
@@ -1570,9 +1487,7 @@ struct BridgeConsoleWindowView: View {
     private var filteredConsoleSkills: [LocalSkillItem] {
         let q = skillSearch.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return store.skills.filter { sk in
-            if skillScopeFilter != "all" && !(sk.scopes ?? []).contains(skillScopeFilter) {
-                return false
-            }
+            if skillScopeFilter != "all" && !(sk.scopes ?? []).contains(skillScopeFilter) { return false }
             if q.isEmpty { return true }
             return sk.name.lowercased().contains(q)
                 || sk.slug.lowercased().contains(q)
@@ -1581,188 +1496,297 @@ struct BridgeConsoleWindowView: View {
     }
 
     private var skillsPane: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .bottom) {
                 paneHeader(
+                    code: "03 // SHARED SKILLS",
                     title: "共享技能权限",
-                    tag: "\(store.sharedSkillCount) / \(store.skills.count) 已共享"
+                    metric: "\(String(format: "%02d", store.sharedSkillCount)) / \(String(format: "%02d", store.skills.count))"
                 )
                 Spacer()
-                ShareModeSegmented(mode: store.skillShareMode) { m in
+                SHDModeSelector(mode: store.skillShareMode) { m in
                     store.setSkillMode(m)
                 }
             }
 
-            HStack(spacing: 8) {
-                TacticalSearchField(placeholder: "搜索技能名称 / slug / 描述...", text: $skillSearch)
-                    .frame(maxWidth: 280)
+            HStack(spacing: 10) {
+                SHDSearchField(placeholder: "检索技能名称、slug 或说明...", text: $skillSearch)
+                    .frame(maxWidth: 260)
 
-                filterPill(title: "全部", active: skillScopeFilter == "all") {
-                    skillScopeFilter = "all"
-                }
-                ForEach(skillScopes, id: \.self) { sc in
-                    filterPill(title: sc, active: skillScopeFilter == sc) {
-                        skillScopeFilter = sc
+                HStack(spacing: 12) {
+                    filterTab(title: "ALL", active: skillScopeFilter == "all") {
+                        skillScopeFilter = "all"
+                    }
+                    ForEach(skillScopes, id: \.self) { sc in
+                        filterTab(title: sc.uppercased(), active: skillScopeFilter == sc) {
+                            skillScopeFilter = sc
+                        }
                     }
                 }
+                .padding(.leading, 6)
 
                 Spacer()
 
-                TacticalActionButton(title: "当前全开", compact: true) {
+                SHDButton(title: "全部开启", compact: true) {
                     store.batchSetSkills(filteredConsoleSkills, shared: true)
                 }
-                TacticalActionButton(title: "当前全关", compact: true) {
+                SHDButton(title: "全部关闭", compact: true) {
                     store.batchSetSkills(filteredConsoleSkills, shared: false)
                 }
             }
 
+            SHDDivider()
+
             ScrollView {
-                LazyVStack(spacing: 6) {
+                LazyVStack(spacing: 0) {
                     if filteredConsoleSkills.isEmpty {
-                        Text("暂无匹配本机技能")
-                            .font(.system(size: 12.5))
-                            .foregroundColor(TacticalTheme.textMuted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 60)
+                        emptyTableState("未检索到匹配的本机技能")
                     } else {
                         ForEach(filteredConsoleSkills) { sk in
-                            HStack(spacing: 12) {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    HStack(spacing: 6) {
-                                        Text(sk.name)
-                                            .font(.system(size: 12.5, weight: .semibold))
-                                            .foregroundColor(TacticalTheme.textPrimary)
-                                        Text(sk.slug)
-                                            .font(.system(size: 11, design: .monospaced))
-                                            .foregroundColor(TacticalTheme.textMuted)
-                                        ForEach(sk.scopes ?? [], id: \.self) { sc in
-                                            TacticalBadge(text: sc, amber: true)
-                                        }
-                                        if let files = sk.files, !files.isEmpty {
-                                            TacticalBadge(text: "\(files.count) 附属文件", amber: false)
-                                        }
-                                    }
-
-                                    if let desc = sk.description, !desc.isEmpty {
-                                        Text(desc)
-                                            .font(.system(size: 11.5))
-                                            .foregroundColor(TacticalTheme.textSecondary)
-                                            .lineLimit(2)
-                                    }
-                                }
-
-                                Spacer()
-
-                                if let dir = sk.skill_dir, !dir.isEmpty {
-                                    Button {
-                                        store.revealPath(dir)
-                                    } label: {
-                                        Image(systemName: "folder")
-                                            .font(.system(size: 11.5))
-                                            .foregroundColor(TacticalTheme.textMuted)
-                                            .frame(width: 26, height: 26)
-                                            .background(RoundedRectangle(cornerRadius: 5).fill(TacticalTheme.bgElevated))
-                                    }
-                                    .buttonStyle(.plain)
-                                    .help("在访达中定位 SKILL.md 目录")
-                                }
-
-                                TacticalSwitch(isOn: sk.shared) { val in
-                                    store.toggleSkill(sk, shared: val)
-                                }
-                            }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 9)
-                            .background(RoundedRectangle(cornerRadius: 7).fill(TacticalTheme.bgSurface))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: 7)
-                                    .stroke(sk.shared ? TacticalTheme.borderStrong.opacity(0.6) : TacticalTheme.border, lineWidth: 1)
+                            SHDSkillRow(
+                                item: sk,
+                                onReveal: {
+                                    if let d = sk.skill_dir, !d.isEmpty { store.revealPath(d) }
+                                },
+                                onToggle: { store.toggleSkill(sk, shared: $0) }
                             )
                         }
                     }
                 }
-                .padding(.bottom, 8)
             }
         }
-        .padding(20)
+        .padding(26)
     }
 
-    // MARK: Pane 4 - Native Logs Viewer
+    // MARK: Pane 4 - Logs
 
     private var logsPane: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                paneHeader(title: "运行日志", tag: store.logKind == "err" ? "bridge.err.log" : "bridge.out.log")
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .bottom) {
+                paneHeader(
+                    code: "04 // DIAGNOSTICS",
+                    title: "运行日志",
+                    metric: store.logKind == "err" ? "ERR" : "OUT"
+                )
                 Spacer()
-                HStack(spacing: 4) {
-                    filterPill(title: "标准错误 / 运行事件", active: store.logKind == "err") {
+                HStack(spacing: 14) {
+                    filterTab(title: "运行事件 (ERR)", active: store.logKind == "err") {
                         store.logKind = "err"
                         store.reloadLogs()
                     }
-                    filterPill(title: "标准输出", active: store.logKind == "out") {
+                    filterTab(title: "标准输出 (OUT)", active: store.logKind == "out") {
                         store.logKind = "out"
                         store.reloadLogs()
                     }
                 }
-                TacticalActionButton(title: "刷新", symbol: "arrow.clockwise", compact: true) {
+                .padding(.trailing, 8)
+
+                SHDButton(title: "刷新", symbol: "arrow.clockwise", compact: true) {
                     store.reloadLogs()
                 }
-                TacticalActionButton(title: "打开目录", symbol: "folder", compact: true) {
+                SHDButton(title: "访达打开", symbol: "arrow.up.right", compact: true) {
                     store.openLogsFolder()
                 }
             }
 
+            SHDDivider()
+
             ScrollView {
                 Text(store.logText.isEmpty ? "正在读取日志..." : store.logText)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(TacticalTheme.textSecondary)
+                    .font(.system(size: 11, weight: .light, design: .monospaced))
+                    .foregroundColor(SHDTheme.textSecondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .padding(14)
             }
-            .background(RoundedRectangle(cornerRadius: 7).fill(TacticalTheme.bgSurface))
-            .overlay(RoundedRectangle(cornerRadius: 7).stroke(TacticalTheme.border, lineWidth: 1))
+            .background(SHDTheme.glassRow)
+            .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
         }
-        .padding(20)
+        .padding(26)
         .onAppear {
             store.reloadLogs()
         }
     }
 
-    // MARK: Helpers
+    // MARK: Shared Typography Helpers
 
-    private func paneHeader(title: String, tag: String) -> some View {
-        HStack(spacing: 10) {
-            Text(title)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundColor(TacticalTheme.textPrimary)
-            TacticalBadge(text: tag, amber: true)
+    private func paneHeader(code: String, title: String, metric: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(code)
+                .font(.system(size: 9.5, weight: .regular, design: .monospaced))
+                .kerning(1.8)
+                .foregroundColor(SHDTheme.shd)
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title)
+                    .font(.system(size: 18, weight: .light))
+                    .kerning(0.6)
+                    .foregroundColor(SHDTheme.textPrimary)
+                Text(metric)
+                    .font(.system(size: 15, weight: .light, design: .monospaced))
+                    .foregroundColor(SHDTheme.shdBright)
+            }
         }
     }
 
-    private func sectionTitle(_ title: String) -> some View {
+    private func microSectionHeader(_ title: String) -> some View {
         Text(title)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundColor(TacticalTheme.textSecondary)
+            .font(.system(size: 10, weight: .regular, design: .monospaced))
+            .kerning(1.5)
+            .foregroundColor(SHDTheme.textMuted)
     }
 
-    private func filterPill(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func filterTab(title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(title)
-                .font(.system(size: 11, weight: active ? .semibold : .medium, design: .monospaced))
-                .foregroundColor(active ? TacticalTheme.amberBright : TacticalTheme.textMuted)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4.5)
-                .background(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .fill(active ? TacticalTheme.amberDim : TacticalTheme.bgSurface)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                        .stroke(active ? TacticalTheme.amber.opacity(0.4) : TacticalTheme.border, lineWidth: 1)
-                )
+            VStack(spacing: 3) {
+                Text(title)
+                    .font(.system(size: 10.5, weight: active ? .medium : .regular, design: .monospaced))
+                    .kerning(0.8)
+                    .foregroundColor(active ? SHDTheme.textPrimary : SHDTheme.textMuted)
+                Rectangle()
+                    .fill(active ? SHDTheme.shd : Color.clear)
+                    .frame(height: 1)
+            }
+            .fixedSize()
         }
         .buttonStyle(.plain)
+    }
+
+    private func emptyTableState(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 12, weight: .light))
+            .foregroundColor(SHDTheme.textMuted)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 72)
+    }
+}
+
+// MARK: - Feather-Light Hairline Table Rows (Zero Heavy Card Boxes)
+
+private struct SHDSessionRow: View {
+    let item: LocalSessionItem
+    let onReveal: () -> Void
+    let onToggle: (Bool) -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Rectangle()
+                    .fill(item.shared ? SHDTheme.shd : SHDTheme.hairlineStrong)
+                    .frame(width: 1.5, height: 26)
+
+                SHDTag(text: item.provider_id, accent: item.shared)
+                    .frame(width: 82, alignment: .leading)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 8) {
+                        Text(item.title)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundColor(item.shared ? SHDTheme.textPrimary : SHDTheme.textSecondary)
+                            .lineLimit(1)
+                        Text("#\(String(item.external_session_id.prefix(8)))")
+                            .font(.system(size: 10, weight: .light, design: .monospaced))
+                            .foregroundColor(SHDTheme.textMuted)
+                        if let cnt = item.message_count, cnt > 0 {
+                            Text("\(cnt) MSG")
+                                .font(.system(size: 9.5, weight: .light, design: .monospaced))
+                                .foregroundColor(SHDTheme.textMuted)
+                        }
+                    }
+
+                    Text(compactPath(item.working_dir))
+                        .font(.system(size: 10.5, weight: .light, design: .monospaced))
+                        .foregroundColor(SHDTheme.textMuted)
+                        .lineLimit(1)
+                }
+
+                Spacer()
+
+                if hovered {
+                    Button(action: onReveal) {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(SHDTheme.textSecondary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help("在访达中定位目录")
+                }
+
+                SHDToggle(isOn: item.shared, action: onToggle)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 11)
+            .background(hovered ? SHDTheme.glassHover : Color.clear)
+
+            Rectangle()
+                .fill(SHDTheme.hairlineSubtle)
+                .frame(height: 0.5)
+        }
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct SHDSkillRow: View {
+    let item: LocalSkillItem
+    let onReveal: () -> Void
+    let onToggle: (Bool) -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 14) {
+                Rectangle()
+                    .fill(item.shared ? SHDTheme.shd : SHDTheme.hairlineStrong)
+                    .frame(width: 1.5, height: 26)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 8) {
+                        Text(item.name)
+                            .font(.system(size: 12.5, weight: .regular))
+                            .foregroundColor(item.shared ? SHDTheme.textPrimary : SHDTheme.textSecondary)
+                        Text(item.slug)
+                            .font(.system(size: 10.5, weight: .light, design: .monospaced))
+                            .foregroundColor(SHDTheme.textMuted)
+                        ForEach(item.scopes ?? [], id: \.self) { sc in
+                            SHDTag(text: sc, accent: item.shared)
+                        }
+                    }
+
+                    if let desc = item.description, !desc.isEmpty {
+                        Text(desc)
+                            .font(.system(size: 11, weight: .light))
+                            .foregroundColor(SHDTheme.textMuted)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer()
+
+                if hovered, let dir = item.skill_dir, !dir.isEmpty {
+                    Button(action: onReveal) {
+                        Image(systemName: "arrow.up.right")
+                            .font(.system(size: 10.5))
+                            .foregroundColor(SHDTheme.textSecondary)
+                            .frame(width: 22, height: 22)
+                    }
+                    .buttonStyle(.plain)
+                    .help("在访达中定位 SKILL.md")
+                }
+
+                SHDToggle(isOn: item.shared, action: onToggle)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 11)
+            .background(hovered ? SHDTheme.glassHover : Color.clear)
+
+            Rectangle()
+                .fill(SHDTheme.hairlineSubtle)
+                .frame(height: 0.5)
+        }
+        .onHover { hovered = $0 }
     }
 }
 
@@ -1774,7 +1798,7 @@ private func compactPath(_ path: String) -> String {
     return path
 }
 
-// MARK: - AppKit Host (NSPopover + Native NSWindow, Zero Web Views)
+// MARK: - AppKit Host (Lightweight Popover + Native Smoked-Glass Console Window)
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let store = BridgeStore()
@@ -1803,7 +1827,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
 
         popover = NSPopover()
-        popover.contentSize = NSSize(width: 400, height: 530)
         popover.behavior = .transient
         popover.animates = true
         popover.appearance = NSAppearance(named: .darkAqua)
@@ -1847,12 +1870,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 backing: .buffered,
                 defer: false
             )
-            win.title = "BeeBridge 本地控制台"
+            win.title = ""
+            win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
-            win.backgroundColor = TacticalTheme.nsBg
+            win.isMovableByWindowBackground = true
+            win.backgroundColor = .clear
+            win.isOpaque = false
             win.appearance = NSAppearance(named: .darkAqua)
             win.isReleasedWhenClosed = false
-            win.minSize = NSSize(width: 820, height: 540)
+            win.minSize = NSSize(width: 840, height: 560)
             win.delegate = self
             win.contentView = NSHostingView(rootView: BridgeConsoleWindowView(store: store))
             win.center()
@@ -1876,11 +1902,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let dotColor: NSColor
         switch state {
         case .daemonDown:
-            dotColor = TacticalTheme.nsRed
+            dotColor = SHDTheme.nsRed
         case .reconnecting, .busy:
-            dotColor = TacticalTheme.nsAmber
+            dotColor = SHDTheme.nsSHD
         case .ready:
-            dotColor = TacticalTheme.nsEmerald
+            dotColor = SHDTheme.nsEmerald
         }
 
         let canvasSize = NSSize(width: 20, height: 18)
@@ -1888,41 +1914,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         img.lockFocus()
 
         let drawBlock = {
-            let glyphColor = (state == .busy) ? TacticalTheme.nsAmber : NSColor.labelColor
+            let glyphColor = (state == .busy) ? SHDTheme.nsSHD : NSColor.labelColor
             let cx: CGFloat = 9.0
             let cy: CGFloat = 9.5
 
-            // Outer tactical hexagon stroke
             let outer = NSBezierPath()
-            let outerR: CGFloat = 6.4
+            let outerR: CGFloat = 6.3
             for i in 0..<6 {
                 let angle = (CGFloat.pi / 3.0) * CGFloat(i) + CGFloat.pi / 6.0
                 let pt = NSPoint(x: cx + outerR * cos(angle), y: cy + outerR * sin(angle))
                 if i == 0 { outer.move(to: pt) } else { outer.line(to: pt) }
             }
             outer.close()
-            outer.lineWidth = 1.5
+            outer.lineWidth = 1.25
             glyphColor.setStroke()
             outer.stroke()
 
-            // Inner core hexagon node
-            let inner = NSBezierPath()
-            let innerR: CGFloat = 2.4
-            for i in 0..<6 {
-                let angle = (CGFloat.pi / 3.0) * CGFloat(i) + CGFloat.pi / 6.0
-                let pt = NSPoint(x: cx + innerR * cos(angle), y: cy + innerR * sin(angle))
-                if i == 0 { inner.move(to: pt) } else { inner.line(to: pt) }
-            }
-            inner.close()
+            let coreRect = NSRect(x: cx - 1.5, y: cy - 1.5, width: 3.0, height: 3.0)
             glyphColor.setFill()
-            inner.fill()
+            NSBezierPath(rect: coreRect).fill()
 
-            // Status indicator dot (bottom-right)
             NSColor.windowBackgroundColor.withAlphaComponent(0.9).setFill()
-            NSBezierPath(ovalIn: NSRect(x: 12.2, y: 1.2, width: 7.2, height: 7.2)).fill()
+            NSBezierPath(ovalIn: NSRect(x: 12.3, y: 1.3, width: 7.0, height: 7.0)).fill()
 
             dotColor.setFill()
-            NSBezierPath(ovalIn: NSRect(x: 13.2, y: 2.2, width: 5.2, height: 5.2)).fill()
+            NSBezierPath(ovalIn: NSRect(x: 13.3, y: 2.3, width: 5.0, height: 5.0)).fill()
         }
 
         if let appearance {
@@ -1951,7 +1967,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         case .ready:
             button.toolTip = "BeeBridge: 在线"
         case .busy:
-            button.toolTip = "BeeBridge: 执行任务中 (\(store.activeTurns.count))"
+            button.toolTip = "BeeBridge: 运行任务中 (\(store.activeTurns.count))"
         }
     }
 

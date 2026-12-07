@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -516,12 +517,13 @@ class AntigravityBrainSessionAdapter:
             if transcript.exists():
                 try:
                     with transcript.open("r", encoding="utf-8", errors="ignore") as fp:
-                        for _ in range(30):
+                        for _ in range(40):
                             line = fp.readline()
                             if not line:
                                 break
-                            if "USER_REQUEST" in line or "user" in line:
-                                title = _clean_summary(line, 48)
+                            extracted = self._extract_antigravity_title(line)
+                            if extracted:
+                                title = extracted
                                 break
                 except OSError:
                     pass
@@ -536,6 +538,41 @@ class AntigravityBrainSessionAdapter:
                 )
             )
         return results
+
+    @staticmethod
+    def _extract_antigravity_title(raw_line: str) -> str:
+        raw_line = raw_line.strip()
+        if not raw_line:
+            return ""
+        try:
+            ev = json.loads(raw_line)
+        except json.JSONDecodeError:
+            return ""
+        if not isinstance(ev, dict):
+            return ""
+        src = str(ev.get("source") or ev.get("role") or "").upper()
+        if src and src not in ("USER", "HUMAN"):
+            return ""
+        candidates: list[str] = []
+        for key in ("user_input", "content", "text", "prompt", "query"):
+            val = ev.get(key)
+            if isinstance(val, str) and val.strip():
+                candidates.append(val)
+            elif isinstance(val, list):
+                for part in val:
+                    if isinstance(part, dict) and isinstance(part.get("text"), str):
+                        candidates.append(part["text"])
+        if not candidates and "USER_REQUEST" in raw_line:
+            m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw_line, flags=re.DOTALL)
+            if m:
+                candidates.append(m.group(1).replace("\\n", " "))
+        for text in candidates:
+            m = re.search(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", text, flags=re.DOTALL)
+            cleaned = m.group(1) if m else text
+            cleaned = re.sub(r"<[^>]+>", " ", cleaned).strip()
+            if cleaned and not cleaned.startswith("{"):
+                return _clean_summary(cleaned, 48)
+        return ""
 
     def resolve_watch_file(
         self,
