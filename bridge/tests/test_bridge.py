@@ -1,0 +1,105 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from bee_bridge.client import build_ws_target
+from bee_bridge.config import BridgeConfig
+from bee_bridge.drivers.external_worker import RegisteredExternalWorker, external_worker_registry
+from bee_bridge.providers.claude import parse_claude_stream_line
+from bee_bridge.providers.codex import parse_codex_stream_line
+from bee_bridge.providers.registry import ProviderRegistry
+from bee_bridge.security import PathAccessError, validate_path_in_roots
+from bee_bridge.skill_sync import sync_skills_to_working_dir
+
+
+def test_allowed_roots_sandbox(tmp_path: Path):
+    allowed = tmp_path / "workspace"
+    allowed.mkdir()
+    sub = allowed / "project"
+    sub.mkdir()
+    outside = tmp_path / "secret"
+    outside.mkdir()
+
+    assert validate_path_in_roots(str(sub), [str(allowed)]) == sub.resolve()
+    with pytest.raises(PathAccessError):
+        validate_path_in_roots(str(outside), [str(allowed)])
+
+
+def test_build_ws_target_with_connect_host():
+    uri, kwargs = build_ws_target("https://bee-work.example.com", "alb.example.net")
+    assert uri == "wss://alb.example.net:443/api/v1/bridge/ws"
+    assert kwargs["additional_headers"]["Host"] == "bee-work.example.com"
+    assert kwargs["server_hostname"] == "bee-work.example.com"
+
+
+def test_parse_claude_and_codex_jsonl():
+    c_state: dict = {}
+    c_events = parse_claude_stream_line(
+        '{"type":"stream_event","session_id":"sess-1","event":{"type":"content_block_delta","delta":{"type":"text_delta","text":"hello"}}}',
+        c_state,
+    )
+    assert [e.type for e in c_events] == ["session_ref", "text_delta"]
+    assert c_events[1].content == "hello"
+
+    x_state: dict = {}
+    x1 = parse_codex_stream_line('{"type":"thread.started","thread_id":"th-99"}', x_state)
+    x2 = parse_codex_stream_line('{"type":"item.completed","item":{"type":"agent_message","text":"ok"}}', x_state)
+    x3 = parse_codex_stream_line(
+        '{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5,"cached_input_tokens":2}}',
+        x_state,
+    )
+    assert x1[0].type == "session_ref" and x1[0].content == "th-99"
+    assert x2[0].type == "text_delta" and x2[0].content == "ok"
+    assert x3[0].type == "usage" and x3[0].data["prompt_tokens"] == 10
+
+
+async def test_provider_registry_and_external_worker(tmp_path: Path):
+    cfg = BridgeConfig(allowed_roots=[str(tmp_path)])
+    reg = ProviderRegistry(cfg)
+    external_worker_registry.register(
+        RegisteredExternalWorker(
+            worker_id="gui-bridge-1",
+            provider_id="antigravity",
+            callback_url="http://127.0.0.1:19999/turn",
+            models=["flash"],
+        )
+    )
+    try:
+        report = await reg.probe_all()
+        agy = next(p for p in report if p["provider_id"] == "antigravity")
+        assert agy["available"] is True
+        ready_ids = [d["driver_id"] for d in agy["drivers"] if d["available"]]
+        assert "antigravity.external" in ready_ids
+    finally:
+        external_worker_registry.unregister("gui-bridge-1")
+
+
+def test_skill_sync_writes_and_removes(tmp_path: Path):
+    project = tmp_path / "proj"
+    project.mkdir()
+    cfg = BridgeConfig(allowed_roots=[str(tmp_path)])
+    reg = ProviderRegistry(cfg)
+
+    res = sync_skills_to_working_dir(
+        config=cfg,
+        registry=reg,
+        provider_id="claude",
+        working_dir=str(project),
+        skills=[{"slug": "code-review", "content_md": "# Review\nCheck diff"}],
+    )
+    skill_path = project / ".claude/skills/code-review/SKILL.md"
+    assert skill_path.exists()
+    assert len(res["synced"]) == 1
+
+    res2 = sync_skills_to_working_dir(
+        config=cfg,
+        registry=reg,
+        provider_id="claude",
+        working_dir=str(project),
+        skills=[],
+        remove_slugs=["code-review"],
+    )
+    assert not skill_path.exists()
+    assert res2["removed"] == ["code-review"]

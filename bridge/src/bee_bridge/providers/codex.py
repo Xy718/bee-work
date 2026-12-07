@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+import json
+
+from bee_bridge.config import BridgeConfig
+from bee_bridge.drivers.base import CapabilityDescriptor, TurnRequest, TurnStreamEvent
+from bee_bridge.drivers.cli_stream import CliDriverSpec, CliStreamDriver
+from bee_bridge.drivers.external_worker import ExternalWorkerDriver
+from bee_bridge.drivers.local_rpc import LocalRpcDriver
+from bee_bridge.providers.base import ProviderProfile
+
+CODEX_MODELS = [
+    "gpt-5.4",
+    "gpt-5.3-codex",
+    "gpt-5",
+    "o3",
+    "o4-mini",
+]
+
+
+def _build_codex_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]:
+    prompt_text = req.prompt
+    if req.system_prompt and not req.external_session_id:
+        prompt_text = f"[System Instructions]\n{req.system_prompt}\n\n[User Request]\n{req.prompt}"
+
+    if req.external_session_id:
+        args = [exe, "exec", "resume", req.external_session_id, "--json", "--skip-git-repo-check"]
+        if req.model:
+            args.extend(["-m", req.model])
+        args.append("-")
+        return args, prompt_text
+
+    args = [exe, "exec", "--json", "--skip-git-repo-check"]
+    if req.permission_mode == "bypassPermissions":
+        args.append("--dangerously-bypass-approvals-and-sandbox")
+    if req.model:
+        args.extend(["-m", req.model])
+    args.append("-")
+    return args, prompt_text
+
+
+def parse_codex_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
+    line = line.strip()
+    if not line:
+        return []
+    try:
+        ev = json.loads(line)
+    except json.JSONDecodeError:
+        return []
+
+    events: list[TurnStreamEvent] = []
+    ev_type = str(ev.get("type") or "")
+
+    if ev_type == "thread.started" and ev.get("thread_id"):
+        events.append(TurnStreamEvent(type="session_ref", content=str(ev["thread_id"])))
+        return events
+
+    if ev_type == "item.completed":
+        item = ev.get("item") or {}
+        if not isinstance(item, dict):
+            return events
+        item_type = str(item.get("type") or "")
+        if item_type == "agent_message" and item.get("text"):
+            state["emitted_text"] = True
+            events.append(TurnStreamEvent(type="text_delta", content=str(item["text"])))
+        elif item_type == "reasoning" and item.get("text"):
+            events.append(TurnStreamEvent(type="thought_delta", content=str(item["text"])))
+        elif item_type in ("command_execution", "mcp_tool_call", "file_change"):
+            events.append(
+                TurnStreamEvent(
+                    type="tool_call",
+                    content=str(item.get("command") or item.get("tool") or item_type),
+                    data=item,
+                )
+            )
+        elif item_type == "error" and item.get("message"):
+            state["reported_error"] = True
+            events.append(TurnStreamEvent(type="error", content=str(item["message"])))
+        return events
+
+    if ev_type == "turn.completed":
+        usage = ev.get("usage") or {}
+        if isinstance(usage, dict):
+            events.append(
+                TurnStreamEvent(
+                    type="usage",
+                    data={
+                        "prompt_tokens": int(usage.get("input_tokens") or 0),
+                        "completion_tokens": int(usage.get("output_tokens") or 0),
+                        "cached_tokens": int(usage.get("cached_input_tokens") or 0),
+                    },
+                )
+            )
+        state["reported_done"] = True
+        events.append(TurnStreamEvent(type="done"))
+        return events
+
+    if ev_type == "turn.failed":
+        err = ev.get("error") or {}
+        msg = err.get("message") if isinstance(err, dict) else str(err)
+        state["reported_error"] = True
+        events.append(TurnStreamEvent(type="error", content=str(msg or "Codex turn failed")))
+        return events
+
+    if ev_type == "error" and ev.get("message"):
+        state["reported_error"] = True
+        events.append(TurnStreamEvent(type="error", content=str(ev["message"])))
+    return events
+
+
+def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
+    cli_driver = CliStreamDriver(
+        CliDriverSpec(
+            driver_id="codex.cli",
+            executable="codex",
+            version_args=["--version"],
+            models=CODEX_MODELS,
+            capabilities=CapabilityDescriptor(
+                supports_streaming=True,
+                supports_session_resume=True,
+                supports_cancel=True,
+                supports_thoughts=True,
+                supports_tool_calls=True,
+                supports_skill_sync=True,
+                supports_usage_metrics=True,
+            ),
+            build_command=_build_codex_cmd,
+            parse_line=parse_codex_stream_line,
+        ),
+        config,
+    )
+    rpc_driver = LocalRpcDriver(
+        driver_id="codex.local_rpc",
+        config_endpoint_key="codex",
+        desktop_app_paths=["/Applications/Codex.app"],
+        models=CODEX_MODELS,
+        config=config,
+    )
+    ext_driver = ExternalWorkerDriver(driver_id="codex.external", provider_id="codex")
+    return ProviderProfile(
+        provider_id="codex",
+        display_name="Codex",
+        description="OpenAI Codex CLI / App",
+        skill_dir_rel=".agents/skills",
+        drivers=[cli_driver, rpc_driver, ext_driver],
+    )
