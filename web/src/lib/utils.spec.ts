@@ -22,7 +22,7 @@ describe('web core helpers', () => {
     expect(neighbor.y).toBe(0)
   })
 
-  it('computes underground hive vertical stacking coordinates and labels', () => {
+  it('computes underground hive vertical stacking coordinates and global overview framing', () => {
     expect(floorIndexToY(0)).toBe(0)
     expect(floorIndexToY(1)).toBeCloseTo(-LEVEL_SPACING)
     expect(floorIndexToY(3)).toBeCloseTo(-3 * LEVEL_SPACING)
@@ -32,7 +32,10 @@ describe('web core helpers', () => {
     expect(floorDepthMeters(3)).toBe(4 * DEPTH_PER_LEVEL_M)
 
     const overview = hiveOverviewCamera(4)
-    expect(overview.camPos[2]).toBeGreaterThan(15)
+    expect(overview.camPos[1]).toBeGreaterThan(4.5)
+    expect(overview.camPos[2]).toBeGreaterThan(40)
+    expect(overview.target[0]).toBe(0)
     expect(overview.target[1]).toBeLessThan(0)
+    expect(overview.target[2]).toBe(0)
   })
 })

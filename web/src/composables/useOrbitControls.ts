@@ -16,6 +16,9 @@ export function useOrbitControls(
     minPolarAngle?: number
     maxPolarAngle?: number
     verticalPan?: boolean
+    autoRotate?: boolean
+    autoRotateSpeed?: number
+    initialTarget?: [number, number, number]
   },
 ) {
   let controls: OrbitControls | null = null
@@ -23,6 +26,12 @@ export function useOrbitControls(
 
   let _animCamPos: THREE.Vector3 | null = null
   let _animTarget: THREE.Vector3 | null = null
+  let _wantAutoRotate = options?.autoRotate ?? false
+  const _pendingTarget = new THREE.Vector3(
+    options?.initialTarget?.[0] ?? 0,
+    options?.initialTarget?.[1] ?? 0,
+    options?.initialTarget?.[2] ?? 0,
+  )
 
   function createControls(renderer: THREE.WebGLRenderer) {
     controls = new OrbitControls(camera, renderer.domElement)
@@ -34,9 +43,11 @@ export function useOrbitControls(
       controls.minPolarAngle = options.minPolarAngle
     }
     controls.maxPolarAngle = options?.maxPolarAngle ?? Math.PI / 2.2
-    controls.target.set(0, 0, 0)
+    controls.target.copy(_pendingTarget)
     controls.enablePan = true
     controls.screenSpacePanning = true
+    controls.autoRotate = _wantAutoRotate
+    controls.autoRotateSpeed = options?.autoRotateSpeed ?? 0.55
     controls.mouseButtons = options?.verticalPan
       ? {
           LEFT: THREE.MOUSE.ROTATE,
@@ -51,6 +62,7 @@ export function useOrbitControls(
       ONE: THREE.TOUCH.ROTATE,
       TWO: THREE.TOUCH.DOLLY_PAN,
     }
+    controls.update()
 
     if (options?.verticalPan) {
       return
@@ -62,64 +74,104 @@ export function useOrbitControls(
     let lastX = 0
     let lastY = 0
 
-    el.addEventListener('pointerdown', (e) => {
-      if (e.button !== 2) return
-      rightDragging = true
-      lastX = e.clientX
-      lastY = e.clientY
-      el.setPointerCapture(e.pointerId)
-    }, { signal })
+    el.addEventListener(
+      'pointerdown',
+      (e) => {
+        if (e.button !== 2) return
+        rightDragging = true
+        lastX = e.clientX
+        lastY = e.clientY
+        el.setPointerCapture(e.pointerId)
+      },
+      { signal },
+    )
 
-    el.addEventListener('pointermove', (e) => {
-      if (!rightDragging || !controls) return
-      const dx = e.clientX - lastX
-      const dy = e.clientY - lastY
-      lastX = e.clientX
-      lastY = e.clientY
+    el.addEventListener(
+      'pointermove',
+      (e) => {
+        if (!rightDragging || !controls) return
+        const dx = e.clientX - lastX
+        const dy = e.clientY - lastY
+        lastX = e.clientX
+        lastY = e.clientY
 
-      const forward = new THREE.Vector3()
-      camera.getWorldDirection(forward)
-      forward.y = 0
-      forward.normalize()
+        const forward = new THREE.Vector3()
+        camera.getWorldDirection(forward)
+        forward.y = 0
+        forward.normalize()
 
-      const right = new THREE.Vector3()
-        .crossVectors(forward, new THREE.Vector3(0, 1, 0))
-        .normalize()
+        const right = new THREE.Vector3()
+          .crossVectors(forward, new THREE.Vector3(0, 1, 0))
+          .normalize()
 
-      const dist = camera.position.distanceTo(controls.target)
-      const sensitivity = dist * 0.0016
+        const dist = camera.position.distanceTo(controls.target)
+        const sensitivity = dist * 0.0016
 
-      const offset = new THREE.Vector3()
-        .addScaledVector(right, -dx * sensitivity)
-        .addScaledVector(forward, dy * sensitivity)
+        const offset = new THREE.Vector3()
+          .addScaledVector(right, -dx * sensitivity)
+          .addScaledVector(forward, dy * sensitivity)
 
-      controls.target.add(offset)
-      camera.position.add(offset)
-    }, { signal })
+        controls.target.add(offset)
+        camera.position.add(offset)
+      },
+      { signal },
+    )
 
-    el.addEventListener('pointerup', (e) => {
-      if (e.button !== 2) return
-      rightDragging = false
-    }, { signal })
+    el.addEventListener(
+      'pointerup',
+      (e) => {
+        if (e.button !== 2) return
+        rightDragging = false
+      },
+      { signal },
+    )
 
-    el.addEventListener('lostpointercapture', () => {
-      rightDragging = false
-    }, { signal })
+    el.addEventListener(
+      'lostpointercapture',
+      () => {
+        rightDragging = false
+      },
+      { signal },
+    )
   }
 
-  const stop = watch(rendererRef, (renderer) => {
-    if (renderer && !controls) createControls(renderer)
-  }, { immediate: true })
+  const stop = watch(
+    rendererRef,
+    (renderer) => {
+      if (renderer && !controls) createControls(renderer)
+    },
+    { immediate: true },
+  )
 
   const initialCameraPos = { x: camera.position.x, y: camera.position.y, z: camera.position.z }
 
   function _animateTo(camPos: THREE.Vector3, target?: THREE.Vector3) {
     _animCamPos = camPos
-    _animTarget = target ?? controls?.target.clone() ?? new THREE.Vector3()
+    _animTarget = target ?? controls?.target.clone() ?? _pendingTarget.clone()
+  }
+
+  function jumpToView(camPos: [number, number, number], target: [number, number, number]) {
+    _animCamPos = null
+    _animTarget = null
+    _pendingTarget.set(target[0], target[1], target[2])
+    camera.position.set(camPos[0], camPos[1], camPos[2])
+    camera.lookAt(_pendingTarget)
+    if (controls) {
+      controls.target.copy(_pendingTarget)
+      controls.update()
+    }
+  }
+
+  function setAutoRotate(enabled: boolean) {
+    _wantAutoRotate = enabled
+    if (controls && !_animCamPos) {
+      controls.autoRotate = enabled
+    }
   }
 
   function update() {
     if (_animCamPos && _animTarget && controls) {
+      controls.autoRotate = false
       camera.position.lerp(_animCamPos, LERP_FACTOR)
       controls.target.lerp(_animTarget, LERP_FACTOR)
 
@@ -130,7 +182,10 @@ export function useOrbitControls(
         controls.target.copy(_animTarget)
         _animCamPos = null
         _animTarget = null
+        controls.autoRotate = _wantAutoRotate
       }
+    } else if (controls) {
+      controls.autoRotate = _wantAutoRotate
     }
     controls?.update()
   }
@@ -205,6 +260,7 @@ export function useOrbitControls(
   }
 
   function animateToView(camPos: [number, number, number], target: [number, number, number]) {
+    _pendingTarget.set(target[0], target[1], target[2])
     _animateTo(
       new THREE.Vector3(camPos[0], camPos[1], camPos[2]),
       new THREE.Vector3(target[0], target[1], target[2]),
@@ -243,6 +299,8 @@ export function useOrbitControls(
     focusOnPosition,
     focusOnPoint,
     animateToView,
+    jumpToView,
+    setAutoRotate,
     getCameraXZDirections,
     get controls() {
       return controls
