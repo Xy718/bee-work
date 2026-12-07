@@ -20,6 +20,11 @@ const router = createRouter({
       name: 'devices',
       component: () => import('@/views/DevicesView.vue'),
     },
+    {
+      path: '/workspaces/:id',
+      name: 'workspace-detail',
+      component: () => import('@/views/WorkspaceView.vue'),
+    },
   ],
 })
 
