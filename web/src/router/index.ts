@@ -25,6 +25,11 @@ const router = createRouter({
       name: 'workspace-detail',
       component: () => import('@/views/WorkspaceView.vue'),
     },
+    {
+      path: '/skills',
+      name: 'skills',
+      component: () => import('@/views/SkillsView.vue'),
+    },
   ],
 })
 

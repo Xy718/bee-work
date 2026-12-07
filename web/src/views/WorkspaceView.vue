@@ -1,19 +1,22 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
+  BookOpen,
   Bot,
+  Clock,
+  FileText,
   FolderOpen,
   LayoutGrid,
   MessageSquare,
+  Play,
   Plus,
+  Save,
   Send,
+  Sparkles,
   Square,
   Trash2,
-  Clock,
-  FileText,
-  Sparkles,
 } from 'lucide-vue-next'
 import { api, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
@@ -57,6 +60,47 @@ interface DeviceOption {
   }>
 }
 
+interface TaskItem {
+  id: string
+  title: string
+  description: string
+  status: string
+  priority: string
+  assignee_agent_id: string | null
+}
+
+interface ScheduleItem {
+  id: string
+  name: string
+  cron_expr: string
+  prompt: string
+  target_agent_id: string | null
+  enabled: boolean
+  next_run_at: string | null
+}
+
+interface SkillSummary {
+  id: string
+  slug: string
+  name: string
+}
+
+interface AgentSkillBinding {
+  id: string
+  skill_id: string
+  slug: string
+  name: string
+  sync_status: string
+  synced_path: string
+}
+
+interface FileEntry {
+  name: string
+  path: string
+  is_dir: boolean
+  size: number
+}
+
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -70,6 +114,33 @@ const selectedAgent = ref<WorkspaceAgentItem | null>(null)
 const activeTab = ref('chat')
 const chatInput = ref('')
 const streamingBuffers = ref<Record<string, { text: string; thoughts: string }>>({})
+
+// Blackboard
+const blackboardText = ref('')
+const blackboardVersion = ref(1)
+const savingBb = ref(false)
+
+// Tasks
+const tasks = ref<TaskItem[]>([])
+const newTaskTitle = ref('')
+const newTaskAssignee = ref('')
+
+// Files
+const browseDeviceId = ref('')
+const browsePath = ref('')
+const fileEntries = ref<FileEntry[]>([])
+const previewContent = ref('')
+const previewPath = ref('')
+const fileError = ref('')
+
+// Schedules
+const schedules = ref<ScheduleItem[]>([])
+const newSched = ref({ name: '', cron_expr: '0 9 * * *', prompt: '', target_agent_id: '' })
+
+// Skills modal for selected agent
+const skillDialogOpen = ref(false)
+const allSkills = ref<SkillSummary[]>([])
+const agentSkills = ref<AgentSkillBinding[]>([])
 
 const addDialogOpen = ref(false)
 const newAgent = ref({
@@ -96,15 +167,32 @@ const selectedProviderObj = computed(
 let eventSource: EventSource | null = null
 
 async function loadWorkspace() {
-  const [wsResp, msgResp, devResp] = await Promise.all([
+  const [wsResp, msgResp, devResp, bbResp, taskResp, schedResp, skillResp] = await Promise.all([
     api.get(`/workspaces/${workspaceId.value}`),
     api.get(`/workspaces/${workspaceId.value}/messages`),
     api.get('/devices'),
+    api.get(`/workspaces/${workspaceId.value}/blackboard`),
+    api.get(`/workspaces/${workspaceId.value}/tasks`),
+    api.get(`/workspaces/${workspaceId.value}/schedules`),
+    api.get('/skills'),
   ])
   workspaceName.value = wsResp.data.name
   agents.value = wsResp.data.agents || []
   messages.value = msgResp.data.items || []
   devices.value = devResp.data.items || []
+  blackboardText.value = bbResp.data.content || ''
+  blackboardVersion.value = bbResp.data.version || 1
+  tasks.value = taskResp.data.items || []
+  schedules.value = schedResp.data.items || []
+  allSkills.value = skillResp.data.items || []
+
+  if (!browseDeviceId.value) {
+    const bound = agents.value.find((a) => a.device_id && a.device_online)
+    if (bound && bound.device_id) {
+      browseDeviceId.value = bound.device_id
+      browsePath.value = bound.working_dir || ''
+    }
+  }
 }
 
 async function connectSse() {
@@ -146,6 +234,11 @@ async function connectSse() {
     } else if (d.kind === 'thought') {
       streamingBuffers.value[d.agent_id].thoughts += d.delta || ''
     }
+  })
+  eventSource.addEventListener('blackboard.updated', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    blackboardText.value = parsed.data.content
+    blackboardVersion.value = parsed.data.version
   })
 }
 
@@ -198,6 +291,110 @@ async function removeAgent(id: string) {
   await loadWorkspace()
 }
 
+async function saveBlackboard() {
+  savingBb.value = true
+  try {
+    const { data } = await api.put(`/workspaces/${workspaceId.value}/blackboard`, { content: blackboardText.value })
+    blackboardVersion.value = data.version
+  } finally {
+    savingBb.value = false
+  }
+}
+
+async function createTask() {
+  if (!newTaskTitle.value.trim()) return
+  await api.post(`/workspaces/${workspaceId.value}/tasks`, {
+    title: newTaskTitle.value.trim(),
+    assignee_agent_id: newTaskAssignee.value || null,
+  })
+  newTaskTitle.value = ''
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
+  tasks.value = data.items || []
+}
+
+async function setTaskStatus(taskId: string, statusVal: string) {
+  await api.patch(`/workspaces/${workspaceId.value}/tasks/${taskId}`, { status: statusVal })
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
+  tasks.value = data.items || []
+}
+
+async function dispatchTask(taskId: string) {
+  await api.post(`/workspaces/${workspaceId.value}/tasks/${taskId}/dispatch`)
+  activeTab.value = 'chat'
+}
+
+async function loadFiles(targetPath?: string) {
+  if (!browseDeviceId.value) return
+  const pathToUse = targetPath ?? browsePath.value
+  if (!pathToUse) return
+  fileError.value = ''
+  try {
+    const { data } = await api.get(`/workspaces/${workspaceId.value}/files`, {
+      params: { device_id: browseDeviceId.value, path: pathToUse },
+    })
+    browsePath.value = data.path
+    fileEntries.value = data.entries || []
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    fileError.value = msg || '目录读取失败'
+  }
+}
+
+async function openEntry(entry: FileEntry) {
+  if (entry.is_dir) {
+    await loadFiles(entry.path)
+    return
+  }
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/files/read`, {
+    params: { device_id: browseDeviceId.value, path: entry.path },
+  })
+  previewPath.value = data.path
+  previewContent.value = data.content || ''
+}
+
+async function createSchedule() {
+  if (!newSched.value.name.trim() || !newSched.value.prompt.trim()) return
+  await api.post(`/workspaces/${workspaceId.value}/schedules`, {
+    ...newSched.value,
+    target_agent_id: newSched.value.target_agent_id || null,
+  })
+  newSched.value.name = ''
+  newSched.value.prompt = ''
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/schedules`)
+  schedules.value = data.items || []
+}
+
+async function removeSchedule(id: string) {
+  await api.delete(`/workspaces/${workspaceId.value}/schedules/${id}`)
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/schedules`)
+  schedules.value = data.items || []
+}
+
+async function openAgentSkills() {
+  if (!selectedAgent.value) return
+  const { data } = await api.get(`/agents/${selectedAgent.value.id}/skills`)
+  agentSkills.value = data.items || []
+  skillDialogOpen.value = true
+}
+
+async function toggleSkill(skillId: string) {
+  if (!selectedAgent.value) return
+  const existing = agentSkills.value.find((s) => s.skill_id === skillId)
+  if (existing) {
+    await api.delete(`/agents/${selectedAgent.value.id}/skills/${skillId}`)
+  } else {
+    await api.post(`/agents/${selectedAgent.value.id}/skills`, { skill_id: skillId })
+  }
+  const { data } = await api.get(`/agents/${selectedAgent.value.id}/skills`)
+  agentSkills.value = data.items || []
+}
+
+watch(activeTab, (tab) => {
+  if (tab === 'files' && browseDeviceId.value && browsePath.value && fileEntries.value.length === 0) {
+    loadFiles()
+  }
+})
+
 onMounted(async () => {
   await loadWorkspace()
   await connectSse()
@@ -213,15 +410,13 @@ onUnmounted(() => {
     <div class="h-12 border-b px-4 flex items-center justify-between bg-card shrink-0">
       <div class="flex items-center gap-3">
         <Button variant="ghost" size="sm" @click="router.push('/')" class="gap-1">
-          <ArrowLeft class="w-4 h-4" />
-          返回
+          <ArrowLeft class="w-4 h-4" /> 返回
         </Button>
         <span class="font-semibold text-sm">{{ workspaceName || '赛博办公室' }}</span>
         <Badge variant="outline">{{ agents.length }} 工位</Badge>
       </div>
       <Button size="sm" @click="openCreateAt({ q: 1, r: 0 })" class="gap-1.5">
-        <Plus class="w-4 h-4" />
-        添加 AI 员工
+        <Plus class="w-4 h-4" /> 添加 AI 员工
       </Button>
     </div>
 
@@ -241,13 +436,13 @@ onUnmounted(() => {
           <div class="border-b px-3 pt-2 shrink-0">
             <TabsList class="w-full justify-start">
               <TabsTrigger value="chat" class="gap-1.5 text-xs">
-                <MessageSquare class="w-3.5 h-3.5" /> 群聊协同
+                <MessageSquare class="w-3.5 h-3.5" /> 群聊
               </TabsTrigger>
               <TabsTrigger value="blackboard" class="gap-1.5 text-xs">
-                <FileText class="w-3.5 h-3.5" /> 共享黑板
+                <FileText class="w-3.5 h-3.5" /> 黑板
               </TabsTrigger>
               <TabsTrigger value="tasks" class="gap-1.5 text-xs">
-                <LayoutGrid class="w-3.5 h-3.5" /> 任务看板
+                <LayoutGrid class="w-3.5 h-3.5" /> 看板
               </TabsTrigger>
               <TabsTrigger value="files" class="gap-1.5 text-xs">
                 <FolderOpen class="w-3.5 h-3.5" /> 文件
@@ -269,6 +464,9 @@ onUnmounted(() => {
                 </Badge>
               </div>
               <div class="flex items-center gap-1">
+                <Button variant="outline" size="sm" @click="openAgentSkills" class="h-7 px-2 text-xs gap-1">
+                  <BookOpen class="w-3 h-3" /> 技能
+                </Button>
                 <Button
                   v-if="selectedAgent.runtime_state === 'thinking' || selectedAgent.runtime_state === 'tool_running'"
                   variant="destructive"
@@ -332,17 +530,109 @@ onUnmounted(() => {
             </div>
           </TabsContent>
 
-          <TabsContent value="blackboard" class="p-4 text-sm text-muted-foreground">
-            共享黑板模块将在下一步接入完整编辑与实时同步。
+          <TabsContent value="blackboard" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs text-muted-foreground">版本号 v{{ blackboardVersion }}（所有 AI 员工执行前自动读取）</span>
+              <Button size="sm" @click="saveBlackboard" :disabled="savingBb" class="gap-1.5">
+                <Save class="w-3.5 h-3.5" /> 保存黑板
+              </Button>
+            </div>
+            <Textarea v-model="blackboardText" class="flex-1 font-mono text-xs min-h-[300px]" />
           </TabsContent>
-          <TabsContent value="tasks" class="p-4 text-sm text-muted-foreground">
-            任务看板模块将在下一步接入。
+
+          <TabsContent value="tasks" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3 overflow-y-auto">
+            <form @submit.prevent="createTask" class="flex gap-2">
+              <Input v-model="newTaskTitle" placeholder="新增协作任务标题" />
+              <select v-model="newTaskAssignee" class="h-9 rounded-md border bg-background px-2 text-xs">
+                <option value="">未指派</option>
+                <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
+              </select>
+              <Button type="submit" size="sm">添加</Button>
+            </form>
+            <div class="space-y-2">
+              <div v-for="tk in tasks" :key="tk.id" class="border rounded-lg p-3 text-sm flex items-center justify-between gap-2">
+                <div class="space-y-1">
+                  <div class="font-medium">{{ tk.title }}</div>
+                  <div class="text-xs text-muted-foreground flex items-center gap-2">
+                    <Badge variant="outline">{{ tk.status }}</Badge>
+                    <span v-if="tk.assignee_agent_id">
+                      指派: {{ agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || '-' }}
+                    </span>
+                  </div>
+                </div>
+                <div class="flex items-center gap-1">
+                  <select
+                    :value="tk.status"
+                    @change="setTaskStatus(tk.id, ($event.target as HTMLSelectElement).value)"
+                    class="h-7 rounded border bg-background px-1.5 text-xs"
+                  >
+                    <option value="todo">todo</option>
+                    <option value="in_progress">in_progress</option>
+                    <option value="review">review</option>
+                    <option value="done">done</option>
+                  </select>
+                  <Button size="sm" variant="secondary" @click="dispatchTask(tk.id)" class="h-7 px-2 text-xs gap-1">
+                    <Play class="w-3 h-3" /> 派发
+                  </Button>
+                </div>
+              </div>
+            </div>
           </TabsContent>
-          <TabsContent value="files" class="p-4 text-sm text-muted-foreground">
-            经由 Bridge 代理的本地工作目录浏览器将在下一步接入。
+
+          <TabsContent value="files" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3 overflow-y-auto">
+            <div class="flex gap-2">
+              <select v-model="browseDeviceId" class="h-9 rounded-md border bg-background px-2 text-xs">
+                <option value="">选择在线设备</option>
+                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
+              </select>
+              <Input v-model="browsePath" placeholder="输入设备授权目录路径" class="text-xs" />
+              <Button size="sm" @click="loadFiles()">浏览</Button>
+            </div>
+            <p v-if="fileError" class="text-xs text-destructive">{{ fileError }}</p>
+            <div class="grid gap-1 text-xs">
+              <button
+                v-for="entry in fileEntries"
+                :key="entry.path"
+                type="button"
+                @click="openEntry(entry)"
+                class="text-left px-2.5 py-1.5 rounded hover:bg-muted flex items-center justify-between"
+              >
+                <span class="truncate">{{ entry.is_dir ? '[DIR] ' : '' }}{{ entry.name }}</span>
+                <span class="text-muted-foreground">{{ entry.is_dir ? '' : `${entry.size} B` }}</span>
+              </button>
+            </div>
+            <div v-if="previewPath" class="border rounded-lg p-3 space-y-1 bg-muted/30">
+              <div class="text-xs font-mono text-muted-foreground truncate">{{ previewPath }}</div>
+              <pre class="text-xs overflow-x-auto max-h-60 whitespace-pre-wrap">{{ previewContent }}</pre>
+            </div>
           </TabsContent>
-          <TabsContent value="schedules" class="p-4 text-sm text-muted-foreground">
-            定时巡检面板将在下一步接入。
+
+          <TabsContent value="schedules" class="flex-1 flex flex-col min-h-0 m-0 p-4 space-y-3 overflow-y-auto">
+            <form @submit.prevent="createSchedule" class="space-y-2 border rounded-lg p-3 bg-muted/20">
+              <div class="grid grid-cols-2 gap-2">
+                <Input v-model="newSched.name" placeholder="巡检名称，如每日代码巡检" class="text-xs" />
+                <Input v-model="newSched.cron_expr" placeholder="Cron 如 0 9 * * *" class="text-xs font-mono" />
+              </div>
+              <div class="flex gap-2">
+                <Input v-model="newSched.prompt" placeholder="定时触发指令" class="text-xs" />
+                <select v-model="newSched.target_agent_id" class="h-9 rounded-md border bg-background px-2 text-xs">
+                  <option value="">默认协调员</option>
+                  <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
+                </select>
+                <Button type="submit" size="sm">新增</Button>
+              </div>
+            </form>
+            <div class="space-y-2">
+              <div v-for="s in schedules" :key="s.id" class="border rounded-lg p-3 text-xs flex items-center justify-between">
+                <div class="space-y-1">
+                  <div class="font-medium text-sm">{{ s.name }} <span class="font-mono text-xs text-muted-foreground">({{ s.cron_expr }})</span></div>
+                  <div class="text-muted-foreground">{{ s.prompt }}</div>
+                </div>
+                <Button variant="ghost" size="sm" @click="removeSchedule(s.id)" class="text-destructive">
+                  <Trash2 class="w-4 h-4" />
+                </Button>
+              </div>
+            </div>
           </TabsContent>
         </Tabs>
       </div>
@@ -365,17 +655,13 @@ onUnmounted(() => {
               <Input v-model="newAgent.slug" placeholder="例如 architect" />
             </div>
           </div>
-
           <div class="space-y-1">
             <Label>绑定设备 (bee-bridge)</Label>
             <select v-model="newAgent.device_id" class="w-full h-9 rounded-md border bg-background px-3 text-sm">
               <option value="">暂不绑定设备</option>
-              <option v-for="d in devices" :key="d.id" :value="d.id">
-                {{ d.name }} ({{ d.status }})
-              </option>
+              <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
             </select>
           </div>
-
           <div class="grid grid-cols-2 gap-3">
             <div class="space-y-1">
               <Label>个人 Agent 产品</Label>
@@ -392,32 +678,53 @@ onUnmounted(() => {
               <Label>指定 Driver 通道（可选）</Label>
               <select v-model="newAgent.driver_id" class="w-full h-9 rounded-md border bg-background px-3 text-sm">
                 <option value="">自动选择可用通道</option>
-                <option
-                  v-for="dr in selectedProviderObj?.drivers || []"
-                  :key="dr.driver_id"
-                  :value="dr.driver_id"
-                >
+                <option v-for="dr in selectedProviderObj?.drivers || []" :key="dr.driver_id" :value="dr.driver_id">
                   {{ dr.driver_id }} ({{ dr.status }})
                 </option>
               </select>
             </div>
           </div>
-
           <div class="space-y-1">
             <Label>本地工作目录 (working_dir)</Label>
             <Input v-model="newAgent.working_dir" placeholder="/Users/you/workspace/project" />
           </div>
-
           <div class="space-y-1">
             <Label>角色设定 (System Prompt)</Label>
             <Textarea v-model="newAgent.system_prompt" rows="3" placeholder="描述该员工的职责、输出风格与协作边界" />
           </div>
         </div>
         <DialogFooter>
-          <Button @click="submitNewAgent" :disabled="!newAgent.slug.trim() || !newAgent.display_name.trim()">
-            创建工位
-          </Button>
+          <Button @click="submitNewAgent" :disabled="!newAgent.slug.trim() || !newAgent.display_name.trim()">创建工位</Button>
         </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <Dialog v-model:open="skillDialogOpen">
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>工位技能装配 ({{ selectedAgent?.display_name }})</DialogTitle>
+          <DialogDescription>勾选技能后将自动同步至该设备工作目录的原生技能路径。</DialogDescription>
+        </DialogHeader>
+        <div class="space-y-2 py-2">
+          <div v-for="sk in allSkills" :key="sk.id" class="flex items-center justify-between border rounded-lg p-2.5 text-sm">
+            <div>
+              <div class="font-medium">{{ sk.name }}</div>
+              <div class="text-xs text-muted-foreground font-mono">
+                {{ sk.slug }}
+                <span v-if="agentSkills.find((b) => b.skill_id === sk.id)">
+                  ({{ agentSkills.find((b) => b.skill_id === sk.id)?.sync_status }})
+                </span>
+              </div>
+            </div>
+            <Button
+              size="sm"
+              :variant="agentSkills.some((b) => b.skill_id === sk.id) ? 'secondary' : 'default'"
+              @click="toggleSkill(sk.id)"
+            >
+              {{ agentSkills.some((b) => b.skill_id === sk.id) ? '卸载' : '装配' }}
+            </Button>
+          </div>
+        </div>
       </DialogContent>
     </Dialog>
   </div>
