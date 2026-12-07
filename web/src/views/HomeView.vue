@@ -435,10 +435,12 @@ onUnmounted(() => {
               >
                 <div class="flex items-center gap-2 min-w-0">
                   <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="agentStateDotClass(ag)" />
-                  <span class="text-zinc-200 truncate">{{ ag.display_name }}</span>
+                  <span class="text-zinc-200 truncate">
+                    {{ ag.slug ? `@${ag.slug}` : ag.display_name }}
+                  </span>
                 </div>
                 <span class="text-[10px] font-mono text-zinc-500 shrink-0">
-                  {{ ag.provider_id }}
+                  {{ ag.external_session_id ? `${ag.provider_id} #${ag.external_session_id.slice(0, 6)}` : ag.provider_id }}
                 </span>
               </div>
             </div>

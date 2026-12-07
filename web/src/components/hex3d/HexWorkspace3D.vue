@@ -20,6 +20,8 @@ export interface WorkspaceAgentItem {
   device_id: string | null
   device_online: boolean
   is_coordinator: boolean
+  external_session_id?: string | null
+  session_title?: string
   hex_q: number
   hex_r: number
   runtime_state: string
@@ -146,6 +148,9 @@ function resolveAgentStatus(agent: WorkspaceAgentItem): { color: number; active:
     agent.runtime_state === 'replying'
   ) {
     return { color: 0xfbbf24, active: true }
+  }
+  if (agent.runtime_state === 'passed') {
+    return { color: 0xa1a1aa, active: false }
   }
   if (agent.runtime_state === 'error') {
     return { color: 0xef4444, active: false }
@@ -286,7 +291,10 @@ function rebuildScene() {
       phase: idx * 1.3,
     })
 
-    agentGroup.add(makeLabel(agent.display_name, isSelected ? 0xfbbf24 : 0xe4e4e7, 0.2))
+    const tagLabel = agent.external_session_id
+      ? `@${agent.slug} #${agent.external_session_id.slice(0, 6)}`
+      : `@${agent.slug}`
+    agentGroup.add(makeLabel(tagLabel, isSelected ? 0xfbbf24 : 0xe4e4e7, 0.2))
 
     // Circuit trace to central blackboard
     const lineGeo = new THREE.BufferGeometry().setFromPoints([

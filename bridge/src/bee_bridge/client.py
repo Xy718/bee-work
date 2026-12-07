@@ -5,6 +5,7 @@ import json
 import logging
 import platform
 import ssl
+from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import urlparse
@@ -17,6 +18,7 @@ from bee_bridge.drivers.base import TurnRequest
 from bee_bridge.fs_tools import list_directory, read_text_file
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
+from bee_bridge.session_watcher import SessionWatchManager
 from bee_bridge.skill_sync import sync_skills_to_working_dir
 from bee_bridge.status_server import BridgeRuntimeStatus, LocalStatusServer
 
@@ -54,10 +56,18 @@ class BridgeClient:
         self._registry = ProviderRegistry(config)
         self._state = BridgeRuntimeStatus(server_url=config.server_url)
         self._status_server = LocalStatusServer(config, self._state, on_refresh_probe=self._refresh_probe)
+        self._watch_manager = SessionWatchManager(config, self._registry, on_external_turn=self._send_json)
         self._turn_cancels: dict[str, asyncio.Event] = {}
+        self._session_locks: dict[tuple[str, str], asyncio.Lock] = {}
         self._send_lock = asyncio.Lock()
         self._ws: Any = None
         self._stop_event = asyncio.Event()
+
+    def _get_session_lock(self, provider_id: str, external_session_id: str) -> asyncio.Lock:
+        key = (provider_id, external_session_id)
+        if key not in self._session_locks:
+            self._session_locks[key] = asyncio.Lock()
+        return self._session_locks[key]
 
     async def _send_json(self, payload: dict[str, Any]) -> None:
         if self._ws is None:
@@ -89,12 +99,34 @@ class BridgeClient:
             }
         )
 
+    def _list_local_sessions(self, provider_id: str, working_dir: str, limit: int) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        providers = (
+            [p for p in [self._registry.get_provider(provider_id)] if p is not None]
+            if provider_id
+            else self._registry.list_providers()
+        )
+        for prov in providers:
+            adapter = prov.session_adapter
+            if not adapter or not adapter.supports_discovery:
+                continue
+            discovered = adapter.list_sessions(
+                allowed_roots=self._config.allowed_roots,
+                working_dir=working_dir,
+                limit=limit,
+            )
+            items.extend(s.to_dict() for s in discovered)
+        items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+        return items[:limit]
+
     async def _handle_turn_start(self, msg: dict[str, Any]) -> None:
         turn_id = str(msg["turn_id"])
         agent_profile_id = str(msg["agent_profile_id"])
         provider_id = str(msg["provider_id"])
         driver_id = msg.get("driver_id")
         working_dir = str(msg.get("working_dir") or "")
+        ext_sid: str | None = str(msg.get("external_session_id") or "").strip() or None
+        prompt_text = str(msg.get("prompt") or "")
 
         cancel_event = asyncio.Event()
         self._turn_cancels[turn_id] = cancel_event
@@ -102,9 +134,13 @@ class BridgeClient:
             "turn_id": turn_id,
             "agent_profile_id": agent_profile_id,
             "provider_id": provider_id,
+            "external_session_id": ext_sid,
             "working_dir": working_dir,
             "state": "starting",
         }
+
+        reply_parts: list[str] = []
+        managed_started = False
 
         try:
             if working_dir:
@@ -136,24 +172,38 @@ class BridgeClient:
                 driver_id=driver.driver_id,
                 model=str(msg.get("model") or ""),
                 working_dir=working_dir,
-                prompt=str(msg.get("prompt") or ""),
+                prompt=prompt_text,
                 system_prompt=str(msg.get("system_prompt") or ""),
-                external_session_id=msg.get("external_session_id"),
+                external_session_id=ext_sid,
                 permission_mode=str(msg.get("permission_mode") or "default"),
             )
 
-            async for ev in driver.run_turn(req, cancel_event):
-                if ev.type == "state":
-                    self._state.active_turns[turn_id]["state"] = ev.data.get("state", "running")
-                await self._send_json(
-                    {
-                        "type": "turn.event",
-                        "turn_id": turn_id,
-                        "agent_profile_id": agent_profile_id,
-                        "driver_id": driver.driver_id,
-                        "event": ev.to_dict(),
-                    }
-                )
+            async with AsyncExitStack() as stack:
+                if ext_sid:
+                    await stack.enter_async_context(self._get_session_lock(provider_id, ext_sid))
+                self._watch_manager.begin_managed_turn(provider_id, ext_sid, prompt_text)
+                managed_started = bool(ext_sid)
+
+                async for ev in driver.run_turn(req, cancel_event):
+                    if ev.type == "state":
+                        self._state.active_turns[turn_id]["state"] = ev.data.get("state", "running")
+                    elif ev.type == "session_ref" and ev.content:
+                        if not ext_sid:
+                            ext_sid = ev.content
+                            self._watch_manager.bind_managed_session_ref(provider_id, ext_sid, prompt_text)
+                            managed_started = True
+                    elif ev.type == "text_delta" and ev.content:
+                        reply_parts.append(ev.content)
+
+                    await self._send_json(
+                        {
+                            "type": "turn.event",
+                            "turn_id": turn_id,
+                            "agent_profile_id": agent_profile_id,
+                            "driver_id": driver.driver_id,
+                            "event": ev.to_dict(),
+                        }
+                    )
         except PathAccessError as exc:
             await self._send_json(
                 {
@@ -174,6 +224,8 @@ class BridgeClient:
                 }
             )
         finally:
+            if managed_started and ext_sid:
+                self._watch_manager.end_managed_turn(provider_id, ext_sid, "".join(reply_parts))
             self._turn_cancels.pop(turn_id, None)
             self._state.active_turns.pop(turn_id, None)
 
@@ -190,6 +242,21 @@ class BridgeClient:
                 ev.set()
         elif msg_type == "probe.refresh":
             await self._send_hello()
+        elif msg_type == "session.list":
+            req_id = str(msg.get("request_id") or "")
+            try:
+                items = self._list_local_sessions(
+                    provider_id=str(msg.get("provider_id") or ""),
+                    working_dir=str(msg.get("working_dir") or ""),
+                    limit=int(msg.get("limit") or 30),
+                )
+                await self._send_json({"type": "session.list_result", "request_id": req_id, "ok": True, "items": items})
+            except Exception as exc:
+                await self._send_json(
+                    {"type": "session.list_result", "request_id": req_id, "ok": False, "error": str(exc)}
+                )
+        elif msg_type == "session.watch.sync":
+            self._watch_manager.sync_bindings(list(msg.get("bindings") or []))
         elif msg_type == "skill.sync":
             req_id = str(msg.get("request_id") or "")
             try:
@@ -238,6 +305,7 @@ class BridgeClient:
 
     async def run_forever(self) -> None:
         await self._status_server.start()
+        self._watch_manager.start()
         backoff = 1
         ws_uri, connect_kwargs = build_ws_target(self._config.server_url, self._config.connect_host)
         headers = dict(connect_kwargs.pop("additional_headers", {}))
@@ -271,4 +339,5 @@ class BridgeClient:
                     await asyncio.sleep(backoff)
                     backoff = min(backoff * 2, 30)
         finally:
+            await self._watch_manager.stop()
             await self._status_server.stop()

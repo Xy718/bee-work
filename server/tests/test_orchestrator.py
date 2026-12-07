@@ -11,7 +11,13 @@ from app.core.config import get_settings
 from app.core.database import get_engine, reset_engine
 from app.main import create_app
 from app.models import Base
-from app.services.orchestrator import parse_collaboration_directives, parse_mentions
+from app.services.orchestrator import (
+    is_pass_response,
+    might_be_pass_prefix,
+    orchestrator,
+    parse_collaboration_directives,
+    parse_mentions,
+)
 
 
 @pytest.fixture
@@ -43,6 +49,11 @@ def test_parse_mentions_and_collaboration_directives():
     )
     assert delegates == [("coder", "请补全单元测试")]
     assert escalate == "需要确认发布窗口"
+    assert is_pass_response("[PASS]")
+    assert is_pass_response(" `[pass]` ")
+    assert not is_pass_response("我来修复这个接口")
+    assert might_be_pass_prefix("[PA")
+    assert not might_be_pass_prefix("好的，我来处理")
 
 
 async def test_workspace_agent_crud_and_offline_chat(client: AsyncClient):
@@ -80,3 +91,77 @@ async def test_workspace_agent_crud_and_offline_chat(client: AsyncClient):
     ws_detail = await client.get(f"/api/v1/workspaces/{ws_id}", headers={"Host": "127.0.0.1:4510"})
     assert ws_detail.status_code == 200
     assert ws_detail.json()["agents"][0]["runtime_state"] == "offline"
+
+
+async def test_session_seat_rebind_and_terminal_sync_projection(client: AsyncClient):
+    dev_resp = await client.post(
+        "/api/v1/devices",
+        json={"name": "test-mac"},
+        headers={"Host": "127.0.0.1:4510"},
+    )
+    assert dev_resp.status_code == 201
+    device_id = dev_resp.json()["device"]["id"]
+
+    ws_resp = await client.post(
+        "/api/v1/workspaces",
+        json={"slug": "hive-b1", "name": "Hive B1"},
+        headers={"Host": "127.0.0.1:4510"},
+    )
+    ws_id = ws_resp.json()["id"]
+
+    seat_resp = await client.post(
+        f"/api/v1/workspaces/{ws_id}/agents",
+        json={
+            "slug": "server",
+            "display_name": "Server Session",
+            "device_id": device_id,
+            "provider_id": "claude",
+            "external_session_id": "sess-alpha-001",
+            "session_title": "认证重构",
+            "working_dir": "/Users/your-user/workspace/bee-work/server",
+            "hex_q": 1,
+            "hex_r": 0,
+        },
+        headers={"Host": "127.0.0.1:4510"},
+    )
+    assert seat_resp.status_code == 201
+    seat_id = seat_resp.json()["id"]
+    assert seat_resp.json()["external_session_id"] == "sess-alpha-001"
+
+    # Terminal sync message projection into unified room chat
+    await orchestrator.handle_external_session_turn(
+        device_id,
+        {
+            "workspace_id": ws_id,
+            "agent_profile_id": seat_id,
+            "provider_id": "claude",
+            "external_session_id": "sess-alpha-001",
+            "record_id": "rec-1",
+            "role": "human",
+            "content": "终端里直接检查一下路由表",
+        },
+    )
+    msgs_resp = await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers={"Host": "127.0.0.1:4510"})
+    items = msgs_resp.json()["items"]
+    assert len(items) == 1
+    assert items[0]["meta"]["source"] == "terminal_sync"
+    assert items[0]["content"] == "终端里直接检查一下路由表"
+
+    # Rebind seat to a different native session
+    bind_resp = await client.post(
+        f"/api/v1/agents/{seat_id}/bind-session",
+        json={
+            "external_session_id": "sess-beta-002",
+            "session_title": "切换后的新会话",
+            "working_dir": "/Users/your-user/workspace/bee-work",
+        },
+        headers={"Host": "127.0.0.1:4510"},
+    )
+    assert bind_resp.status_code == 200
+    assert bind_resp.json()["external_session_id"] == "sess-beta-002"
+
+    # Reset seat to clean unbound session
+    reset_resp = await client.post(f"/api/v1/agents/{seat_id}/reset-session", headers={"Host": "127.0.0.1:4510"})
+    assert reset_resp.status_code == 200
+    ws_detail = await client.get(f"/api/v1/workspaces/{ws_id}", headers={"Host": "127.0.0.1:4510"})
+    assert ws_detail.json()["agents"][0]["external_session_id"] is None

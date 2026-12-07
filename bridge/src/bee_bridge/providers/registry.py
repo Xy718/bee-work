@@ -41,12 +41,16 @@ class ProviderRegistry:
                 *(driver.probe() for driver in provider.drivers)
             )
             ready_drivers = [r for r in results if r.available]
+            adapter = provider.session_adapter
             reports.append(
                 {
                     "provider_id": provider.provider_id,
                     "display_name": provider.display_name,
                     "description": provider.description,
                     "skill_dir_rel": provider.skill_dir_rel,
+                    "resume_cmd_template": provider.resume_cmd_template,
+                    "supports_session_discovery": bool(adapter and adapter.supports_discovery),
+                    "supports_session_watch": bool(adapter and adapter.supports_watch),
                     "available": len(ready_drivers) > 0,
                     "preferred_driver_id": ready_drivers[0].driver_id if ready_drivers else None,
                     "drivers": [r.to_dict() for r in results],

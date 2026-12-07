@@ -21,6 +21,7 @@ export interface HiveAgentSummary {
   slug?: string
   display_name: string
   provider_id: string
+  external_session_id?: string | null
   runtime_state: string
   device_online?: boolean
   is_coordinator?: boolean

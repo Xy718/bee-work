@@ -10,6 +10,8 @@ from typing import Any, Protocol
 class CapabilityDescriptor:
     supports_streaming: bool = True
     supports_session_resume: bool = False
+    supports_session_discovery: bool = False
+    supports_session_watch: bool = False
     supports_cancel: bool = True
     supports_thoughts: bool = False
     supports_tool_calls: bool = False
@@ -20,6 +22,8 @@ class CapabilityDescriptor:
         return {
             "supports_streaming": self.supports_streaming,
             "supports_session_resume": self.supports_session_resume,
+            "supports_session_discovery": self.supports_session_discovery,
+            "supports_session_watch": self.supports_session_watch,
             "supports_cancel": self.supports_cancel,
             "supports_thoughts": self.supports_thoughts,
             "supports_tool_calls": self.supports_tool_calls,

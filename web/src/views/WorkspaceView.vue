@@ -1,13 +1,16 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
+  ArrowLeftRight,
   ArrowUp,
   BookOpen,
+  Check,
   ChevronDown,
   ChevronRight,
   Clock,
+  Copy,
   FileText,
   FolderOpen,
   Hexagon,
@@ -18,9 +21,11 @@ import {
   Play,
   Plus,
   RefreshCw,
+  RotateCcw,
   Save,
   Send,
   Square,
+  Terminal,
   Trash2,
   X,
 } from 'lucide-vue-next'
@@ -46,8 +51,27 @@ interface ChatMessage {
   sender_id: string | null
   sender_name: string
   content: string
-  meta?: { thoughts?: string; tool_calls?: Array<{ name: string }>; provider_id?: string; driver_id?: string }
+  meta?: {
+    source?: string
+    terminal_role?: string
+    thoughts?: string
+    tool_calls?: Array<{ name: string }>
+    provider_id?: string
+    driver_id?: string
+    external_session_id?: string
+  }
   created_at: string
+}
+
+interface ProviderReportOption {
+  provider_id: string
+  display_name: string
+  available: boolean
+  resume_cmd_template?: string
+  supports_session_discovery?: boolean
+  supports_session_watch?: boolean
+  preferred_driver_id: string | null
+  drivers: Array<{ driver_id: string; driver_kind: string; available: boolean; status: string; models: string[] }>
 }
 
 interface DeviceOption {
@@ -55,14 +79,19 @@ interface DeviceOption {
   name: string
   status: string
   allowed_roots: string[]
-  providers_report: Array<{
-    provider_id: string
-    display_name: string
-    available: boolean
-    preferred_driver_id: string | null
-    drivers: Array<{ driver_id: string; driver_kind: string; available: boolean; status: string; models: string[] }>
-  }>
+  providers_report: ProviderReportOption[]
 }
+
+interface DiscoveredSessionItem {
+  external_session_id: string
+  provider_id: string
+  title: string
+  working_dir: str
+  updated_at: string
+  git_branch?: string
+}
+
+type str = string
 
 interface TaskItem {
   id: string
@@ -114,13 +143,18 @@ const workspaceName = ref('')
 const agents = ref<WorkspaceAgentItem[]>([])
 const messages = ref<ChatMessage[]>([])
 const devices = ref<DeviceOption[]>([])
-const selectedAgent = ref<WorkspaceAgentItem | null>(null)
+const selectedAgentId = ref<string | null>(null)
 const chatInput = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
 const blackboardInputRef = ref<HTMLElement | null>(null)
 const streamingBuffers = ref<Record<string, { text: string; thoughts: string }>>({})
+const copiedResumeId = ref(false)
 
-// Unified left console state (Blackboard + Tasks + Files + Schedules merged)
+const selectedAgent = computed(
+  () => agents.value.find((a) => a.id === selectedAgentId.value) ?? null,
+)
+
+// Left merged console state
 const leftConsoleOpen = ref(true)
 const sections = reactive({
   blackboard: true,
@@ -159,24 +193,39 @@ const skillDialogOpen = ref(false)
 const allSkills = ref<SkillSummary[]>([])
 const agentSkills = ref<AgentSkillBinding[]>([])
 
-// Add agent modal
+// Mount Session modal
 const addDialogOpen = ref(false)
+const mountMode = ref<'existing' | 'new'>('existing')
+const showAdvancedPrompt = ref(false)
+const discoveredSessions = ref<DiscoveredSessionItem[]>([])
+const loadingSessions = ref(false)
+
 const newAgent = ref({
   slug: '',
   display_name: '',
-  role_title: 'AI Partner',
   system_prompt: '',
   device_id: '',
   provider_id: 'claude',
   driver_id: '',
-  model: '',
+  external_session_id: '',
+  session_title: '',
   working_dir: '',
   is_coordinator: false,
   hex_q: 1,
   hex_r: 0,
 })
 
-const selectedDevice = computed(() => devices.value.find((d) => d.id === newAgent.value.device_id) || null)
+// Rebind Session modal for an existing seat
+const rebindDialogOpen = ref(false)
+const rebindSessions = ref<DiscoveredSessionItem[]>([])
+const loadingRebindSessions = ref(false)
+const rebindExternalId = ref('')
+const rebindTitle = ref('')
+const rebindWorkingDir = ref('')
+
+const selectedDevice = computed(
+  () => devices.value.find((d) => d.id === newAgent.value.device_id) || null,
+)
 const availableProviders = computed(() => selectedDevice.value?.providers_report || [])
 const selectedProviderObj = computed(
   () => availableProviders.value.find((p) => p.provider_id === newAgent.value.provider_id) || null,
@@ -190,6 +239,7 @@ const parentBrowsePath = computed(() => {
 })
 
 let eventSource: EventSource | null = null
+const passTimers: Record<string, ReturnType<typeof setTimeout>> = {}
 
 function scrollChatToBottom() {
   nextTick(() => {
@@ -199,6 +249,116 @@ function scrollChatToBottom() {
     }
   })
 }
+
+function makeUniqueSlug(baseRaw: string): string {
+  const clean =
+    baseRaw
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 24) || 'seat'
+  const existing = new Set(agents.value.map((a) => a.slug.toLowerCase()))
+  if (!existing.has(clean)) return clean
+  let i = 2
+  while (existing.has(`${clean}-${i}`)) i++
+  return `${clean}-${i}`
+}
+
+function dirBasename(pathStr: string): string {
+  const clean = (pathStr || '').replace(/\/+$/, '')
+  const parts = clean.split('/').filter(Boolean)
+  return parts[parts.length - 1] || ''
+}
+
+function formatSessionTime(iso: string): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return ''
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+function resolveResumeCommand(agent: WorkspaceAgentItem): string {
+  const sid = agent.external_session_id
+  if (!sid) return ''
+  const dev = devices.value.find((d) => d.id === agent.device_id)
+  const prov = dev?.providers_report.find((p) => p.provider_id === agent.provider_id)
+  const tpl = prov?.resume_cmd_template
+  if (tpl && tpl.includes('{session_id}')) {
+    return tpl.replace('{session_id}', sid)
+  }
+  return sid
+}
+
+async function copyResumeCommand() {
+  if (!selectedAgent.value?.external_session_id) return
+  const cmd = resolveResumeCommand(selectedAgent.value)
+  await navigator.clipboard.writeText(cmd)
+  copiedResumeId.value = true
+  setTimeout(() => {
+    copiedResumeId.value = false
+  }, 1500)
+}
+
+async function fetchDeviceSessions(deviceId: string, providerId: string): Promise<DiscoveredSessionItem[]> {
+  if (!deviceId || !providerId) return []
+  try {
+    const { data } = await api.get(`/devices/${deviceId}/sessions`, {
+      params: { provider_id: providerId, limit: 30 },
+    })
+    return data.items || []
+  } catch {
+    return []
+  }
+}
+
+async function refreshMountSessions() {
+  if (!newAgent.value.device_id || !newAgent.value.provider_id) {
+    discoveredSessions.value = []
+    return
+  }
+  loadingSessions.value = true
+  try {
+    discoveredSessions.value = await fetchDeviceSessions(
+      newAgent.value.device_id,
+      newAgent.value.provider_id,
+    )
+  } finally {
+    loadingSessions.value = false
+  }
+}
+
+function pickDiscoveredSession(item: DiscoveredSessionItem) {
+  newAgent.value.external_session_id = item.external_session_id
+  newAgent.value.session_title = item.title
+  newAgent.value.working_dir = item.working_dir
+  const base = dirBasename(item.working_dir) || item.provider_id
+  if (!newAgent.value.slug) {
+    newAgent.value.slug = makeUniqueSlug(base)
+  }
+  newAgent.value.display_name = item.title || `${item.provider_id} (${base})`
+}
+
+function onWorkingDirInput() {
+  if (mountMode.value === 'new') {
+    const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
+    if (!newAgent.value.slug) {
+      newAgent.value.slug = makeUniqueSlug(base)
+    }
+    if (!newAgent.value.display_name) {
+      newAgent.value.display_name = `${newAgent.value.provider_id} (${base})`
+    }
+  }
+}
+
+watch(
+  () => [addDialogOpen.value, newAgent.value.device_id, newAgent.value.provider_id],
+  ([isOpen]) => {
+    if (isOpen) {
+      refreshMountSessions()
+    }
+  },
+)
 
 async function loadWorkspace() {
   const [wsResp, msgResp, devResp, bbResp, taskResp, schedResp, skillResp] = await Promise.all([
@@ -262,9 +422,33 @@ async function connectSse() {
     const parsed = JSON.parse((ev as MessageEvent).data)
     const d = parsed.data
     const target = agents.value.find((a) => a.id === d.agent_id)
-    if (target) {
-      target.runtime_state = d.state
-      target.last_error = d.error || ''
+    if (!target) return
+
+    if (d.passed) {
+      delete streamingBuffers.value[d.agent_id]
+      target.runtime_state = 'passed'
+      target.last_error = ''
+      if (passTimers[target.id]) clearTimeout(passTimers[target.id])
+      passTimers[target.id] = setTimeout(() => {
+        if (target.runtime_state === 'passed') {
+          target.runtime_state = 'idle'
+        }
+      }, 1800)
+      return
+    }
+
+    target.runtime_state = d.state
+    target.last_error = d.error || ''
+    if (d.state === 'idle' || d.state === 'error') {
+      delete streamingBuffers.value[d.agent_id]
+    }
+  })
+  eventSource.addEventListener('agent.updated', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    const d = parsed.data
+    const target = agents.value.find((a) => a.id === d.agent_id)
+    if (target && d.external_session_id !== undefined) {
+      target.external_session_id = d.external_session_id
     }
   })
   eventSource.addEventListener('agent.stream', (ev) => {
@@ -312,16 +496,23 @@ async function cancelTurn(agentId: string) {
 
 function openCreateAt(coord: { q: number; r: number }) {
   const firstOnline = devices.value.find((d) => d.status === 'online') || devices.value[0]
+  const defaultProv =
+    firstOnline?.providers_report.find((p) => p.available) || firstOnline?.providers_report[0]
+  const defaultRoot = firstOnline?.allowed_roots?.[0] || ''
+  const provId = defaultProv?.provider_id || 'claude'
+  mountMode.value = defaultProv?.supports_session_discovery === false ? 'new' : 'existing'
+  showAdvancedPrompt.value = false
+
   newAgent.value = {
-    slug: '',
+    slug: makeUniqueSlug(dirBasename(defaultRoot) || provId),
     display_name: '',
-    role_title: 'AI Partner',
     system_prompt: '',
     device_id: firstOnline?.id || '',
-    provider_id: firstOnline?.providers_report.find((p) => p.available)?.provider_id || 'claude',
+    provider_id: provId,
     driver_id: '',
-    model: '',
-    working_dir: firstOnline?.allowed_roots?.[0] || '',
+    external_session_id: '',
+    session_title: '',
+    working_dir: defaultRoot,
     is_coordinator: agents.value.length === 0,
     hex_q: coord.q,
     hex_r: coord.r,
@@ -330,24 +521,91 @@ function openCreateAt(coord: { q: number; r: number }) {
 }
 
 async function submitNewAgent() {
+  const slug = newAgent.value.slug.trim()
+  if (!slug) return
+  const extSid = mountMode.value === 'existing' ? newAgent.value.external_session_id.trim() : ''
+  const fallbackName =
+    newAgent.value.display_name.trim() ||
+    newAgent.value.session_title.trim() ||
+    `${newAgent.value.provider_id} (${dirBasename(newAgent.value.working_dir) || slug})`
+
   await api.post(`/workspaces/${workspaceId.value}/agents`, {
-    ...newAgent.value,
+    slug,
+    display_name: fallbackName,
+    system_prompt: newAgent.value.system_prompt,
+    device_id: newAgent.value.device_id || null,
+    provider_id: newAgent.value.provider_id,
     driver_id: newAgent.value.driver_id || null,
+    external_session_id: extSid || null,
+    session_title: extSid ? newAgent.value.session_title : '',
+    working_dir: newAgent.value.working_dir,
+    is_coordinator: newAgent.value.is_coordinator,
+    hex_q: newAgent.value.hex_q,
+    hex_r: newAgent.value.hex_r,
   })
   addDialogOpen.value = false
   await loadWorkspace()
 }
 
+async function openRebindDialog() {
+  if (!selectedAgent.value) return
+  rebindExternalId.value = selectedAgent.value.external_session_id || ''
+  rebindTitle.value = selectedAgent.value.session_title || ''
+  rebindWorkingDir.value = selectedAgent.value.working_dir || ''
+  rebindDialogOpen.value = true
+
+  if (selectedAgent.value.device_id) {
+    loadingRebindSessions.value = true
+    try {
+      rebindSessions.value = await fetchDeviceSessions(
+        selectedAgent.value.device_id,
+        selectedAgent.value.provider_id,
+      )
+    } finally {
+      loadingRebindSessions.value = false
+    }
+  } else {
+    rebindSessions.value = []
+  }
+}
+
+function selectRebindCandidate(item: DiscoveredSessionItem) {
+  rebindExternalId.value = item.external_session_id
+  rebindTitle.value = item.title
+  rebindWorkingDir.value = item.working_dir
+}
+
+async function submitRebindSession() {
+  if (!selectedAgent.value) return
+  await api.post(`/agents/${selectedAgent.value.id}/bind-session`, {
+    external_session_id: rebindExternalId.value.trim() || null,
+    session_title: rebindTitle.value.trim(),
+    working_dir: rebindWorkingDir.value.trim() || null,
+    display_name: rebindTitle.value.trim() || null,
+  })
+  rebindDialogOpen.value = false
+  await loadWorkspace()
+}
+
+async function resetToCleanSession() {
+  if (!selectedAgent.value) return
+  await api.post(`/agents/${selectedAgent.value.id}/reset-session`)
+  rebindDialogOpen.value = false
+  await loadWorkspace()
+}
+
 async function removeAgent(id: string) {
   await api.delete(`/agents/${id}`)
-  if (selectedAgent.value?.id === id) selectedAgent.value = null
+  if (selectedAgentId.value === id) selectedAgentId.value = null
   await loadWorkspace()
 }
 
 async function saveBlackboard() {
   savingBb.value = true
   try {
-    const { data } = await api.put(`/workspaces/${workspaceId.value}/blackboard`, { content: blackboardText.value })
+    const { data } = await api.put(`/workspaces/${workspaceId.value}/blackboard`, {
+      content: blackboardText.value,
+    })
     blackboardVersion.value = data.version
   } finally {
     savingBb.value = false
@@ -461,6 +719,7 @@ onMounted(async () => {
 
 onUnmounted(() => {
   eventSource?.close()
+  for (const timer of Object.values(passTimers)) clearTimeout(timer)
 })
 </script>
 
@@ -493,16 +752,16 @@ onUnmounted(() => {
         </button>
         <span class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || '工作区' }}</span>
         <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ agents.length }} 工位
+          {{ agents.length }} 会话
         </span>
       </div>
 
       <Button size="sm" class="h-7 text-xs gap-1" @click="openCreateAt({ q: 1, r: 0 })">
-        <Plus class="w-3.5 h-3.5" /> 新增工位
+        <Plus class="w-3.5 h-3.5" /> 挂载 Session
       </Button>
     </div>
 
-    <!-- Main Workspace Body: [Left Merged Ops + 3D Hex] | [Right Pure Chat] -->
+    <!-- Main Body: [Left Merged Ops] + [Center 3D Hex] | [Right Pure Group Chat] -->
     <div class="flex-1 flex min-h-0 overflow-hidden">
       <!-- LEFT MERGED CONSOLE (Blackboard + Tasks + Files + Schedules) -->
       <aside
@@ -510,7 +769,7 @@ onUnmounted(() => {
         class="w-80 xl:w-[350px] shrink-0 border-r border-zinc-800/80 bg-zinc-950/90 flex flex-col min-h-0"
       >
         <div class="flex-1 overflow-y-auto divide-y divide-zinc-800/80">
-          <!-- 1. Blackboard Section -->
+          <!-- 1. Blackboard -->
           <section ref="blackboardInputRef">
             <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
               <button
@@ -547,7 +806,7 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <!-- 2. Tasks Section -->
+          <!-- 2. Tasks -->
           <section>
             <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
               <button
@@ -588,7 +847,7 @@ onUnmounted(() => {
                     class="flex-1 h-7 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
                   >
                     <option value="">未指派</option>
-                    <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
+                    <option v-for="a in agents" :key="a.id" :value="a.id">@{{ a.slug }}</option>
                   </select>
                   <Button type="submit" size="sm" class="h-7 px-2.5 text-xs">添加</Button>
                 </div>
@@ -606,8 +865,12 @@ onUnmounted(() => {
                 >
                   <div class="font-medium text-zinc-100 leading-snug">{{ tk.title }}</div>
                   <div class="flex items-center justify-between gap-1.5">
-                    <span class="text-[11px] text-zinc-500 truncate">
-                      {{ agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || '未指派' }}
+                    <span class="text-[11px] font-mono text-zinc-500 truncate">
+                      {{
+                        tk.assignee_agent_id
+                          ? `@${agents.find((a) => a.id === tk.assignee_agent_id)?.slug || '-'}`
+                          : '未指派'
+                      }}
                     </span>
                     <div class="flex items-center gap-1 shrink-0">
                       <select
@@ -636,7 +899,7 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <!-- 3. Files Section -->
+          <!-- 3. Files -->
           <section>
             <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
               <button
@@ -681,7 +944,10 @@ onUnmounted(() => {
 
               <p v-if="fileError" class="text-[11px] text-destructive">{{ fileError }}</p>
 
-              <div v-if="browsePath && fileEntries.length > 0" class="max-h-44 overflow-y-auto border border-zinc-800/80 rounded-md bg-zinc-900/40 divide-y divide-zinc-800/50 text-xs">
+              <div
+                v-if="browsePath && fileEntries.length > 0"
+                class="max-h-44 overflow-y-auto border border-zinc-800/80 rounded-md bg-zinc-900/40 divide-y divide-zinc-800/50 text-xs"
+              >
                 <button
                   v-if="parentBrowsePath"
                   type="button"
@@ -723,7 +989,7 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <!-- 4. Schedules Section -->
+          <!-- 4. Schedules -->
           <section>
             <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
               <button
@@ -767,8 +1033,8 @@ onUnmounted(() => {
                     v-model="newSched.target_agent_id"
                     class="flex-1 h-7 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
                   >
-                    <option value="">默认协调员</option>
-                    <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name }}</option>
+                    <option value="">自动路由</option>
+                    <option v-for="a in agents" :key="a.id" :value="a.id">@{{ a.slug }}</option>
                   </select>
                   <Button type="submit" size="sm" class="h-7 px-2.5 text-xs">保存</Button>
                 </div>
@@ -787,7 +1053,7 @@ onUnmounted(() => {
                   <div class="space-y-0.5 min-w-0">
                     <div class="flex items-center gap-1.5">
                       <span class="font-medium text-zinc-100 truncate">{{ s.name }}</span>
-                      <span class="font-mono text-[10px] px-1 py-0.2 rounded bg-zinc-950 border border-zinc-800 text-amber-400 shrink-0">
+                      <span class="font-mono text-[10px] px-1 rounded bg-zinc-950 border border-zinc-800 text-amber-400 shrink-0">
                         {{ s.cron_expr }}
                       </span>
                     </div>
@@ -812,17 +1078,16 @@ onUnmounted(() => {
         <HexWorkspace3D
           :agents="agents"
           :selected-agent-id="selectedAgent?.id || null"
-          @agent-click="(a) => (selectedAgent = a)"
+          @agent-click="(a) => (selectedAgentId = a.id)"
           @empty-click="openCreateAt"
           @blackboard-click="focusBlackboardSection"
         />
       </div>
 
-      <!-- RIGHT DEDICATED CHAT PANEL (Chat ONLY) -->
+      <!-- RIGHT DEDICATED GROUP CHAT PANEL -->
       <section
-        class="w-96 lg:w-[420px] xl:w-[480px] shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/85"
+        class="w-96 lg:w-[440px] xl:w-[500px] shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/85"
       >
-        <!-- Dedicated Chat Header -->
         <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-950">
           <div class="flex items-center gap-2">
             <MessageSquare class="w-3.5 h-3.5 text-amber-400" />
@@ -831,52 +1096,98 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Selected Agent Strip -->
+        <!-- Selected Session Strip -->
         <div
           v-if="selectedAgent"
-          class="px-3.5 py-2 border-b border-zinc-800/80 bg-zinc-900/60 flex items-center justify-between text-xs shrink-0"
+          class="px-3.5 py-2.5 border-b border-zinc-800/80 bg-zinc-900/60 space-y-1.5 text-xs shrink-0"
         >
-          <div class="flex items-center gap-2 min-w-0">
-            <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span class="font-medium text-zinc-100 truncate">{{ selectedAgent.display_name }}</span>
-            <span class="text-[11px] font-mono text-zinc-400 shrink-0">{{ selectedAgent.provider_id }}</span>
-            <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-5 shrink-0">
-              {{ selectedAgent.runtime_state }}
-            </Badge>
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span class="font-mono font-semibold text-amber-300 shrink-0">@{{ selectedAgent.slug }}</span>
+              <span class="text-zinc-300 truncate">{{ selectedAgent.display_name }}</span>
+              <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-4.5 shrink-0">
+                {{ selectedAgent.runtime_state === 'passed' ? '已阅跳过' : selectedAgent.runtime_state }}
+              </Badge>
+            </div>
+
+            <div class="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                title="换绑或重开 Session"
+                class="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-zinc-300 hover:text-amber-300 transition-colors flex items-center gap-1 text-[11px]"
+                @click="openRebindDialog"
+              >
+                <ArrowLeftRight class="w-3 h-3" />
+                换绑
+              </button>
+              <button
+                type="button"
+                title="技能装配"
+                class="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-zinc-600 text-zinc-300 transition-colors flex items-center gap-1 text-[11px]"
+                @click="openAgentSkills"
+              >
+                <BookOpen class="w-3 h-3" />
+                技能
+              </button>
+              <Button
+                v-if="selectedAgent.runtime_state === 'thinking' || selectedAgent.runtime_state === 'tool_running'"
+                variant="destructive"
+                size="sm"
+                class="h-6 px-2 text-[11px] gap-1"
+                @click="cancelTurn(selectedAgent.id)"
+              >
+                <Square class="w-2.5 h-2.5" /> 停止
+              </Button>
+              <button
+                type="button"
+                title="卸载工位"
+                class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
+                @click="removeAgent(selectedAgent.id)"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                title="关闭状态条"
+                class="p-1 rounded text-zinc-500 hover:text-zinc-200 transition-colors"
+                @click="selectedAgentId = null"
+              >
+                <X class="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
-          <div class="flex items-center gap-1 shrink-0">
-            <Button variant="outline" size="sm" class="h-6 px-2 text-xs gap-1" @click="openAgentSkills">
-              <BookOpen class="w-3 h-3" /> 技能
-            </Button>
-            <Button
-              v-if="selectedAgent.runtime_state === 'thinking' || selectedAgent.runtime_state === 'tool_running'"
-              variant="destructive"
-              size="sm"
-              class="h-6 px-2 text-xs gap-1"
-              @click="cancelTurn(selectedAgent.id)"
-            >
-              <Square class="w-3 h-3" /> 停止
-            </Button>
+
+          <!-- Native Session Identity & One-Click Copy Resume -->
+          <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0">
+                {{ selectedAgent.provider_id }}
+              </span>
+              <span v-if="selectedAgent.external_session_id" class="text-zinc-300 truncate">
+                #{{ selectedAgent.external_session_id.slice(0, 12) }}
+              </span>
+              <span v-else class="text-zinc-500">新会话 (首轮激活)</span>
+              <span v-if="selectedAgent.working_dir" class="text-zinc-500 truncate">
+                {{ selectedAgent.working_dir }}
+              </span>
+            </div>
+
             <button
+              v-if="selectedAgent.external_session_id"
               type="button"
-              title="删除工位"
-              class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
-              @click="removeAgent(selectedAgent.id)"
+              :title="`复制本机续接命令: ${resolveResumeCommand(selectedAgent)}`"
+              class="shrink-0 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors flex items-center gap-1"
+              @click="copyResumeCommand"
             >
-              <Trash2 class="w-3.5 h-3.5" />
-            </button>
-            <button
-              type="button"
-              title="取消选中"
-              class="p-1 rounded text-zinc-500 hover:text-zinc-200 transition-colors"
-              @click="selectedAgent = null"
-            >
-              <X class="w-3.5 h-3.5" />
+              <Check v-if="copiedResumeId" class="w-3 h-3 text-emerald-400" />
+              <Copy v-else class="w-3 h-3" />
+              <span>{{ copiedResumeId ? '已复制' : '续接命令' }}</span>
             </button>
           </div>
         </div>
 
-        <!-- Chat Stream -->
+        <!-- Unified Room Chat Stream -->
         <div ref="chatScrollRef" class="flex-1 overflow-y-auto p-3.5 space-y-2.5">
           <div
             v-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0"
@@ -890,14 +1201,23 @@ onUnmounted(() => {
             :key="m.id"
             class="rounded-md border p-3 text-sm space-y-1.5"
             :class="
-              m.sender_type === 'user'
+              m.sender_type === 'human' || m.sender_type === 'user'
                 ? 'border-amber-500/25 bg-amber-500/5'
                 : 'border-zinc-800/90 bg-zinc-900/70'
             "
           >
-            <div class="flex items-center justify-between text-xs text-zinc-500">
-              <span class="font-medium text-zinc-200">{{ m.sender_name }}</span>
-              <span v-if="m.meta?.provider_id" class="font-mono text-[11px]">
+            <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
+                <span
+                  v-if="m.meta?.source === 'terminal_sync'"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0"
+                >
+                  <Terminal class="w-2.5 h-2.5" />
+                  终端同步
+                </span>
+              </div>
+              <span v-if="m.meta?.provider_id" class="font-mono text-[11px] shrink-0">
                 {{ m.meta.provider_id }}
               </span>
             </div>
@@ -918,7 +1238,7 @@ onUnmounted(() => {
           >
             <div class="text-xs text-amber-400 font-medium flex items-center gap-1.5">
               <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              {{ agents.find((a) => a.id === aid)?.display_name || 'Agent' }}
+              @{{ agents.find((a) => a.id === aid)?.slug || 'session' }}
             </div>
             <div v-if="buf.thoughts" class="whitespace-pre-wrap text-xs text-zinc-400 font-mono">
               {{ buf.thoughts }}
@@ -941,7 +1261,11 @@ onUnmounted(() => {
             </button>
           </div>
           <form class="flex gap-2" @submit.prevent="sendMessage">
-            <Input v-model="chatInput" placeholder="输入指令，支持 @工位" class="h-8 text-xs" />
+            <Input
+              v-model="chatInput"
+              placeholder="发消息由沾边 Session 自主响应，或 @呼号 定向调用"
+              class="h-8 text-xs"
+            />
             <Button type="submit" size="sm" class="h-8 px-3 text-xs gap-1 shrink-0">
               <Send class="w-3.5 h-3.5" /> 发送
             </Button>
@@ -950,39 +1274,31 @@ onUnmounted(() => {
       </section>
     </div>
 
-    <!-- Add Agent Dialog -->
+    <!-- Mount Session Dialog -->
     <Dialog v-model:open="addDialogOpen">
       <DialogContent class="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>新增工位 ({{ newAgent.hex_q }}, {{ newAgent.hex_r }})</DialogTitle>
+          <DialogTitle>挂载 Session ({{ newAgent.hex_q }}, {{ newAgent.hex_r }})</DialogTitle>
         </DialogHeader>
+
         <div class="grid gap-3 py-1 text-xs">
-          <div class="grid grid-cols-2 gap-3">
+          <!-- Device & Agent Provider -->
+          <div class="grid grid-cols-2 gap-2.5">
             <div class="space-y-1">
-              <Label class="text-xs">名称</Label>
-              <Input v-model="newAgent.display_name" placeholder="架构师 Claude" />
+              <Label class="text-xs">设备</Label>
+              <select
+                v-model="newAgent.device_id"
+                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+              >
+                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
+              </select>
             </div>
+
             <div class="space-y-1">
-              <Label class="text-xs">标识 (slug)</Label>
-              <Input v-model="newAgent.slug" placeholder="architect" class="font-mono" />
-            </div>
-          </div>
-          <div class="space-y-1">
-            <Label class="text-xs">设备</Label>
-            <select
-              v-model="newAgent.device_id"
-              class="w-full h-9 rounded-md border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100"
-            >
-              <option value="">不绑定</option>
-              <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
-            </select>
-          </div>
-          <div class="grid grid-cols-2 gap-3">
-            <div class="space-y-1">
-              <Label class="text-xs">Agent 产品</Label>
+              <Label class="text-xs">Agent</Label>
               <select
                 v-model="newAgent.provider_id"
-                class="w-full h-9 rounded-md border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100"
+                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
               >
                 <option v-for="p in availableProviders" :key="p.provider_id" :value="p.provider_id">
                   {{ p.display_name }} ({{ p.available ? '就绪' : '未就绪' }})
@@ -992,31 +1308,257 @@ onUnmounted(() => {
                 <option v-if="availableProviders.length === 0" value="antigravity">Antigravity</option>
               </select>
             </div>
+          </div>
+
+          <!-- Mount Mode Switch -->
+          <div class="grid grid-cols-2 gap-1.5 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
+            <button
+              type="button"
+              class="py-1.5 rounded text-xs font-medium transition-colors"
+              :class="
+                mountMode === 'existing'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              @click="mountMode = 'existing'"
+            >
+              挂载已有 Session
+            </button>
+            <button
+              type="button"
+              class="py-1.5 rounded text-xs font-medium transition-colors"
+              :class="
+                mountMode === 'new'
+                  ? 'bg-amber-500 text-zinc-950'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              @click="mountMode = 'new'"
+            >
+              新建空 Session
+            </button>
+          </div>
+
+          <!-- Mode A: Pick Discovered Native Session -->
+          <template v-if="mountMode === 'existing'">
+            <div class="space-y-1.5">
+              <div class="flex items-center justify-between">
+                <Label class="text-xs">本机已有 Session</Label>
+                <button
+                  type="button"
+                  class="text-[11px] text-zinc-400 hover:text-amber-400 flex items-center gap-1"
+                  @click="refreshMountSessions"
+                >
+                  <RefreshCw class="w-3 h-3" :class="{ 'animate-spin': loadingSessions }" />
+                  刷新
+                </button>
+              </div>
+
+              <div
+                v-if="loadingSessions"
+                class="border border-zinc-800 rounded-md p-4 text-center text-zinc-500"
+              >
+                扫描中...
+              </div>
+              <div
+                v-else-if="discoveredSessions.length === 0"
+                class="border border-dashed border-zinc-800 rounded-md p-3 text-center text-zinc-500"
+              >
+                未扫描到白名单目录下的历史会话，可直接粘贴 Session ID 或切换至新建
+              </div>
+              <div
+                v-else
+                class="max-h-44 overflow-y-auto border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+              >
+                <button
+                  v-for="item in discoveredSessions"
+                  :key="item.external_session_id"
+                  type="button"
+                  class="w-full text-left px-2.5 py-2 transition-colors space-y-0.5"
+                  :class="
+                    newAgent.external_session_id === item.external_session_id
+                      ? 'bg-amber-500/15 text-zinc-100'
+                      : 'hover:bg-zinc-900 text-zinc-300'
+                  "
+                  @click="pickDiscoveredSession(item)"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-medium truncate">{{ item.title }}</span>
+                    <span class="text-[10px] font-mono text-zinc-500 shrink-0">
+                      {{ formatSessionTime(item.updated_at) }}
+                    </span>
+                  </div>
+                  <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
+                    <span class="truncate">{{ item.working_dir }}</span>
+                    <span class="text-amber-400/80 shrink-0">#{{ item.external_session_id.slice(0, 8) }}</span>
+                  </div>
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="space-y-1">
+                <Label class="text-xs">Session ID</Label>
+                <Input
+                  v-model="newAgent.external_session_id"
+                  placeholder="选择上方会话或手填 ID"
+                  class="h-8 font-mono text-xs"
+                />
+              </div>
+              <div class="space-y-1">
+                <Label class="text-xs">工作目录</Label>
+                <Input
+                  v-model="newAgent.working_dir"
+                  placeholder="/Users/you/workspace"
+                  class="h-8 font-mono text-xs"
+                />
+              </div>
+            </div>
+          </template>
+
+          <!-- Mode B: New Session in Directory -->
+          <template v-else>
+            <div class="space-y-1.5">
+              <Label class="text-xs">工作目录</Label>
+              <Input
+                v-model="newAgent.working_dir"
+                placeholder="/Users/you/workspace/project"
+                class="h-8 font-mono text-xs"
+                @blur="onWorkingDirInput"
+              />
+              <div v-if="selectedDevice?.allowed_roots?.length" class="flex flex-wrap gap-1 pt-0.5">
+                <button
+                  v-for="root in selectedDevice.allowed_roots"
+                  :key="root"
+                  type="button"
+                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
+                  @click="
+                    newAgent.working_dir = root;
+                    onWorkingDirInput()
+                  "
+                >
+                  {{ root }}
+                </button>
+              </div>
+            </div>
+          </template>
+
+          <!-- Room Handle & Display Label -->
+          <div class="grid grid-cols-2 gap-2.5">
             <div class="space-y-1">
-              <Label class="text-xs">通道</Label>
+              <Label class="text-xs">房间呼号 (@slug)</Label>
+              <Input v-model="newAgent.slug" placeholder="server" class="h-8 font-mono text-xs" />
+            </div>
+            <div class="space-y-1">
+              <Label class="text-xs">显示名（可选）</Label>
+              <Input v-model="newAgent.display_name" placeholder="默认取会话标题" class="h-8 text-xs" />
+            </div>
+          </div>
+
+          <!-- Optional Folded Supplement -->
+          <div>
+            <button
+              type="button"
+              class="text-[11px] text-zinc-500 hover:text-zinc-300 flex items-center gap-1"
+              @click="showAdvancedPrompt = !showAdvancedPrompt"
+            >
+              <ChevronDown v-if="showAdvancedPrompt" class="w-3 h-3" />
+              <ChevronRight v-else class="w-3 h-3" />
+              附加通道与房间约束（可选）
+            </button>
+            <div v-if="showAdvancedPrompt" class="mt-2 space-y-2">
               <select
                 v-model="newAgent.driver_id"
-                class="w-full h-9 rounded-md border border-zinc-800 bg-zinc-900 px-3 text-xs text-zinc-100"
+                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
               >
-                <option value="">自动</option>
+                <option value="">自动选择就绪通道</option>
                 <option v-for="dr in selectedProviderObj?.drivers || []" :key="dr.driver_id" :value="dr.driver_id">
                   {{ dr.driver_id }} ({{ dr.status }})
                 </option>
               </select>
+              <Textarea
+                v-model="newAgent.system_prompt"
+                rows="2"
+                placeholder="仅在需为该 Session 附加额外房间指令时填写"
+                class="text-xs"
+              />
             </div>
           </div>
-          <div class="space-y-1">
-            <Label class="text-xs">工作目录</Label>
-            <Input v-model="newAgent.working_dir" placeholder="/Users/you/workspace/project" class="font-mono" />
+        </div>
+
+        <DialogFooter>
+          <Button
+            size="sm"
+            :disabled="!newAgent.slug.trim() || (mountMode === 'existing' && !newAgent.external_session_id.trim())"
+            @click="submitNewAgent"
+          >
+            挂载上座
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Rebind / Reset Native Session Dialog -->
+    <Dialog v-model:open="rebindDialogOpen">
+      <DialogContent class="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>切换绑定 Session (@{{ selectedAgent?.slug }})</DialogTitle>
+        </DialogHeader>
+
+        <div class="space-y-3 py-1 text-xs">
+          <div
+            v-if="loadingRebindSessions"
+            class="border border-zinc-800 rounded-md p-4 text-center text-zinc-500"
+          >
+            扫描本机会话中...
           </div>
-          <div class="space-y-1">
-            <Label class="text-xs">系统提示词</Label>
-            <Textarea v-model="newAgent.system_prompt" rows="3" placeholder="角色职责与约束" />
+          <div
+            v-else-if="rebindSessions.length > 0"
+            class="max-h-48 overflow-y-auto border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+          >
+            <button
+              v-for="item in rebindSessions"
+              :key="item.external_session_id"
+              type="button"
+              class="w-full text-left px-2.5 py-2 transition-colors space-y-0.5"
+              :class="
+                rebindExternalId === item.external_session_id
+                  ? 'bg-amber-500/15 text-zinc-100'
+                  : 'hover:bg-zinc-900 text-zinc-300'
+              "
+              @click="selectRebindCandidate(item)"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-medium truncate">{{ item.title }}</span>
+                <span class="text-[10px] font-mono text-zinc-500 shrink-0">
+                  {{ formatSessionTime(item.updated_at) }}
+                </span>
+              </div>
+              <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
+                <span class="truncate">{{ item.working_dir }}</span>
+                <span class="text-amber-400/80 shrink-0">#{{ item.external_session_id.slice(0, 8) }}</span>
+              </div>
+            </button>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <Label class="text-xs">目标 Session ID</Label>
+              <Input v-model="rebindExternalId" placeholder="粘贴或选择 Session ID" class="h-8 font-mono text-xs" />
+            </div>
+            <div class="space-y-1">
+              <Label class="text-xs">工作目录</Label>
+              <Input v-model="rebindWorkingDir" class="h-8 font-mono text-xs" />
+            </div>
           </div>
         </div>
-        <DialogFooter>
-          <Button size="sm" :disabled="!newAgent.slug.trim() || !newAgent.display_name.trim()" @click="submitNewAgent">
-            创建
+
+        <DialogFooter class="flex items-center justify-between sm:justify-between gap-2">
+          <Button variant="outline" size="sm" class="gap-1.5 text-xs" @click="resetToCleanSession">
+            <RotateCcw class="w-3.5 h-3.5" />
+            重开干净 Session
+          </Button>
+          <Button size="sm" class="text-xs" @click="submitRebindSession">
+            确认绑定
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1026,7 +1568,7 @@ onUnmounted(() => {
     <Dialog v-model:open="skillDialogOpen">
       <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>技能装配 ({{ selectedAgent?.display_name }})</DialogTitle>
+          <DialogTitle>技能装配 (@{{ selectedAgent?.slug }})</DialogTitle>
         </DialogHeader>
         <div class="space-y-2 py-1">
           <div

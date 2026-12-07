@@ -138,6 +138,8 @@ def _serialize_agent(a: AgentProfile) -> dict:
         "working_dir": a.working_dir,
         "permission_mode": a.permission_mode,
         "is_coordinator": a.is_coordinator,
+        "external_session_id": a.external_session_id,
+        "session_title": a.session_title,
         "hex_q": a.hex_q,
         "hex_r": a.hex_r,
         "runtime_state": "offline" if (a.device_id and not device_online) else a.runtime_state,

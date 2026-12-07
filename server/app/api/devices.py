@@ -82,6 +82,42 @@ async def create_device(
     }
 
 
+@router.get("/{device_id}/sessions")
+async def list_device_sessions(
+    device_id: str,
+    provider_id: str = "",
+    working_dir: str = "",
+    limit: int = 30,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    dev = (
+        await db.execute(select(BridgeDevice).where(BridgeDevice.id == device_id, BridgeDevice.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not dev:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+    if not bridge_hub.is_online(device_id):
+        return {"items": [], "online": False}
+
+    try:
+        resp = await bridge_hub.call_rpc(
+            device_id,
+            "session.list",
+            {
+                "provider_id": provider_id.strip(),
+                "working_dir": working_dir.strip(),
+                "limit": max(1, min(limit, 100)),
+            },
+            timeout=10.0,
+        )
+    except Exception as exc:
+        return {"items": [], "online": True, "error": str(exc)}
+
+    if not resp.get("ok"):
+        return {"items": [], "online": True, "error": str(resp.get("error") or "Session list failed")}
+    return {"items": resp.get("items") or [], "online": True}
+
+
 @router.post("/{device_id}/refresh-probe")
 async def refresh_device_probe(
     device_id: str,

@@ -7,6 +7,7 @@ from bee_bridge.drivers.external_worker import ExternalWorkerDriver
 from bee_bridge.drivers.local_rpc import LocalRpcDriver
 from bee_bridge.drivers.sdk_host import SdkHostDriver
 from bee_bridge.providers.base import ProviderProfile
+from bee_bridge.session_store import AntigravityBrainSessionAdapter
 
 ANTIGRAVITY_MODELS = [
     "flash",
@@ -69,5 +70,6 @@ def build_antigravity_provider(config: BridgeConfig) -> ProviderProfile:
         display_name="Antigravity",
         description="Google Antigravity (SDK / Local App / CLI / External)",
         skill_dir_rel=".agents/skills",
+        session_adapter=AntigravityBrainSessionAdapter(),
         drivers=[sdk_driver, rpc_driver, cli_driver, ext_driver],
     )

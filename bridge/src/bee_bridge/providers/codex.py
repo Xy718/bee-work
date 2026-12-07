@@ -8,6 +8,7 @@ from bee_bridge.drivers.cli_stream import CliDriverSpec, CliStreamDriver
 from bee_bridge.drivers.external_worker import ExternalWorkerDriver
 from bee_bridge.drivers.local_rpc import LocalRpcDriver
 from bee_bridge.providers.base import ProviderProfile
+from bee_bridge.session_store import CodexJsonlSessionAdapter
 
 CODEX_MODELS = [
     "gpt-5.4",
@@ -122,6 +123,8 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
             capabilities=CapabilityDescriptor(
                 supports_streaming=True,
                 supports_session_resume=True,
+                supports_session_discovery=True,
+                supports_session_watch=True,
                 supports_cancel=True,
                 supports_thoughts=True,
                 supports_tool_calls=True,
@@ -146,5 +149,7 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
         display_name="Codex",
         description="OpenAI Codex CLI / App",
         skill_dir_rel=".agents/skills",
+        resume_cmd_template="codex resume {session_id}",
+        session_adapter=CodexJsonlSessionAdapter(),
         drivers=[cli_driver, rpc_driver, ext_driver],
     )

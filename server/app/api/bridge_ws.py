@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import UTC, datetime
@@ -12,6 +13,8 @@ from app.core.auth import hash_bridge_token
 from app.core.database import get_session_factory
 from app.core.events import event_bus
 from app.models.device import BridgeDevice
+from app.services.orchestrator import orchestrator
+from app.services.session_watch_service import sync_device_watched_sessions
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["bridge"])
@@ -72,6 +75,7 @@ async def bridge_websocket(websocket: WebSocket):
                         dev.status = "online"
                         dev.last_seen_at = datetime.now(UTC)
                         await db.commit()
+                    await sync_device_watched_sessions(db, device_id)
                 await event_bus.publish(
                     "device.updated",
                     {"device_id": device_id, "status": "online", "providers": msg.get("providers") or []},
@@ -92,7 +96,10 @@ async def bridge_websocket(websocket: WebSocket):
             elif msg_type == "turn.event":
                 await bridge_hub.dispatch_turn_event(msg)
 
-            elif msg_type in ("fs.response", "skill.sync_result"):
+            elif msg_type == "session.external_turn":
+                asyncio.create_task(orchestrator.handle_external_session_turn(device_id, msg))
+
+            elif msg_type in ("fs.response", "skill.sync_result", "session.list_result"):
                 bridge_hub.resolve_rpc(msg)
 
     except WebSocketDisconnect:
