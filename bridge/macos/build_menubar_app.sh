@@ -30,7 +30,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -39,7 +39,7 @@ cat > "$CONTENTS_DIR/Info.plist" <<'EOF'
 </plist>
 EOF
 
-/usr/bin/swiftc -O -swift-version 5 -framework Cocoa \
+/usr/bin/swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 -framework Cocoa -framework SwiftUI \
   "$SCRIPT_DIR/BeeBridgeMenuBar.swift" \
   -o "$MACOS_DIR/BeeBridge"
 

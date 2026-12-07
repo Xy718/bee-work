@@ -181,6 +181,7 @@ def serialize_config_summary(cfg: BridgeConfig) -> dict[str, Any]:
         "device_name": cfg.device_name,
         "token_masked": mask_token(cfg.token) if cfg.token else "",
         "allowed_roots": cfg.allowed_roots,
+        "extra_skill_dirs": cfg.extra_skill_dirs,
         "local_status_port": cfg.local_status_port,
         "session_share_mode": cfg.session_share_mode,
         "skill_share_mode": cfg.skill_share_mode,

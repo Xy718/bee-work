@@ -15,7 +15,7 @@ from bee_bridge.skill_sync import sync_skills_to_working_dir
 from bee_bridge.status_server import BridgeRuntimeStatus, LocalStatusServer
 
 
-async def test_local_status_server_and_probe_refresh():
+async def test_local_status_server_and_probe_refresh(tmp_path: Path):
     import httpx
 
     refreshed = {"called": False}
@@ -23,12 +23,17 @@ async def test_local_status_server_and_probe_refresh():
     async def _on_refresh() -> None:
         refreshed["called"] = True
 
-    cfg = BridgeConfig(local_status_port=14519)
+    cfg_file = tmp_path / "bridge.json"
+    cfg = BridgeConfig(local_status_port=14519, allowed_roots=[str(tmp_path)])
     state = BridgeRuntimeStatus(connected=True, server_url="https://example.com")
-    srv = LocalStatusServer(cfg, state, on_refresh_probe=_on_refresh)
+    srv = LocalStatusServer(cfg, state, on_refresh_probe=_on_refresh, config_path=cfg_file)
     await srv.start()
     try:
         async with httpx.AsyncClient() as ac:
+            r0 = await ac.get("http://127.0.0.1:14519/")
+            assert r0.status_code == 200
+            assert r0.json()["ui"] == "BeeBridge.app"
+
             r1 = await ac.get("http://127.0.0.1:14519/status")
             assert r1.status_code == 200
             assert r1.json()["connected"] is True
@@ -37,6 +42,14 @@ async def test_local_status_server_and_probe_refresh():
             assert r2.status_code == 200
             assert r2.json()["ok"] is True
             assert refreshed["called"] is True
+
+            r3 = await ac.post(
+                "http://127.0.0.1:14519/api/local/config",
+                json={"device_name": "tactical-mac", "extra_skill_dirs": [str(tmp_path)]},
+            )
+            assert r3.status_code == 200
+            assert r3.json()["config"]["device_name"] == "tactical-mac"
+            assert r3.json()["config"]["extra_skill_dirs"] == [str(tmp_path)]
     finally:
         await srv.stop()
 
