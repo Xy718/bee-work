@@ -1,0 +1,38 @@
+export default {
+  app: {
+    name: 'bee-work',
+    subtitle: '个人 Agent 赛博办公室',
+  },
+  nav: {
+    workspaces: '工作区',
+    devices: '设备与 Bridge',
+    skills: '技能库',
+    usage: '用量账本',
+    logout: '退出登录',
+    localBypass: '本机免登模式',
+  },
+  auth: {
+    title: '登录 bee-work',
+    subtitle: '当前为远程访问模式，请使用管理员账号登录',
+    username: '用户名',
+    password: '密码',
+    submit: '登录',
+    invalid: '用户名或密码错误',
+    mustChangePassword: '首次登录请修改默认密码',
+    newPassword: '新密码',
+    oldPassword: '旧密码',
+    savePassword: '更新密码',
+  },
+  common: {
+    loading: '加载中...',
+    save: '保存',
+    cancel: '取消',
+    create: '创建',
+    delete: '删除',
+    refresh: '刷新',
+    online: '在线',
+    offline: '离线',
+    idle: '待命',
+    error: '异常',
+  },
+}

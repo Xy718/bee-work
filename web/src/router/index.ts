@@ -1,0 +1,42 @@
+import { createRouter, createWebHistory } from 'vue-router'
+import { useAuthStore } from '@/stores/auth'
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    {
+      path: '/login',
+      name: 'login',
+      component: () => import('@/views/LoginView.vue'),
+      meta: { public: true },
+    },
+    {
+      path: '/',
+      name: 'home',
+      component: () => import('@/views/HomeView.vue'),
+    },
+  ],
+})
+
+router.beforeEach(async (to) => {
+  const auth = useAuthStore()
+  if (!auth.initialized) {
+    try {
+      await auth.fetchSession()
+    } catch {
+      // 忽略网络瞬断
+    }
+  }
+  if (to.meta.public) {
+    if (auth.authenticated && to.name === 'login') {
+      return { name: 'home' }
+    }
+    return true
+  }
+  if (auth.authRequired && !auth.authenticated) {
+    return { name: 'login' }
+  }
+  return true
+})
+
+export default router
