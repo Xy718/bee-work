@@ -2,56 +2,31 @@ import Cocoa
 import Foundation
 import SwiftUI
 
-// MARK: - SHD / ISAC Ultra-Thin Tactical Palette (Zero Blue / Zero Purple / Zero Heavy Blobs)
+// MARK: - Pure Flat Dark-Gold Palette (Zero Borders, Zero Blue/Purple, Zero Arrow Popover)
 
-enum SHDTheme {
-    static let canvasWash = Color(red: 9 / 255, green: 9 / 255, blue: 11 / 255).opacity(0.86)
-    static let sidebarWash = Color(red: 7 / 255, green: 7 / 255, blue: 9 / 255).opacity(0.92)
-    static let glassRow = Color.white.opacity(0.022)
-    static let glassHover = Color.white.opacity(0.045)
-    static let hairline = Color.white.opacity(0.085)
-    static let hairlineSubtle = Color.white.opacity(0.055)
-    static let hairlineStrong = Color.white.opacity(0.16)
+enum FlatTheme {
+    static let panelBg = Color(red: 13 / 255, green: 13 / 255, blue: 15 / 255)       // #0D0D0F
+    static let sidebarBg = Color(red: 11 / 255, green: 11 / 255, blue: 13 / 255)     // #0B0B0D
+    static let stageBg = Color(red: 15 / 255, green: 15 / 255, blue: 18 / 255)       // #0F0F12
+    static let surface = Color(red: 22 / 255, green: 22 / 255, blue: 26 / 255)       // #16161A
+    static let surfaceHover = Color(red: 30 / 255, green: 30 / 255, blue: 36 / 255)  // #1E1E24
+    static let surfaceSubtle = Color.white.opacity(0.035)
 
-    // SHD Tactical Amber-Orange
-    static let shd = Color(red: 245 / 255, green: 148 / 255, blue: 12 / 255)        // #F5940C
-    static let shdBright = Color(red: 252 / 255, green: 186 / 255, blue: 48 / 255)  // #FCBA30
-    static let shdWash = Color(red: 245 / 255, green: 148 / 255, blue: 12 / 255).opacity(0.11)
-    static let shdHairline = Color(red: 245 / 255, green: 148 / 255, blue: 12 / 255).opacity(0.52)
+    static let amber = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255)       // #F59E0B
+    static let amberBright = Color(red: 251 / 255, green: 191 / 255, blue: 36 / 255) // #FBBF24
+    static let amberSoft = Color(red: 245 / 255, green: 158 / 255, blue: 11 / 255).opacity(0.14)
 
-    static let emerald = Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255)    // #10B981
-    static let red = Color(red: 239 / 255, green: 68 / 255, blue: 68 / 255)         // #EF4444
+    static let emerald = Color(red: 16 / 255, green: 185 / 255, blue: 129 / 255)     // #10B981
+    static let red = Color(red: 239 / 255, green: 68 / 255, blue: 68 / 255)          // #EF4444
 
     static let textPrimary = Color(red: 244 / 255, green: 244 / 255, blue: 246 / 255)
-    static let textSecondary = Color(red: 168 / 255, green: 168 / 255, blue: 178 / 255)
-    static let textMuted = Color(red: 108 / 255, green: 108 / 255, blue: 118 / 255)
+    static let textSecondary = Color(red: 161 / 255, green: 161 / 255, blue: 170 / 255)
+    static let textMuted = Color(red: 104 / 255, green: 104 / 255, blue: 115 / 255)
 
-    static let nsSHD = NSColor(calibratedRed: 245 / 255, green: 148 / 255, blue: 12 / 255, alpha: 1.0)
+    static let nsAmber = NSColor(calibratedRed: 245 / 255, green: 158 / 255, blue: 11 / 255, alpha: 1.0)
     static let nsEmerald = NSColor(calibratedRed: 16 / 255, green: 185 / 255, blue: 129 / 255, alpha: 1.0)
     static let nsRed = NSColor(calibratedRed: 239 / 255, green: 68 / 255, blue: 68 / 255, alpha: 1.0)
-    static let nsBg = NSColor(calibratedRed: 9 / 255, green: 9 / 255, blue: 11 / 255, alpha: 1.0)
-}
-
-// MARK: - Native Smoked HUD Glass Backdrop
-
-struct SmokedHUDGlass: NSViewRepresentable {
-    var material: NSVisualEffectView.Material = .hudWindow
-    var blendingMode: NSVisualEffectView.BlendingMode = .behindWindow
-
-    func makeNSView(context: Context) -> NSVisualEffectView {
-        let v = NSVisualEffectView()
-        v.material = material
-        v.blendingMode = blendingMode
-        v.state = .active
-        v.appearance = NSAppearance(named: .darkAqua)
-        return v
-    }
-
-    func updateNSView(_ nsView: NSVisualEffectView, context: Context) {
-        nsView.material = material
-        nsView.blendingMode = blendingMode
-        nsView.state = .active
-    }
+    static let nsStageBg = NSColor(calibratedRed: 15 / 255, green: 15 / 255, blue: 18 / 255, alpha: 1.0)
 }
 
 // MARK: - IPC Data Models
@@ -150,39 +125,30 @@ enum OverallState {
         }
     }
 
-    var code: String {
-        switch self {
-        case .daemonDown: return "OFFLINE"
-        case .reconnecting: return "SYNCING"
-        case .ready: return "ONLINE"
-        case .busy: return "ACTIVE"
-        }
-    }
-
     var color: Color {
         switch self {
-        case .daemonDown: return SHDTheme.red
-        case .reconnecting: return SHDTheme.shd
-        case .ready: return SHDTheme.emerald
-        case .busy: return SHDTheme.shdBright
+        case .daemonDown: return FlatTheme.red
+        case .reconnecting: return FlatTheme.amber
+        case .ready: return FlatTheme.emerald
+        case .busy: return FlatTheme.amberBright
         }
     }
 }
 
 enum ConsoleSection: String, CaseIterable, Identifiable {
-    case overview = "节点与通道"
     case sessions = "工蜂会话"
     case skills = "共享技能"
+    case overview = "节点与目录"
     case logs = "运行日志"
 
     var id: String { rawValue }
 
-    var code: String {
+    var symbol: String {
         switch self {
-        case .overview: return "01"
-        case .sessions: return "02"
-        case .skills: return "03"
-        case .logs: return "04"
+        case .sessions: return "terminal"
+        case .skills: return "square.stack.3d.up"
+        case .overview: return "cpu"
+        case .logs: return "doc.text"
         }
     }
 }
@@ -515,88 +481,9 @@ final class BridgeStore: ObservableObject {
     }
 }
 
-// MARK: - SHD / ISAC Razor-Thin Geometric Primitives
+// MARK: - Borderless Flat UI Primitives
 
-/// Delicate hollow hexagonal SHD reticle (never a heavy solid block)
-struct SHDHexReticle: View {
-    var size: CGFloat = 18
-    var color: Color = SHDTheme.shd
-
-    var body: some View {
-        Canvas { ctx, sz in
-            let cx = sz.width * 0.5
-            let cy = sz.height * 0.5
-            let r = min(cx, cy) - 1.2
-            var hex = Path()
-            for i in 0..<6 {
-                let a = (Double.pi / 3.0) * Double(i) + Double.pi / 6.0
-                let pt = CGPoint(x: cx + r * cos(a), y: cy + r * sin(a))
-                if i == 0 { hex.move(to: pt) } else { hex.addLine(to: pt) }
-            }
-            hex.closeSubpath()
-            ctx.stroke(hex, with: .color(color), lineWidth: 1.1)
-
-            let core = Path(CGRect(x: cx - 1.6, y: cy - 1.6, width: 3.2, height: 3.2))
-            ctx.fill(core, with: .color(color))
-        }
-        .frame(width: size, height: size)
-    }
-}
-
-/// Hairline horizontal rule with a subtle 10pt SHD orange tick at the left anchor
-struct SHDDivider: View {
-    var accentTick: Bool = true
-
-    var body: some View {
-        ZStack(alignment: .leading) {
-            Rectangle()
-                .fill(SHDTheme.hairline)
-                .frame(height: 0.5)
-            if accentTick {
-                Rectangle()
-                    .fill(SHDTheme.shd.opacity(0.8))
-                    .frame(width: 10, height: 1)
-            }
-        }
-    }
-}
-
-/// Delicate 4-corner L-reticle brackets (signature The Division HUD framing)
-struct SHDCornerBrackets: View {
-    var color: Color = SHDTheme.hairlineStrong
-    var length: CGFloat = 5
-    var lineWidth: CGFloat = 0.8
-
-    var body: some View {
-        GeometryReader { geo in
-            let w = geo.size.width
-            let h = geo.size.height
-            Path { p in
-                // Top-left
-                p.move(to: CGPoint(x: 0, y: length))
-                p.addLine(to: CGPoint(x: 0, y: 0))
-                p.addLine(to: CGPoint(x: length, y: 0))
-                // Top-right
-                p.move(to: CGPoint(x: w - length, y: 0))
-                p.addLine(to: CGPoint(x: w, y: 0))
-                p.addLine(to: CGPoint(x: w, y: length))
-                // Bottom-left
-                p.move(to: CGPoint(x: 0, y: h - length))
-                p.addLine(to: CGPoint(x: 0, y: h))
-                p.addLine(to: CGPoint(x: length, y: h))
-                // Bottom-right
-                p.move(to: CGPoint(x: w - length, y: h))
-                p.addLine(to: CGPoint(x: w, y: h))
-                p.addLine(to: CGPoint(x: w, y: h - length))
-            }
-            .stroke(color, lineWidth: lineWidth)
-        }
-        .allowsHitTesting(false)
-    }
-}
-
-/// Slim, angular SHD wireframe toggle (replaces heavy rounded iOS pill switch)
-struct SHDToggle: View {
+struct FlatToggle: View {
     let isOn: Bool
     let action: (Bool) -> Void
 
@@ -605,17 +492,13 @@ struct SHDToggle: View {
             action(!isOn)
         } label: {
             ZStack(alignment: isOn ? .trailing : .leading) {
-                Rectangle()
-                    .fill(isOn ? SHDTheme.shdWash : Color.white.opacity(0.02))
-                    .frame(width: 28, height: 13)
-                    .overlay(
-                        Rectangle()
-                            .stroke(isOn ? SHDTheme.shdHairline : SHDTheme.hairlineStrong, lineWidth: 0.75)
-                    )
+                RoundedRectangle(cornerRadius: 2, style: .continuous)
+                    .fill(isOn ? FlatTheme.amberSoft : Color.white.opacity(0.06))
+                    .frame(width: 28, height: 14)
 
-                Rectangle()
-                    .fill(isOn ? SHDTheme.shd : SHDTheme.textMuted.opacity(0.55))
-                    .frame(width: 11, height: 7)
+                RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                    .fill(isOn ? FlatTheme.amber : FlatTheme.textMuted.opacity(0.6))
+                    .frame(width: 11, height: 8)
                     .padding(.horizontal, 3)
             }
             .animation(.easeOut(duration: 0.12), value: isOn)
@@ -625,11 +508,10 @@ struct SHDToggle: View {
     }
 }
 
-/// Razor-thin SHD ghost wireframe button with 1.5pt left tactical bar (never a fat filled orange pill)
-struct SHDButton: View {
+struct FlatButton: View {
     let title: String
     var symbol: String? = nil
-    var accent: Bool = false
+    var primary: Bool = false
     var compact: Bool = false
     let action: () -> Void
 
@@ -637,40 +519,28 @@ struct SHDButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
+            HStack(spacing: 5) {
                 if let symbol {
                     Image(systemName: symbol)
-                        .font(.system(size: compact ? 10 : 10.5, weight: .regular))
+                        .font(.system(size: compact ? 10 : 11, weight: .medium))
                 }
                 Text(title)
-                    .font(.system(size: compact ? 11 : 11.5, weight: .medium))
-                    .kerning(0.4)
+                    .font(.system(size: compact ? 11 : 12, weight: .medium))
             }
             .foregroundColor(
-                accent
-                    ? (hovered ? SHDTheme.shdBright : SHDTheme.textPrimary)
-                    : (hovered ? SHDTheme.textPrimary : SHDTheme.textSecondary)
+                primary
+                    ? Color.black.opacity(0.92)
+                    : (hovered ? FlatTheme.textPrimary : FlatTheme.textSecondary)
             )
-            .padding(.horizontal, compact ? 9 : 12)
-            .padding(.vertical, compact ? 4.5 : 6)
+            .padding(.horizontal, compact ? 10 : 13)
+            .padding(.vertical, compact ? 5 : 6.5)
             .background(
-                ZStack(alignment: .leading) {
-                    Rectangle()
-                        .fill(
-                            accent
-                                ? (hovered ? SHDTheme.shd.opacity(0.18) : SHDTheme.shdWash)
-                                : (hovered ? SHDTheme.glassHover : SHDTheme.glassRow)
-                        )
-                    if accent {
-                        Rectangle()
-                            .fill(SHDTheme.shd)
-                            .frame(width: 2)
-                    }
-                }
-            )
-            .overlay(
-                Rectangle()
-                    .stroke(accent ? SHDTheme.shdHairline : SHDTheme.hairline, lineWidth: 0.5)
+                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                    .fill(
+                        primary
+                            ? (hovered ? FlatTheme.amberBright : FlatTheme.amber)
+                            : (hovered ? FlatTheme.surfaceHover : FlatTheme.surface)
+                    )
             )
         }
         .buttonStyle(.plain)
@@ -678,273 +548,208 @@ struct SHDButton: View {
     }
 }
 
-/// Hairline micro-tag
-struct SHDTag: View {
+struct FlatTag: View {
     let text: String
     var accent: Bool = false
 
     var body: some View {
-        Text(text.uppercased())
-            .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-            .kerning(0.6)
-            .foregroundColor(accent ? SHDTheme.shdBright : SHDTheme.textMuted)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 1.5)
-            .overlay(
-                Rectangle()
-                    .stroke(accent ? SHDTheme.shd.opacity(0.35) : SHDTheme.hairline, lineWidth: 0.5)
+        Text(text)
+            .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .foregroundColor(accent ? FlatTheme.amberBright : FlatTheme.textSecondary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                    .fill(accent ? FlatTheme.amberSoft : Color.white.opacity(0.05))
             )
     }
 }
 
-/// Minimalist SHD policy switcher (underline hairline style, zero chunky box)
-struct SHDModeSelector: View {
+struct FlatModeTabs: View {
     let mode: String
     let onSelect: (String) -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
-            item(key: "all", label: "默认共享全部")
-            item(key: "allowlist", label: "仅白名单")
+        HStack(spacing: 2) {
+            tab(key: "all", label: "默认共享全部")
+            tab(key: "allowlist", label: "仅白名单")
         }
+        .padding(2)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(FlatTheme.surface)
+        )
     }
 
-    private func item(key: String, label: String) -> some View {
+    private func tab(key: String, label: String) -> some View {
         let active = (mode == key)
         return Button {
             if !active { onSelect(key) }
         } label: {
-            VStack(spacing: 3) {
-                Text(label)
-                    .font(.system(size: 11, weight: active ? .medium : .regular))
-                    .foregroundColor(active ? SHDTheme.shdBright : SHDTheme.textMuted)
-                Rectangle()
-                    .fill(active ? SHDTheme.shd : Color.clear)
-                    .frame(height: 1.5)
-            }
-            .fixedSize()
+            Text(label)
+                .font(.system(size: 11, weight: active ? .medium : .regular))
+                .foregroundColor(active ? FlatTheme.amberBright : FlatTheme.textMuted)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 4)
+                .background(
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(active ? FlatTheme.amberSoft : Color.clear)
+                )
         }
         .buttonStyle(.plain)
     }
 }
 
-/// Feather-light bottom-hairline search input
-struct SHDSearchField: View {
+struct FlatSearchInput: View {
     let placeholder: String
     @Binding var text: String
 
     var body: some View {
         HStack(spacing: 7) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 10.5, weight: .light))
-                .foregroundColor(SHDTheme.textMuted)
+                .font(.system(size: 11))
+                .foregroundColor(FlatTheme.textMuted)
             TextField(placeholder, text: $text)
                 .textFieldStyle(.plain)
-                .font(.system(size: 11.5, weight: .regular))
-                .foregroundColor(SHDTheme.textPrimary)
+                .font(.system(size: 12))
+                .foregroundColor(FlatTheme.textPrimary)
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark")
-                        .font(.system(size: 9.5, weight: .regular))
-                        .foregroundColor(SHDTheme.textMuted)
+                        .font(.system(size: 9.5))
+                        .foregroundColor(FlatTheme.textMuted)
                 }
                 .buttonStyle(.plain)
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 5)
-        .background(Color.white.opacity(0.02))
-        .overlay(
-            Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: 4, style: .continuous)
+                .fill(FlatTheme.surface)
         )
     }
 }
 
-// MARK: - Surface 1: Airy SHD Telemetry HUD Popover (No Lists — Lists Live in Console)
+// MARK: - Surface 1: Borderless Flat Menu Bar Dropdown (No Top Triangle, No Outer Border)
 
-struct MenuBarPopoverView: View {
+struct MenuBarDropdownView: View {
     @ObservedObject var store: BridgeStore
 
     var body: some View {
-        ZStack {
-            SmokedHUDGlass()
-            SHDTheme.canvasWash
+        VStack(alignment: .leading, spacing: 14) {
+            // 1. Clean Flat Header
+            HStack(alignment: .firstTextBaseline) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(store.deviceName.isEmpty ? "BeeBridge" : store.deviceName)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(FlatTheme.textPrimary)
 
-            VStack(alignment: .leading, spacing: 0) {
-                // Ultra-thin 1pt SHD top telemetry beam
-                GeometryReader { geo in
-                    HStack(spacing: 0) {
-                        Rectangle()
-                            .fill(SHDTheme.shd)
-                            .frame(width: geo.size.width * 0.28, height: 1.5)
-                        Rectangle()
-                            .fill(SHDTheme.hairline)
-                            .frame(height: 0.5)
-                    }
+                    Text(store.serverHostDisplay)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(FlatTheme.textMuted)
+                        .lineLimit(1)
                 }
-                .frame(height: 1.5)
 
-                // 1. Header Telemetry
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .center, spacing: 9) {
-                        SHDHexReticle(size: 17, color: SHDTheme.shd)
+                Spacer()
 
-                        Text("BEE-BRIDGE")
-                            .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                            .kerning(2.2)
-                            .foregroundColor(SHDTheme.textPrimary)
-
-                        Spacer()
-
-                        HStack(spacing: 5) {
-                            Rectangle()
-                                .fill(store.overallState.color)
-                                .frame(width: 4.5, height: 4.5)
-                            Text(store.overallState.label)
-                                .font(.system(size: 10.5, weight: .regular))
-                                .kerning(0.8)
-                                .foregroundColor(store.overallState.color)
-                        }
-                    }
-
-                    HStack(spacing: 6) {
-                        Text(store.deviceName.isEmpty ? "LOCAL NODE" : store.deviceName)
-                            .foregroundColor(SHDTheme.textSecondary)
-                        Text("//")
-                            .foregroundColor(SHDTheme.shd.opacity(0.65))
-                        Text(store.serverHostDisplay)
-                            .foregroundColor(SHDTheme.textMuted)
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 10, weight: .regular, design: .monospaced))
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(store.overallState.color)
+                        .frame(width: 6, height: 6)
+                    Text(store.overallState.label)
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundColor(store.overallState.color)
                 }
-                .padding(.horizontal, 18)
-                .padding(.top, 15)
-                .padding(.bottom, 13)
-
-                SHDDivider()
-                    .padding(.horizontal, 18)
-
-                // 2. Frameless Agent Channel Readout
-                VStack(alignment: .leading, spacing: 8) {
-                    if !store.daemonReachable {
-                        HStack {
-                            Text("后台守护进程未运行")
-                                .font(.system(size: 11.5, weight: .regular))
-                                .foregroundColor(SHDTheme.textSecondary)
-                            Spacer()
-                            SHDButton(title: "启动", symbol: "bolt", accent: true, compact: true) {
-                                store.restartDaemon()
-                            }
-                        }
-                        .padding(.vertical, 6)
-                    } else if store.providers.isEmpty {
-                        Text("正在同步通道状态...")
-                            .font(.system(size: 11, weight: .light))
-                            .foregroundColor(SHDTheme.textMuted)
-                            .padding(.vertical, 6)
-                    } else {
-                        ForEach(store.providers) { p in
-                            HStack(spacing: 8) {
-                                Rectangle()
-                                    .fill(p.available ? SHDTheme.emerald : SHDTheme.textMuted.opacity(0.35))
-                                    .frame(width: 4, height: 4)
-
-                                Text(p.display_name)
-                                    .font(.system(size: 11.5, weight: .regular))
-                                    .foregroundColor(p.available ? SHDTheme.textPrimary : SHDTheme.textMuted)
-
-                                GeometryReader { g in
-                                    Path { path in
-                                        let y = g.size.height * 0.58
-                                        path.move(to: CGPoint(x: 4, y: y))
-                                        path.addLine(to: CGPoint(x: max(4, g.size.width - 4), y: y))
-                                    }
-                    .stroke(SHDTheme.hairlineSubtle, style: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                                }
-                                .frame(height: 12)
-
-                                Text(p.available ? "就绪" : "待机")
-                                    .font(.system(size: 10, weight: .regular, design: .monospaced))
-                                    .foregroundColor(p.available ? SHDTheme.emerald : SHDTheme.textMuted)
-                            }
-                        }
-                    }
-                }
-                .padding(.horizontal, 18)
-                .padding(.vertical, 13)
-
-                SHDDivider(accentTick: false)
-                    .padding(.horizontal, 18)
-
-                // 3. Two Airy SHD Metric Readout Tiles (Click jumps straight to Console section)
-                HStack(spacing: 0) {
-                    PopoverMetricTile(
-                        label: "工蜂会话",
-                        activeCount: store.sharedSessionCount,
-                        totalCount: store.sessions.count
-                    ) {
-                        store.onOpenConsole?(.sessions)
-                    }
-
-                    Rectangle()
-                        .fill(SHDTheme.hairline)
-                        .frame(width: 0.5, height: 46)
-
-                    PopoverMetricTile(
-                        label: "共享技能",
-                        activeCount: store.sharedSkillCount,
-                        totalCount: store.skills.count
-                    ) {
-                        store.onOpenConsole?(.skills)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-
-                SHDDivider(accentTick: false)
-
-                // 4. Feather-Light Command Strip
-                HStack(spacing: 10) {
-                    SHDButton(title: "打开控制台", symbol: "slider.horizontal.3", accent: true, compact: true) {
-                        store.onOpenConsole?(.sessions)
-                    }
-
-                    Spacer()
-
-                    PopoverIconAction(symbol: "arrow.clockwise", help: "刷新探针") {
-                        store.refreshProbe()
-                    }
-
-                    PopoverIconAction(symbol: "bolt.horizontal", help: "重启后台服务") {
-                        store.restartDaemon()
-                    }
-
-                    Button {
-                        NSApplication.shared.terminate(nil)
-                    } label: {
-                        Text("退出")
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundColor(SHDTheme.textMuted)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 3)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
             }
 
-            SHDCornerBrackets(color: SHDTheme.shd.opacity(0.42), length: 6, lineWidth: 1)
-                .padding(3)
+            // 2. Flat Agent Channels
+            if !store.daemonReachable {
+                HStack {
+                    Text("后台服务未启动")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(FlatTheme.textSecondary)
+                    Spacer()
+                    FlatButton(title: "启动", primary: true, compact: true) {
+                        store.restartDaemon()
+                    }
+                }
+                .padding(10)
+                .background(
+                    RoundedRectangle(cornerRadius: 5, style: .continuous)
+                        .fill(FlatTheme.surface)
+                )
+            } else if !store.providers.isEmpty {
+                VStack(spacing: 7) {
+                    ForEach(store.providers) { p in
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(p.available ? FlatTheme.emerald : FlatTheme.textMuted.opacity(0.35))
+                                .frame(width: 5, height: 5)
+                            Text(p.display_name)
+                                .font(.system(size: 12))
+                                .foregroundColor(p.available ? FlatTheme.textPrimary : FlatTheme.textMuted)
+                            Spacer()
+                            Text(p.available ? "就绪" : "待机")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(p.available ? FlatTheme.emerald : FlatTheme.textMuted)
+                        }
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+
+            // 3. Two Flat Tonal Metric Tiles (Zero Borders)
+            HStack(spacing: 8) {
+                FlatMetricBlock(
+                    label: "工蜂会话",
+                    activeCount: store.sharedSessionCount,
+                    totalCount: store.sessions.count
+                ) {
+                    store.onOpenConsole?(.sessions)
+                }
+
+                FlatMetricBlock(
+                    label: "共享技能",
+                    activeCount: store.sharedSkillCount,
+                    totalCount: store.skills.count
+                ) {
+                    store.onOpenConsole?(.skills)
+                }
+            }
+
+            // 4. Flat Bottom Actions
+            HStack(spacing: 6) {
+                FlatButton(title: "打开控制台", primary: true, compact: true) {
+                    store.onOpenConsole?(.sessions)
+                }
+
+                Spacer()
+
+                FlatIconBtn(symbol: "arrow.clockwise", help: "刷新探针") {
+                    store.refreshProbe()
+                }
+
+                FlatIconBtn(symbol: "bolt.horizontal", help: "重启后台服务") {
+                    store.restartDaemon()
+                }
+
+                FlatGhostTextBtn(title: "退出") {
+                    NSApplication.shared.terminate(nil)
+                }
+            }
         }
-        .frame(width: 312)
-        .fixedSize(horizontal: false, vertical: true)
+        .padding(16)
+        .frame(width: 288)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(FlatTheme.panelBg)
+        )
         .preferredColorScheme(.dark)
     }
 }
 
-private struct PopoverMetricTile: View {
+private struct FlatMetricBlock: View {
     let label: String
     let activeCount: Int
     let totalCount: Int
@@ -954,36 +759,33 @@ private struct PopoverMetricTile: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(alignment: .center, spacing: 10) {
-                Rectangle()
-                    .fill(hovered ? SHDTheme.shdBright : SHDTheme.shd.opacity(0.75))
-                    .frame(width: 1.5, height: 30)
-
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(String(format: "%02d", activeCount))
-                            .font(.system(size: 23, weight: .light, design: .monospaced))
-                            .foregroundColor(SHDTheme.textPrimary)
-                        Text("/\(String(format: "%02d", totalCount))")
-                            .font(.system(size: 11, weight: .light, design: .monospaced))
-                            .foregroundColor(SHDTheme.textMuted)
-                    }
-
-                    HStack(spacing: 4) {
-                        Text(label)
-                            .font(.system(size: 10.5, weight: .regular))
-                            .foregroundColor(hovered ? SHDTheme.shdBright : SHDTheme.textSecondary)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 8.5, weight: .medium))
-                            .foregroundColor(hovered ? SHDTheme.shdBright : SHDTheme.textMuted)
-                    }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text(label)
+                        .font(.system(size: 11))
+                        .foregroundColor(hovered ? FlatTheme.textPrimary : FlatTheme.textSecondary)
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundColor(hovered ? FlatTheme.amber : FlatTheme.textMuted)
                 }
 
-                Spacer(minLength: 0)
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("\(activeCount)")
+                        .font(.system(size: 21, weight: .medium, design: .monospaced))
+                        .foregroundColor(FlatTheme.textPrimary)
+                    Text("/ \(totalCount)")
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(FlatTheme.textMuted)
+                }
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(hovered ? SHDTheme.glassHover : Color.clear)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(hovered ? FlatTheme.surfaceHover : FlatTheme.surface)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -991,7 +793,7 @@ private struct PopoverMetricTile: View {
     }
 }
 
-private struct PopoverIconAction: View {
+private struct FlatIconBtn: View {
     let symbol: String
     let help: String
     let action: () -> Void
@@ -1001,12 +803,12 @@ private struct PopoverIconAction: View {
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
-                .font(.system(size: 11, weight: .regular))
-                .foregroundColor(hovered ? SHDTheme.shdBright : SHDTheme.textSecondary)
-                .frame(width: 24, height: 24)
-                .background(hovered ? SHDTheme.glassHover : Color.clear)
-                .overlay(
-                    Rectangle().stroke(hovered ? SHDTheme.hairlineStrong : Color.clear, lineWidth: 0.5)
+                .font(.system(size: 11))
+                .foregroundColor(hovered ? FlatTheme.textPrimary : FlatTheme.textSecondary)
+                .frame(width: 26, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(hovered ? FlatTheme.surfaceHover : Color.clear)
                 )
         }
         .buttonStyle(.plain)
@@ -1015,7 +817,30 @@ private struct PopoverIconAction: View {
     }
 }
 
-// MARK: - Surface 2: SHD / ISAC Native Desktop Console Window
+private struct FlatGhostTextBtn: View {
+    let title: String
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundColor(hovered ? FlatTheme.textPrimary : FlatTheme.textMuted)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(hovered ? FlatTheme.surfaceHover : Color.clear)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+    }
+}
+
+// MARK: - Surface 2: Borderless Flat Native Console Window
 
 struct BridgeConsoleWindowView: View {
     @ObservedObject var store: BridgeStore
@@ -1025,120 +850,78 @@ struct BridgeConsoleWindowView: View {
     @State private var skillScopeFilter = "all"
 
     var body: some View {
-        ZStack {
-            SmokedHUDGlass()
-            SHDTheme.canvasWash
-
-            HStack(spacing: 0) {
-                // Left Minimalist SHD Navigation Rail
-                VStack(alignment: .leading, spacing: 0) {
-                    // Top Window Safe Clearance + Brand Mark
-                    HStack(spacing: 9) {
-                        SHDHexReticle(size: 18, color: SHDTheme.shd)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text("BEE-BRIDGE")
-                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
-                                .kerning(2.0)
-                                .foregroundColor(SHDTheme.textPrimary)
-                            Text("SHD LOCAL CONSOLE")
-                                .font(.system(size: 8.5, weight: .regular, design: .monospaced))
-                                .kerning(1.4)
-                                .foregroundColor(SHDTheme.shd.opacity(0.85))
-                        }
-                    }
-                    .padding(.horizontal, 18)
-                    .padding(.top, 36)
-                    .padding(.bottom, 18)
-
-                    SHDDivider()
-                        .padding(.horizontal, 18)
-
-                    // Node Telemetry Summary
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            Rectangle()
-                                .fill(store.overallState.color)
-                                .frame(width: 4.5, height: 4.5)
-                            Text(store.overallState.code)
-                                .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                                .kerning(1.4)
-                                .foregroundColor(store.overallState.color)
-                            Spacer()
-                            Text(store.overallState.label)
-                                .font(.system(size: 10, weight: .regular))
-                                .foregroundColor(SHDTheme.textSecondary)
-                        }
-                        Text(store.deviceName.isEmpty ? "LOCAL NODE" : store.deviceName)
-                            .font(.system(size: 11, weight: .regular, design: .monospaced))
-                            .foregroundColor(SHDTheme.textPrimary)
-                            .lineLimit(1)
-                        Text(store.serverHostDisplay)
-                            .font(.system(size: 10, weight: .light, design: .monospaced))
-                            .foregroundColor(SHDTheme.textMuted)
+        HStack(spacing: 0) {
+            // Flat Left Navigation Sidebar (No Right Border Line — Pure Tonal Separation)
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(store.overallState.color)
+                            .frame(width: 6, height: 6)
+                        Text(store.deviceName.isEmpty ? "BeeBridge" : store.deviceName)
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(FlatTheme.textPrimary)
                             .lineLimit(1)
                     }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 14)
-
-                    SHDDivider(accentTick: false)
-                        .padding(.horizontal, 18)
-                        .padding(.bottom, 12)
-
-                    // Nav Items (Hairline left-bar indicator, zero boxy backgrounds)
-                    VStack(spacing: 2) {
-                        ForEach(ConsoleSection.allCases) { sec in
-                            sidebarItem(sec)
-                        }
-                    }
-
-                    Spacer()
-
-                    SHDDivider(accentTick: false)
-                        .padding(.horizontal, 18)
-
-                    HStack(spacing: 8) {
-                        SHDButton(
-                            title: store.refreshing ? "同步中" : "刷新",
-                            symbol: "arrow.clockwise",
-                            compact: true
-                        ) {
-                            store.refreshProbe()
-                        }
-
-                        SHDButton(
-                            title: store.restarting ? "重启中" : "重启守护",
-                            symbol: "bolt.horizontal",
-                            compact: true
-                        ) {
-                            store.restartDaemon()
-                        }
-                    }
-                    .padding(16)
+                    Text(store.serverHostDisplay)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(FlatTheme.textMuted)
+                        .lineLimit(1)
                 }
-                .frame(width: 204)
-                .background(SHDTheme.sidebarWash)
+                .padding(.horizontal, 16)
+                .padding(.top, 38)
+                .padding(.bottom, 20)
 
-                Rectangle()
-                    .fill(SHDTheme.hairline)
-                    .frame(width: 0.5)
-
-                // Right Stage
-                VStack(spacing: 0) {
-                    switch store.selectedSection {
-                    case .overview:
-                        overviewPane
-                    case .sessions:
-                        sessionsPane
-                    case .skills:
-                        skillsPane
-                    case .logs:
-                        logsPane
+                VStack(spacing: 3) {
+                    ForEach(ConsoleSection.allCases) { sec in
+                        sidebarItem(sec)
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, 10)
+
+                Spacer()
+
+                HStack(spacing: 6) {
+                    FlatButton(
+                        title: store.refreshing ? "同步中" : "刷新",
+                        symbol: "arrow.clockwise",
+                        compact: true
+                    ) {
+                        store.refreshProbe()
+                    }
+
+                    FlatButton(
+                        title: store.restarting ? "重启中" : "重启服务",
+                        symbol: "bolt.horizontal",
+                        compact: true
+                    ) {
+                        store.restartDaemon()
+                    }
+                }
+                .padding(14)
             }
+            .frame(width: 196)
+            .background(FlatTheme.sidebarBg)
+
+            // Main Flat Content Stage
+            ZStack {
+                FlatTheme.stageBg.ignoresSafeArea()
+
+                switch store.selectedSection {
+                case .sessions:
+                    sessionsPane
+                case .skills:
+                    skillsPane
+                case .overview:
+                    overviewPane
+                case .logs:
+                    logsPane
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(minWidth: 840, minHeight: 560)
+        .background(FlatTheme.stageBg)
         .preferredColorScheme(.dark)
         .onChange(of: store.selectedSection) {
             if store.selectedSection == .logs {
@@ -1160,242 +943,36 @@ struct BridgeConsoleWindowView: View {
         return Button {
             store.selectedSection = sec
         } label: {
-            HStack(spacing: 10) {
-                Rectangle()
-                    .fill(active ? SHDTheme.shd : Color.clear)
-                    .frame(width: 2, height: 28)
-
-                Text(sec.code)
-                    .font(.system(size: 10, weight: .light, design: .monospaced))
-                    .foregroundColor(active ? SHDTheme.shd : SHDTheme.textMuted)
+            HStack(spacing: 9) {
+                Image(systemName: sec.symbol)
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundColor(active ? FlatTheme.amber : FlatTheme.textMuted)
+                    .frame(width: 16)
 
                 Text(sec.rawValue)
                     .font(.system(size: 12.5, weight: active ? .medium : .regular))
-                    .foregroundColor(active ? SHDTheme.textPrimary : SHDTheme.textSecondary)
+                    .foregroundColor(active ? FlatTheme.textPrimary : FlatTheme.textSecondary)
 
                 Spacer()
 
                 if let countText {
                     Text(countText)
-                        .font(.system(size: 10.5, weight: .light, design: .monospaced))
-                        .foregroundColor(active ? SHDTheme.shdBright : SHDTheme.textMuted)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(active ? FlatTheme.amberBright : FlatTheme.textMuted)
                 }
             }
-            .padding(.trailing, 18)
-            .background(active ? SHDTheme.shdWash : Color.clear)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(
+                RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    .fill(active ? FlatTheme.surface : Color.clear)
+            )
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
     }
 
-    // MARK: Pane 1 - Overview & Directories
-
-    private var overviewPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 26) {
-                paneHeader(code: "01 // TELEMETRY", title: "节点与通道", metric: store.overallState.label)
-
-                if !store.lastError.isEmpty && !store.connected {
-                    HStack(spacing: 8) {
-                        Rectangle().fill(SHDTheme.red).frame(width: 2, height: 18)
-                        Text(store.lastError)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(SHDTheme.red)
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .overlay(Rectangle().stroke(SHDTheme.red.opacity(0.35), lineWidth: 0.5))
-                }
-
-                // Agent Channels Matrix (Hairline architectural grid, zero bulky cards)
-                VStack(alignment: .leading, spacing: 10) {
-                    microSectionHeader("AGENT CHANNELS // 本机通道")
-
-                    HStack(spacing: 12) {
-                        ForEach(store.providers) { p in
-                            VStack(alignment: .leading, spacing: 10) {
-                                HStack {
-                                    HStack(spacing: 6) {
-                                        Rectangle()
-                                            .fill(p.available ? SHDTheme.emerald : SHDTheme.textMuted.opacity(0.4))
-                                            .frame(width: 5, height: 5)
-                                        Text(p.display_name)
-                                            .font(.system(size: 13, weight: .medium))
-                                            .foregroundColor(SHDTheme.textPrimary)
-                                    }
-                                    Spacer()
-                                    SHDTag(text: p.available ? "READY" : "STANDBY", accent: p.available)
-                                }
-
-                                SHDDivider(accentTick: p.available)
-
-                                VStack(alignment: .leading, spacing: 5) {
-                                    ForEach(p.drivers) { dr in
-                                        HStack {
-                                            Text(dr.driver_id)
-                                                .font(.system(size: 10.5, weight: .light, design: .monospaced))
-                                                .foregroundColor(dr.available ? SHDTheme.textSecondary : SHDTheme.textMuted)
-                                            Spacer()
-                                            Text(dr.status)
-                                                .font(.system(size: 10, weight: .light, design: .monospaced))
-                                                .foregroundColor(dr.available ? SHDTheme.emerald : SHDTheme.textMuted)
-                                        }
-                                    }
-                                }
-                            }
-                            .padding(14)
-                            .frame(maxWidth: .infinity, alignment: .topLeading)
-                            .background(SHDTheme.glassRow)
-                            .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
-                            .overlay(SHDCornerBrackets(color: p.available ? SHDTheme.shd.opacity(0.4) : SHDTheme.hairlineStrong))
-                        }
-                    }
-                }
-
-                // Connection Config
-                VStack(alignment: .leading, spacing: 12) {
-                    microSectionHeader("LINK CONFIG // 服务端连接")
-
-                    VStack(spacing: 14) {
-                        HStack(spacing: 16) {
-                            shdTextField(label: "节点名称", placeholder: "macmini", text: $store.editDeviceName)
-                            shdTextField(label: "服务端地址", placeholder: "https://bee-work.example.com", text: $store.editServerURL, mono: true)
-                        }
-
-                        shdTextField(
-                            label: "更新配对令牌 (留空保持现有 \(store.tokenMasked))",
-                            placeholder: "粘贴新配对 Token...",
-                            text: $store.editToken,
-                            mono: true
-                        )
-
-                        HStack(spacing: 10) {
-                            Spacer()
-                            SHDButton(title: "保存配置", symbol: "checkmark") {
-                                store.saveConnectionConfig(restartAfter: false)
-                            }
-                            SHDButton(title: "保存并重连", symbol: "bolt", accent: true) {
-                                store.saveConnectionConfig(restartAfter: true)
-                            }
-                        }
-                    }
-                    .padding(16)
-                    .background(SHDTheme.glassRow)
-                    .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
-                }
-
-                // Directories
-                HStack(alignment: .top, spacing: 16) {
-                    directoryPanel(
-                        code: "WORKSPACE ROOTS",
-                        title: "授权工作目录",
-                        paths: store.allowedRoots,
-                        canRemoveLast: false,
-                        onAdd: { store.addAllowedRoot() },
-                        onRemove: { store.removeAllowedRoot($0) }
-                    )
-
-                    directoryPanel(
-                        code: "EXTRA SKILL ROOTS",
-                        title: "额外技能目录",
-                        paths: store.extraSkillDirs,
-                        canRemoveLast: true,
-                        onAdd: { store.addExtraSkillDir() },
-                        onRemove: { store.removeExtraSkillDir($0) }
-                    )
-                }
-            }
-            .padding(26)
-        }
-    }
-
-    private func shdTextField(label: String, placeholder: String, text: Binding<String>, mono: Bool = false) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(label)
-                .font(.system(size: 10.5, weight: .regular))
-                .foregroundColor(SHDTheme.textMuted)
-            TextField(placeholder, text: text)
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, weight: .regular, design: mono ? .monospaced : .default))
-                .foregroundColor(SHDTheme.textPrimary)
-                .padding(.horizontal, 9)
-                .padding(.vertical, 6)
-                .background(Color.white.opacity(0.02))
-                .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
-                .onChange(of: text.wrappedValue) {
-                    store.configDirty = true
-                }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func directoryPanel(
-        code: String,
-        title: String,
-        paths: [String],
-        canRemoveLast: Bool,
-        onAdd: @escaping () -> Void,
-        onRemove: @escaping (String) -> Void
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                microSectionHeader("\(code) // \(title)")
-                Spacer()
-                SHDButton(title: "添加", symbol: "plus", compact: true, action: onAdd)
-            }
-
-            VStack(spacing: 0) {
-                if paths.isEmpty {
-                    Text("未配置额外目录")
-                        .font(.system(size: 11.5, weight: .light))
-                        .foregroundColor(SHDTheme.textMuted)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(14)
-                } else {
-                    ForEach(Array(paths.enumerated()), id: \.element) { idx, p in
-                        HStack(spacing: 10) {
-                            Rectangle()
-                                .fill(SHDTheme.shd.opacity(0.75))
-                                .frame(width: 1.5, height: 14)
-                            Text(p)
-                                .font(.system(size: 11, weight: .regular, design: .monospaced))
-                                .foregroundColor(SHDTheme.textPrimary)
-                                .lineLimit(1)
-                            Spacer()
-                            Button { store.revealPath(p) } label: {
-                                Image(systemName: "arrow.up.right")
-                                    .font(.system(size: 10))
-                                    .foregroundColor(SHDTheme.textMuted)
-                            }
-                            .buttonStyle(.plain)
-                            .help("在访达中显示")
-
-                            if canRemoveLast || paths.count > 1 {
-                                Button { onRemove(p) } label: {
-                                    Image(systemName: "xmark")
-                                        .font(.system(size: 10))
-                                        .foregroundColor(SHDTheme.textMuted)
-                                }
-                                .buttonStyle(.plain)
-                                .help("移除")
-                            }
-                        }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
-
-                        if idx < paths.count - 1 {
-                            Rectangle().fill(SHDTheme.hairlineSubtle).frame(height: 0.5)
-                        }
-                    }
-                }
-            }
-            .background(SHDTheme.glassRow)
-            .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    // MARK: Pane 2 - Clean Hairline Sessions Table
+    // MARK: Pane 1 - Flat Sessions List
 
     private var sessionProviders: [String] {
         Array(Set(store.sessions.map(\.provider_id))).sorted()
@@ -1414,54 +991,52 @@ struct BridgeConsoleWindowView: View {
     }
 
     private var sessionsPane: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .bottom) {
-                paneHeader(
-                    code: "02 // WORKER SESSIONS",
-                    title: "工蜂会话权限",
-                    metric: "\(String(format: "%02d", store.sharedSessionCount)) / \(String(format: "%02d", store.sessions.count))"
-                )
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("工蜂会话")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(FlatTheme.textPrimary)
+                    Text("\(store.sharedSessionCount) / \(store.sessions.count) 已共享")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(FlatTheme.amber)
+                }
                 Spacer()
-                SHDModeSelector(mode: store.sessionShareMode) { m in
+                FlatModeTabs(mode: store.sessionShareMode) { m in
                     store.setSessionMode(m)
                 }
             }
 
-            HStack(spacing: 10) {
-                SHDSearchField(placeholder: "检索会话标题、目录或 ID...", text: $sessionSearch)
+            HStack(spacing: 8) {
+                FlatSearchInput(placeholder: "搜索会话标题、目录或 ID...", text: $sessionSearch)
                     .frame(maxWidth: 260)
 
-                HStack(spacing: 12) {
-                    filterTab(title: "ALL", active: sessionProviderFilter == "all") {
-                        sessionProviderFilter = "all"
-                    }
-                    ForEach(sessionProviders, id: \.self) { pid in
-                        filterTab(title: pid.uppercased(), active: sessionProviderFilter == pid) {
-                            sessionProviderFilter = pid
-                        }
+                filterChip(title: "全部", active: sessionProviderFilter == "all") {
+                    sessionProviderFilter = "all"
+                }
+                ForEach(sessionProviders, id: \.self) { pid in
+                    filterChip(title: pid, active: sessionProviderFilter == pid) {
+                        sessionProviderFilter = pid
                     }
                 }
-                .padding(.leading, 6)
 
                 Spacer()
 
-                SHDButton(title: "全部开启", compact: true) {
+                FlatButton(title: "全部开启", compact: true) {
                     store.batchSetSessions(filteredConsoleSessions, shared: true)
                 }
-                SHDButton(title: "全部关闭", compact: true) {
+                FlatButton(title: "全部关闭", compact: true) {
                     store.batchSetSessions(filteredConsoleSessions, shared: false)
                 }
             }
 
-            SHDDivider()
-
             ScrollView {
-                LazyVStack(spacing: 0) {
+                LazyVStack(spacing: 4) {
                     if filteredConsoleSessions.isEmpty {
-                        emptyTableState("未检索到匹配的本机会话")
+                        emptyHint("暂无匹配的本机会话")
                     } else {
                         ForEach(filteredConsoleSessions) { item in
-                            SHDSessionRow(
+                            FlatSessionRow(
                                 item: item,
                                 onReveal: { store.revealPath(item.working_dir) },
                                 onToggle: { store.toggleSession(item, shared: $0) }
@@ -1471,10 +1046,10 @@ struct BridgeConsoleWindowView: View {
                 }
             }
         }
-        .padding(26)
+        .padding(24)
     }
 
-    // MARK: Pane 3 - Clean Hairline Skills Table
+    // MARK: Pane 2 - Flat Skills List
 
     private var skillScopes: [String] {
         var set = Set<String>()
@@ -1496,54 +1071,52 @@ struct BridgeConsoleWindowView: View {
     }
 
     private var skillsPane: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .bottom) {
-                paneHeader(
-                    code: "03 // SHARED SKILLS",
-                    title: "共享技能权限",
-                    metric: "\(String(format: "%02d", store.sharedSkillCount)) / \(String(format: "%02d", store.skills.count))"
-                )
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .center) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("共享技能")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(FlatTheme.textPrimary)
+                    Text("\(store.sharedSkillCount) / \(store.skills.count) 已共享")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(FlatTheme.amber)
+                }
                 Spacer()
-                SHDModeSelector(mode: store.skillShareMode) { m in
+                FlatModeTabs(mode: store.skillShareMode) { m in
                     store.setSkillMode(m)
                 }
             }
 
-            HStack(spacing: 10) {
-                SHDSearchField(placeholder: "检索技能名称、slug 或说明...", text: $skillSearch)
+            HStack(spacing: 8) {
+                FlatSearchInput(placeholder: "搜索技能名称、slug 或说明...", text: $skillSearch)
                     .frame(maxWidth: 260)
 
-                HStack(spacing: 12) {
-                    filterTab(title: "ALL", active: skillScopeFilter == "all") {
-                        skillScopeFilter = "all"
-                    }
-                    ForEach(skillScopes, id: \.self) { sc in
-                        filterTab(title: sc.uppercased(), active: skillScopeFilter == sc) {
-                            skillScopeFilter = sc
-                        }
+                filterChip(title: "全部", active: skillScopeFilter == "all") {
+                    skillScopeFilter = "all"
+                }
+                ForEach(skillScopes, id: \.self) { sc in
+                    filterChip(title: sc, active: skillScopeFilter == sc) {
+                        skillScopeFilter = sc
                     }
                 }
-                .padding(.leading, 6)
 
                 Spacer()
 
-                SHDButton(title: "全部开启", compact: true) {
+                FlatButton(title: "全部开启", compact: true) {
                     store.batchSetSkills(filteredConsoleSkills, shared: true)
                 }
-                SHDButton(title: "全部关闭", compact: true) {
+                FlatButton(title: "全部关闭", compact: true) {
                     store.batchSetSkills(filteredConsoleSkills, shared: false)
                 }
             }
 
-            SHDDivider()
-
             ScrollView {
-                LazyVStack(spacing: 0) {
+                LazyVStack(spacing: 4) {
                     if filteredConsoleSkills.isEmpty {
-                        emptyTableState("未检索到匹配的本机技能")
+                        emptyHint("暂无匹配的本机技能")
                     } else {
                         ForEach(filteredConsoleSkills) { sk in
-                            SHDSkillRow(
+                            FlatSkillRow(
                                 item: sk,
                                 onReveal: {
                                     if let d = sk.skill_dir, !d.isEmpty { store.revealPath(d) }
@@ -1555,114 +1128,295 @@ struct BridgeConsoleWindowView: View {
                 }
             }
         }
-        .padding(26)
+        .padding(24)
+    }
+
+    // MARK: Pane 3 - Node & Directories
+
+    private var overviewPane: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Text("节点与目录")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundColor(FlatTheme.textPrimary)
+                    Text(store.overallState.label)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(store.overallState.color)
+                }
+
+                if !store.lastError.isEmpty && !store.connected {
+                    Text(store.lastError)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundColor(FlatTheme.red)
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(FlatTheme.red.opacity(0.1))
+                        )
+                }
+
+                // Providers
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("本机 Agent 通道")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(FlatTheme.textSecondary)
+
+                    HStack(spacing: 10) {
+                        ForEach(store.providers) { p in
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack {
+                                    Circle()
+                                        .fill(p.available ? FlatTheme.emerald : FlatTheme.textMuted.opacity(0.4))
+                                        .frame(width: 6, height: 6)
+                                    Text(p.display_name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(FlatTheme.textPrimary)
+                                    Spacer()
+                                    Text(p.available ? "就绪" : "待机")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(p.available ? FlatTheme.emerald : FlatTheme.textMuted)
+                                }
+
+                                VStack(alignment: .leading, spacing: 4) {
+                                    ForEach(p.drivers) { dr in
+                                        HStack {
+                                            Text(dr.driver_id)
+                                                .font(.system(size: 10.5, design: .monospaced))
+                                                .foregroundColor(FlatTheme.textMuted)
+                                            Spacer()
+                                            Text(dr.status)
+                                                .font(.system(size: 10, design: .monospaced))
+                                                .foregroundColor(dr.available ? FlatTheme.emerald : FlatTheme.textMuted)
+                                        }
+                                    }
+                                }
+                            }
+                            .padding(14)
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .background(
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                    .fill(FlatTheme.surface)
+                            )
+                        }
+                    }
+                }
+
+                // Connection Config
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("服务端连接")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(FlatTheme.textSecondary)
+
+                    VStack(spacing: 12) {
+                        HStack(spacing: 12) {
+                            flatField(label: "节点名称", placeholder: "macmini", text: $store.editDeviceName)
+                            flatField(label: "服务端地址", placeholder: "https://bee-work.example.com", text: $store.editServerURL, mono: true)
+                        }
+
+                        flatField(
+                            label: "更新配对令牌 (留空保持现有 \(store.tokenMasked))",
+                            placeholder: "粘贴新配对 Token...",
+                            text: $store.editToken,
+                            mono: true
+                        )
+
+                        HStack(spacing: 8) {
+                            Spacer()
+                            FlatButton(title: "保存配置") {
+                                store.saveConnectionConfig(restartAfter: false)
+                            }
+                            FlatButton(title: "保存并重连", primary: true) {
+                                store.saveConnectionConfig(restartAfter: true)
+                            }
+                        }
+                    }
+                    .padding(14)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(FlatTheme.surface)
+                    )
+                }
+
+                // Directories
+                HStack(alignment: .top, spacing: 12) {
+                    flatDirSection(
+                        title: "授权工作目录",
+                        paths: store.allowedRoots,
+                        canRemoveLast: false,
+                        onAdd: { store.addAllowedRoot() },
+                        onRemove: { store.removeAllowedRoot($0) }
+                    )
+
+                    flatDirSection(
+                        title: "额外技能目录",
+                        paths: store.extraSkillDirs,
+                        canRemoveLast: true,
+                        onAdd: { store.addExtraSkillDir() },
+                        onRemove: { store.removeExtraSkillDir($0) }
+                    )
+                }
+            }
+            .padding(24)
+        }
     }
 
     // MARK: Pane 4 - Logs
 
     private var logsPane: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(alignment: .bottom) {
-                paneHeader(
-                    code: "04 // DIAGNOSTICS",
-                    title: "运行日志",
-                    metric: store.logKind == "err" ? "ERR" : "OUT"
-                )
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("运行日志")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(FlatTheme.textPrimary)
                 Spacer()
-                HStack(spacing: 14) {
-                    filterTab(title: "运行事件 (ERR)", active: store.logKind == "err") {
-                        store.logKind = "err"
-                        store.reloadLogs()
-                    }
-                    filterTab(title: "标准输出 (OUT)", active: store.logKind == "out") {
-                        store.logKind = "out"
-                        store.reloadLogs()
-                    }
-                }
-                .padding(.trailing, 8)
-
-                SHDButton(title: "刷新", symbol: "arrow.clockwise", compact: true) {
+                filterChip(title: "运行事件", active: store.logKind == "err") {
+                    store.logKind = "err"
                     store.reloadLogs()
                 }
-                SHDButton(title: "访达打开", symbol: "arrow.up.right", compact: true) {
+                filterChip(title: "标准输出", active: store.logKind == "out") {
+                    store.logKind = "out"
+                    store.reloadLogs()
+                }
+                FlatButton(title: "刷新", symbol: "arrow.clockwise", compact: true) {
+                    store.reloadLogs()
+                }
+                FlatButton(title: "打开目录", symbol: "folder", compact: true) {
                     store.openLogsFolder()
                 }
             }
 
-            SHDDivider()
-
             ScrollView {
                 Text(store.logText.isEmpty ? "正在读取日志..." : store.logText)
-                    .font(.system(size: 11, weight: .light, design: .monospaced))
-                    .foregroundColor(SHDTheme.textSecondary)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(FlatTheme.textSecondary)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
             }
-            .background(SHDTheme.glassRow)
-            .overlay(Rectangle().stroke(SHDTheme.hairline, lineWidth: 0.5))
+            .background(
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(FlatTheme.surface)
+            )
         }
-        .padding(26)
+        .padding(24)
         .onAppear {
             store.reloadLogs()
         }
     }
 
-    // MARK: Shared Typography Helpers
+    private func flatField(label: String, placeholder: String, text: Binding<String>, mono: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundColor(FlatTheme.textMuted)
+            TextField(placeholder, text: text)
+                .textFieldStyle(.plain)
+                .font(.system(size: 12, design: mono ? .monospaced : .default))
+                .foregroundColor(FlatTheme.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6.5)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(FlatTheme.stageBg)
+                )
+                .onChange(of: text.wrappedValue) {
+                    store.configDirty = true
+                }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
 
-    private func paneHeader(code: String, title: String, metric: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(code)
-                .font(.system(size: 9.5, weight: .regular, design: .monospaced))
-                .kerning(1.8)
-                .foregroundColor(SHDTheme.shd)
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
+    private func flatDirSection(
+        title: String,
+        paths: [String],
+        canRemoveLast: Bool,
+        onAdd: @escaping () -> Void,
+        onRemove: @escaping (String) -> Void
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
                 Text(title)
-                    .font(.system(size: 18, weight: .light))
-                    .kerning(0.6)
-                    .foregroundColor(SHDTheme.textPrimary)
-                Text(metric)
-                    .font(.system(size: 15, weight: .light, design: .monospaced))
-                    .foregroundColor(SHDTheme.shdBright)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(FlatTheme.textSecondary)
+                Spacer()
+                FlatButton(title: "添加", symbol: "plus", compact: true, action: onAdd)
+            }
+
+            VStack(spacing: 4) {
+                if paths.isEmpty {
+                    Text("未配置额外目录")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(FlatTheme.textMuted)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(FlatTheme.surface)
+                        )
+                } else {
+                    ForEach(paths, id: \.self) { p in
+                        HStack(spacing: 8) {
+                            Text(p)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(FlatTheme.textPrimary)
+                                .lineLimit(1)
+                            Spacer()
+                            Button { store.revealPath(p) } label: {
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(FlatTheme.textMuted)
+                            }
+                            .buttonStyle(.plain)
+
+                            if canRemoveLast || paths.count > 1 {
+                                Button { onRemove(p) } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(FlatTheme.textMuted)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 9)
+                        .background(
+                            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                                .fill(FlatTheme.surface)
+                        )
+                    }
+                }
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func microSectionHeader(_ title: String) -> some View {
-        Text(title)
-            .font(.system(size: 10, weight: .regular, design: .monospaced))
-            .kerning(1.5)
-            .foregroundColor(SHDTheme.textMuted)
-    }
-
-    private func filterTab(title: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func filterChip(title: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Text(title)
-                    .font(.system(size: 10.5, weight: active ? .medium : .regular, design: .monospaced))
-                    .kerning(0.8)
-                    .foregroundColor(active ? SHDTheme.textPrimary : SHDTheme.textMuted)
-                Rectangle()
-                    .fill(active ? SHDTheme.shd : Color.clear)
-                    .frame(height: 1)
-            }
-            .fixedSize()
+            Text(title)
+                .font(.system(size: 11, weight: active ? .medium : .regular, design: .monospaced))
+                .foregroundColor(active ? FlatTheme.amberBright : FlatTheme.textMuted)
+                .padding(.horizontal, 9)
+                .padding(.vertical, 5)
+                .background(
+                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                        .fill(active ? FlatTheme.amberSoft : FlatTheme.surface)
+                )
         }
         .buttonStyle(.plain)
     }
 
-    private func emptyTableState(_ text: String) -> some View {
+    private func emptyHint(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 12, weight: .light))
-            .foregroundColor(SHDTheme.textMuted)
+            .font(.system(size: 12))
+            .foregroundColor(FlatTheme.textMuted)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 72)
+            .padding(.vertical, 64)
     }
 }
 
-// MARK: - Feather-Light Hairline Table Rows (Zero Heavy Card Boxes)
-
-private struct SHDSessionRow: View {
+private struct FlatSessionRow: View {
     let item: LocalSessionItem
     let onReveal: () -> Void
     let onToggle: (Bool) -> Void
@@ -1670,65 +1424,46 @@ private struct SHDSessionRow: View {
     @State private var hovered = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Rectangle()
-                    .fill(item.shared ? SHDTheme.shd : SHDTheme.hairlineStrong)
-                    .frame(width: 1.5, height: 26)
+        HStack(spacing: 12) {
+            FlatTag(text: item.provider_id, accent: item.shared)
+                .frame(width: 76, alignment: .leading)
 
-                SHDTag(text: item.provider_id, accent: item.shared)
-                    .frame(width: 82, alignment: .leading)
-
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 8) {
-                        Text(item.title)
-                            .font(.system(size: 12.5, weight: .regular))
-                            .foregroundColor(item.shared ? SHDTheme.textPrimary : SHDTheme.textSecondary)
-                            .lineLimit(1)
-                        Text("#\(String(item.external_session_id.prefix(8)))")
-                            .font(.system(size: 10, weight: .light, design: .monospaced))
-                            .foregroundColor(SHDTheme.textMuted)
-                        if let cnt = item.message_count, cnt > 0 {
-                            Text("\(cnt) MSG")
-                                .font(.system(size: 9.5, weight: .light, design: .monospaced))
-                                .foregroundColor(SHDTheme.textMuted)
-                        }
-                    }
-
-                    Text(compactPath(item.working_dir))
-                        .font(.system(size: 10.5, weight: .light, design: .monospaced))
-                        .foregroundColor(SHDTheme.textMuted)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 8) {
+                    Text(item.title)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(item.shared ? FlatTheme.textPrimary : FlatTheme.textSecondary)
                         .lineLimit(1)
+                    Text("#\(String(item.external_session_id.prefix(8)))")
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(FlatTheme.textMuted)
                 }
 
-                Spacer()
-
-                if hovered {
-                    Button(action: onReveal) {
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(SHDTheme.textSecondary)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help("在访达中定位目录")
-                }
-
-                SHDToggle(isOn: item.shared, action: onToggle)
+                Text(compactPath(item.working_dir))
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundColor(FlatTheme.textMuted)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 11)
-            .background(hovered ? SHDTheme.glassHover : Color.clear)
 
-            Rectangle()
-                .fill(SHDTheme.hairlineSubtle)
-                .frame(height: 0.5)
+            Spacer()
+
+            if hovered {
+                FlatIconBtn(symbol: "folder", help: "在访达中打开", action: onReveal)
+            }
+
+            FlatToggle(isOn: item.shared, action: onToggle)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(hovered ? FlatTheme.surfaceHover : FlatTheme.surface)
+        )
         .onHover { hovered = $0 }
     }
 }
 
-private struct SHDSkillRow: View {
+private struct FlatSkillRow: View {
     let item: LocalSkillItem
     let onReveal: () -> Void
     let onToggle: (Bool) -> Void
@@ -1736,56 +1471,42 @@ private struct SHDSkillRow: View {
     @State private var hovered = false
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 14) {
-                Rectangle()
-                    .fill(item.shared ? SHDTheme.shd : SHDTheme.hairlineStrong)
-                    .frame(width: 1.5, height: 26)
-
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 8) {
-                        Text(item.name)
-                            .font(.system(size: 12.5, weight: .regular))
-                            .foregroundColor(item.shared ? SHDTheme.textPrimary : SHDTheme.textSecondary)
-                        Text(item.slug)
-                            .font(.system(size: 10.5, weight: .light, design: .monospaced))
-                            .foregroundColor(SHDTheme.textMuted)
-                        ForEach(item.scopes ?? [], id: \.self) { sc in
-                            SHDTag(text: sc, accent: item.shared)
-                        }
-                    }
-
-                    if let desc = item.description, !desc.isEmpty {
-                        Text(desc)
-                            .font(.system(size: 11, weight: .light))
-                            .foregroundColor(SHDTheme.textMuted)
-                            .lineLimit(1)
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 7) {
+                    Text(item.name)
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(item.shared ? FlatTheme.textPrimary : FlatTheme.textSecondary)
+                    Text(item.slug)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundColor(FlatTheme.textMuted)
+                    ForEach(item.scopes ?? [], id: \.self) { sc in
+                        FlatTag(text: sc, accent: item.shared)
                     }
                 }
 
-                Spacer()
-
-                if hovered, let dir = item.skill_dir, !dir.isEmpty {
-                    Button(action: onReveal) {
-                        Image(systemName: "arrow.up.right")
-                            .font(.system(size: 10.5))
-                            .foregroundColor(SHDTheme.textSecondary)
-                            .frame(width: 22, height: 22)
-                    }
-                    .buttonStyle(.plain)
-                    .help("在访达中定位 SKILL.md")
+                if let desc = item.description, !desc.isEmpty {
+                    Text(desc)
+                        .font(.system(size: 11))
+                        .foregroundColor(FlatTheme.textMuted)
+                        .lineLimit(1)
                 }
-
-                SHDToggle(isOn: item.shared, action: onToggle)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 11)
-            .background(hovered ? SHDTheme.glassHover : Color.clear)
 
-            Rectangle()
-                .fill(SHDTheme.hairlineSubtle)
-                .frame(height: 0.5)
+            Spacer()
+
+            if hovered, let d = item.skill_dir, !d.isEmpty {
+                FlatIconBtn(symbol: "folder", help: "在访达中定位", action: onReveal)
+            }
+
+            FlatToggle(isOn: item.shared, action: onToggle)
         }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .fill(hovered ? FlatTheme.surfaceHover : FlatTheme.surface)
+        )
         .onHover { hovered = $0 }
     }
 }
@@ -1798,14 +1519,21 @@ private func compactPath(_ path: String) -> String {
     return path
 }
 
-// MARK: - AppKit Host (Lightweight Popover + Native Smoked-Glass Console Window)
+// MARK: - Borderless Floating Dropdown NSPanel (Zero Top-Center Arrow Triangle, Zero System Bezel)
+
+final class BorderlessDropdownPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { false }
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let store = BridgeStore()
     private var statusItem: NSStatusItem!
-    private var popover: NSPopover!
+    private var dropdownPanel: BorderlessDropdownPanel?
     private var consoleWindow: NSWindow?
     private var pollTimer: Timer?
+    private var globalClickMonitor: Any?
+    private var localKeyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -1826,12 +1554,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
 
-        popover = NSPopover()
-        popover.behavior = .transient
-        popover.animates = true
-        popover.appearance = NSAppearance(named: .darkAqua)
-        popover.contentViewController = NSHostingController(rootView: MenuBarPopoverView(store: store))
-
+        setupDropdownPanel()
         updateStatusItemAppearance()
         store.fetchStatus()
 
@@ -1845,20 +1568,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         return true
     }
 
+    private func setupDropdownPanel() {
+        let hosting = NSHostingView(rootView: MenuBarDropdownView(store: store))
+        hosting.frame = NSRect(x: 0, y: 0, width: 288, height: 240)
+
+        let panel = BorderlessDropdownPanel(
+            contentRect: hosting.frame,
+            styleMask: [.borderless, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        panel.level = .popUpMenu
+        panel.backgroundColor = .clear
+        panel.isOpaque = false
+        panel.hasShadow = true
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        panel.appearance = NSAppearance(named: .darkAqua)
+        panel.delegate = self
+        panel.contentView = hosting
+        dropdownPanel = panel
+    }
+
     @objc private func handleStatusBarClick(_ sender: NSStatusBarButton) {
-        if popover.isShown {
-            popover.performClose(sender)
+        if dropdownPanel?.isVisible == true {
+            closeDropdownPanel()
         } else {
-            store.fetchStatus()
-            popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            showDropdownPanel(relativeTo: sender)
+        }
+    }
+
+    private func showDropdownPanel(relativeTo button: NSStatusBarButton) {
+        guard let panel = dropdownPanel,
+              let hosting = panel.contentView,
+              let btnWindow = button.window else { return }
+
+        store.fetchStatus()
+        let fitting = hosting.fittingSize
+        let width: CGFloat = 288
+        let height = max(fitting.height, 180)
+        panel.setContentSize(NSSize(width: width, height: height))
+
+        let btnRectInWindow = button.convert(button.bounds, to: nil)
+        let btnRectInScreen = btnWindow.convertToScreen(btnRectInWindow)
+
+        var originX = round(btnRectInScreen.midX - width * 0.5)
+        if let screen = btnWindow.screen ?? NSScreen.main {
+            let visible = screen.visibleFrame
+            originX = max(visible.minX + 8, min(originX, visible.maxX - width - 8))
+        }
+        let originY = round(btnRectInScreen.minY - height - 5)
+
+        panel.setFrameOrigin(NSPoint(x: originX, y: originY))
+        panel.makeKeyAndOrderFront(nil)
+        installDismissMonitors()
+    }
+
+    private func closeDropdownPanel() {
+        removeDismissMonitors()
+        dropdownPanel?.orderOut(nil)
+    }
+
+    private func installDismissMonitors() {
+        removeDismissMonitors()
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(
+            matching: [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        ) { [weak self] _ in
+            self?.closeDropdownPanel()
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 && self?.dropdownPanel?.isVisible == true {
+                self?.closeDropdownPanel()
+                return nil
+            }
+            return event
+        }
+    }
+
+    private func removeDismissMonitors() {
+        if let globalClickMonitor {
+            NSEvent.removeMonitor(globalClickMonitor)
+            self.globalClickMonitor = nil
+        }
+        if let localKeyMonitor {
+            NSEvent.removeMonitor(localKeyMonitor)
+            self.localKeyMonitor = nil
+        }
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        if (notification.object as? NSWindow) === dropdownPanel {
+            closeDropdownPanel()
         }
     }
 
     func openNativeConsoleWindow(section: ConsoleSection?) {
-        if popover.isShown {
-            popover.performClose(nil)
-        }
+        closeDropdownPanel()
         if let section {
             store.selectedSection = section
         }
@@ -1874,8 +1678,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             win.titleVisibility = .hidden
             win.titlebarAppearsTransparent = true
             win.isMovableByWindowBackground = true
-            win.backgroundColor = .clear
-            win.isOpaque = false
+            win.backgroundColor = FlatTheme.nsStageBg
             win.appearance = NSAppearance(named: .darkAqua)
             win.isReleasedWhenClosed = false
             win.minSize = NSSize(width: 840, height: 560)
@@ -1902,11 +1705,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         let dotColor: NSColor
         switch state {
         case .daemonDown:
-            dotColor = SHDTheme.nsRed
+            dotColor = FlatTheme.nsRed
         case .reconnecting, .busy:
-            dotColor = SHDTheme.nsSHD
+            dotColor = FlatTheme.nsAmber
         case .ready:
-            dotColor = SHDTheme.nsEmerald
+            dotColor = FlatTheme.nsEmerald
         }
 
         let canvasSize = NSSize(width: 20, height: 18)
@@ -1914,7 +1717,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         img.lockFocus()
 
         let drawBlock = {
-            let glyphColor = (state == .busy) ? SHDTheme.nsSHD : NSColor.labelColor
+            let glyphColor = (state == .busy) ? FlatTheme.nsAmber : NSColor.labelColor
             let cx: CGFloat = 9.0
             let cy: CGFloat = 9.5
 
@@ -1926,7 +1729,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
                 if i == 0 { outer.move(to: pt) } else { outer.line(to: pt) }
             }
             outer.close()
-            outer.lineWidth = 1.25
+            outer.lineWidth = 1.3
             glyphColor.setStroke()
             outer.stroke()
 
