@@ -86,12 +86,28 @@ interface DiscoveredSessionItem {
   external_session_id: string
   provider_id: string
   title: string
-  working_dir: str
+  working_dir: string
   updated_at: string
   git_branch?: string
+  device_id?: string
+  device_name?: string
 }
 
-type str = string
+interface AggregatedProviderTarget {
+  device_id: string
+  device_name: string
+  preferred_driver_id: string | null
+  allowed_roots: string[]
+}
+
+interface AggregatedProviderOption {
+  provider_id: string
+  display_name: string
+  available: boolean
+  resume_cmd_template?: string
+  supports_session_discovery?: boolean
+  targets: AggregatedProviderTarget[]
+}
 
 interface TaskItem {
   id: string
@@ -193,10 +209,12 @@ const skillDialogOpen = ref(false)
 const allSkills = ref<SkillSummary[]>([])
 const agentSkills = ref<AgentSkillBinding[]>([])
 
-// Mount Session modal
+// Mount Session modal (device-free aggregated session pool)
 const addDialogOpen = ref(false)
 const mountMode = ref<'existing' | 'new'>('existing')
+const mountProviderFilter = ref('')
 const showAdvancedPrompt = ref(false)
+const aggregatedProviders = ref<AggregatedProviderOption[]>([])
 const discoveredSessions = ref<DiscoveredSessionItem[]>([])
 const loadingSessions = ref(false)
 
@@ -223,13 +241,30 @@ const rebindExternalId = ref('')
 const rebindTitle = ref('')
 const rebindWorkingDir = ref('')
 
-const selectedDevice = computed(
-  () => devices.value.find((d) => d.id === newAgent.value.device_id) || null,
+const filteredMountSessions = computed(() => {
+  if (!mountProviderFilter.value) return discoveredSessions.value
+  return discoveredSessions.value.filter((s) => s.provider_id === mountProviderFilter.value)
+})
+
+const readyNewProviders = computed(() =>
+  aggregatedProviders.value.filter((p) => p.available && p.targets.length > 0),
 )
-const availableProviders = computed(() => selectedDevice.value?.providers_report || [])
-const selectedProviderObj = computed(
-  () => availableProviders.value.find((p) => p.provider_id === newAgent.value.provider_id) || null,
-)
+
+const candidateAllowedRoots = computed(() => {
+  const roots = new Set<string>()
+  const prov = aggregatedProviders.value.find((p) => p.provider_id === newAgent.value.provider_id)
+  for (const t of prov?.targets || []) {
+    for (const r of t.allowed_roots || []) roots.add(r)
+  }
+  if (roots.size === 0) {
+    for (const d of devices.value) {
+      if (d.status === 'online') {
+        for (const r of d.allowed_roots || []) roots.add(r)
+      }
+    }
+  }
+  return Array.from(roots)
+})
 
 const parentBrowsePath = computed(() => {
   const clean = browsePath.value.replace(/\/+$/, '')
@@ -300,42 +335,50 @@ async function copyResumeCommand() {
   }, 1500)
 }
 
-async function fetchDeviceSessions(deviceId: string, providerId: string): Promise<DiscoveredSessionItem[]> {
-  if (!deviceId || !providerId) return []
-  try {
-    const { data } = await api.get(`/devices/${deviceId}/sessions`, {
-      params: { provider_id: providerId, limit: 30 },
-    })
-    return data.items || []
-  } catch {
-    return []
-  }
-}
-
 async function refreshMountSessions() {
-  if (!newAgent.value.device_id || !newAgent.value.provider_id) {
-    discoveredSessions.value = []
-    return
-  }
   loadingSessions.value = true
   try {
-    discoveredSessions.value = await fetchDeviceSessions(
-      newAgent.value.device_id,
-      newAgent.value.provider_id,
-    )
+    const { data } = await api.get('/sessions', { params: { limit: 50 } })
+    aggregatedProviders.value = data.providers || []
+    discoveredSessions.value = data.items || []
+    // 自动关联新会话模式下的默认在线节点
+    syncNewModeTargetDevice()
+  } catch {
+    discoveredSessions.value = []
   } finally {
     loadingSessions.value = false
   }
 }
 
+function syncNewModeTargetDevice() {
+  const prov = aggregatedProviders.value.find((p) => p.provider_id === newAgent.value.provider_id)
+  const target = prov?.targets?.[0]
+  if (target) {
+    newAgent.value.device_id = target.device_id
+    if (!newAgent.value.working_dir && target.allowed_roots?.[0]) {
+      newAgent.value.working_dir = target.allowed_roots[0]
+    }
+  } else {
+    const firstOnline = devices.value.find((d) => d.status === 'online') || devices.value[0]
+    if (firstOnline) {
+      newAgent.value.device_id = firstOnline.id
+      if (!newAgent.value.working_dir && firstOnline.allowed_roots?.[0]) {
+        newAgent.value.working_dir = firstOnline.allowed_roots[0]
+      }
+    }
+  }
+}
+
 function pickDiscoveredSession(item: DiscoveredSessionItem) {
+  if (item.device_id) {
+    newAgent.value.device_id = item.device_id
+  }
+  newAgent.value.provider_id = item.provider_id
   newAgent.value.external_session_id = item.external_session_id
   newAgent.value.session_title = item.title
   newAgent.value.working_dir = item.working_dir
   const base = dirBasename(item.working_dir) || item.provider_id
-  if (!newAgent.value.slug) {
-    newAgent.value.slug = makeUniqueSlug(base)
-  }
+  newAgent.value.slug = makeUniqueSlug(base)
   newAgent.value.display_name = item.title || `${item.provider_id} (${base})`
 }
 
@@ -352,10 +395,19 @@ function onWorkingDirInput() {
 }
 
 watch(
-  () => [addDialogOpen.value, newAgent.value.device_id, newAgent.value.provider_id],
-  ([isOpen]) => {
+  () => addDialogOpen.value,
+  (isOpen) => {
     if (isOpen) {
       refreshMountSessions()
+    }
+  },
+)
+
+watch(
+  () => newAgent.value.provider_id,
+  () => {
+    if (mountMode.value === 'new') {
+      syncNewModeTargetDevice()
     }
   },
 )
@@ -500,7 +552,8 @@ function openCreateAt(coord: { q: number; r: number }) {
     firstOnline?.providers_report.find((p) => p.available) || firstOnline?.providers_report[0]
   const defaultRoot = firstOnline?.allowed_roots?.[0] || ''
   const provId = defaultProv?.provider_id || 'claude'
-  mountMode.value = defaultProv?.supports_session_discovery === false ? 'new' : 'existing'
+  mountMode.value = 'existing'
+  mountProviderFilter.value = ''
   showAdvancedPrompt.value = false
 
   newAgent.value = {
@@ -554,18 +607,16 @@ async function openRebindDialog() {
   rebindWorkingDir.value = selectedAgent.value.working_dir || ''
   rebindDialogOpen.value = true
 
-  if (selectedAgent.value.device_id) {
-    loadingRebindSessions.value = true
-    try {
-      rebindSessions.value = await fetchDeviceSessions(
-        selectedAgent.value.device_id,
-        selectedAgent.value.provider_id,
-      )
-    } finally {
-      loadingRebindSessions.value = false
-    }
-  } else {
+  loadingRebindSessions.value = true
+  try {
+    const { data } = await api.get('/sessions', {
+      params: { provider_id: selectedAgent.value.provider_id, limit: 40 },
+    })
+    rebindSessions.value = data.items || []
+  } catch {
     rebindSessions.value = []
+  } finally {
+    loadingRebindSessions.value = false
   }
 }
 
@@ -927,11 +978,11 @@ onUnmounted(() => {
 
             <div v-show="sections.files" class="p-2.5 space-y-2">
               <select
+                v-if="devices.length > 1"
                 v-model="browseDeviceId"
                 class="w-full h-7 rounded border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200"
                 @change="onDeviceChange"
               >
-                <option value="">选择在线设备</option>
                 <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
               </select>
 
@@ -1274,7 +1325,7 @@ onUnmounted(() => {
       </section>
     </div>
 
-    <!-- Mount Session Dialog -->
+    <!-- Mount Session Dialog (Zero Device Selection) -->
     <Dialog v-model:open="addDialogOpen">
       <DialogContent class="sm:max-w-lg">
         <DialogHeader>
@@ -1282,34 +1333,6 @@ onUnmounted(() => {
         </DialogHeader>
 
         <div class="grid gap-3 py-1 text-xs">
-          <!-- Device & Agent Provider -->
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="space-y-1">
-              <Label class="text-xs">设备</Label>
-              <select
-                v-model="newAgent.device_id"
-                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-              >
-                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
-              </select>
-            </div>
-
-            <div class="space-y-1">
-              <Label class="text-xs">Agent</Label>
-              <select
-                v-model="newAgent.provider_id"
-                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-              >
-                <option v-for="p in availableProviders" :key="p.provider_id" :value="p.provider_id">
-                  {{ p.display_name }} ({{ p.available ? '就绪' : '未就绪' }})
-                </option>
-                <option v-if="availableProviders.length === 0" value="claude">Claude</option>
-                <option v-if="availableProviders.length === 0" value="codex">Codex</option>
-                <option v-if="availableProviders.length === 0" value="antigravity">Antigravity</option>
-              </select>
-            </div>
-          </div>
-
           <!-- Mount Mode Switch -->
           <div class="grid grid-cols-2 gap-1.5 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
             <button
@@ -1322,7 +1345,7 @@ onUnmounted(() => {
               "
               @click="mountMode = 'existing'"
             >
-              挂载已有 Session
+              挂载已分享 Session
             </button>
             <button
               type="button"
@@ -1332,20 +1355,51 @@ onUnmounted(() => {
                   ? 'bg-amber-500 text-zinc-950'
                   : 'text-zinc-400 hover:text-zinc-200'
               "
-              @click="mountMode = 'new'"
+              @click="
+                mountMode = 'new';
+                syncNewModeTargetDevice()
+              "
             >
               新建空 Session
             </button>
           </div>
 
-          <!-- Mode A: Pick Discovered Native Session -->
+          <!-- Mode A: Aggregated Shared Sessions Pool (No Device Dropdown) -->
           <template v-if="mountMode === 'existing'">
             <div class="space-y-1.5">
-              <div class="flex items-center justify-between">
-                <Label class="text-xs">本机已有 Session</Label>
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1 flex-wrap">
+                  <button
+                    type="button"
+                    class="px-2 py-0.5 rounded text-[11px] border transition-colors"
+                    :class="
+                      mountProviderFilter === ''
+                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                    "
+                    @click="mountProviderFilter = ''"
+                  >
+                    全部
+                  </button>
+                  <button
+                    v-for="p in aggregatedProviders"
+                    :key="p.provider_id"
+                    type="button"
+                    class="px-2 py-0.5 rounded text-[11px] border transition-colors"
+                    :class="
+                      mountProviderFilter === p.provider_id
+                        ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                    "
+                    @click="mountProviderFilter = p.provider_id"
+                  >
+                    {{ p.display_name }}
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  class="text-[11px] text-zinc-400 hover:text-amber-400 flex items-center gap-1"
+                  class="text-[11px] text-zinc-400 hover:text-amber-400 flex items-center gap-1 shrink-0"
                   @click="refreshMountSessions"
                 >
                   <RefreshCw class="w-3 h-3" :class="{ 'animate-spin': loadingSessions }" />
@@ -1357,21 +1411,21 @@ onUnmounted(() => {
                 v-if="loadingSessions"
                 class="border border-zinc-800 rounded-md p-4 text-center text-zinc-500"
               >
-                扫描中...
+                正在获取分享会话...
               </div>
               <div
-                v-else-if="discoveredSessions.length === 0"
+                v-else-if="filteredMountSessions.length === 0"
                 class="border border-dashed border-zinc-800 rounded-md p-3 text-center text-zinc-500"
               >
-                未扫描到白名单目录下的历史会话，可直接粘贴 Session ID 或切换至新建
+                暂无已分享会话，可切换至「新建空 Session」或手填 Session ID
               </div>
               <div
                 v-else
-                class="max-h-44 overflow-y-auto border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+                class="max-h-48 overflow-y-auto border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
               >
                 <button
-                  v-for="item in discoveredSessions"
-                  :key="item.external_session_id"
+                  v-for="item in filteredMountSessions"
+                  :key="`${item.device_id}:${item.provider_id}:${item.external_session_id}`"
                   type="button"
                   class="w-full text-left px-2.5 py-2 transition-colors space-y-0.5"
                   :class="
@@ -1382,7 +1436,12 @@ onUnmounted(() => {
                   @click="pickDiscoveredSession(item)"
                 >
                   <div class="flex items-center justify-between gap-2">
-                    <span class="font-medium truncate">{{ item.title }}</span>
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <span class="text-[10px] font-mono px-1 rounded bg-zinc-900 border border-zinc-800 text-amber-400 shrink-0">
+                        {{ item.provider_id }}
+                      </span>
+                      <span class="font-medium truncate">{{ item.title }}</span>
+                    </div>
                     <span class="text-[10px] font-mono text-zinc-500 shrink-0">
                       {{ formatSessionTime(item.updated_at) }}
                     </span>
@@ -1400,7 +1459,7 @@ onUnmounted(() => {
                 <Label class="text-xs">Session ID</Label>
                 <Input
                   v-model="newAgent.external_session_id"
-                  placeholder="选择上方会话或手填 ID"
+                  placeholder="点选上方会话或手填 ID"
                   class="h-8 font-mono text-xs"
                 />
               </div>
@@ -1415,8 +1474,22 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <!-- Mode B: New Session in Directory -->
+          <!-- Mode B: New Session (Pick Agent + Working Dir only) -->
           <template v-else>
+            <div class="space-y-1">
+              <Label class="text-xs">Agent</Label>
+              <select
+                v-model="newAgent.provider_id"
+                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+              >
+                <option v-for="p in readyNewProviders" :key="p.provider_id" :value="p.provider_id">
+                  {{ p.display_name }}
+                </option>
+                <option v-if="readyNewProviders.length === 0" value="claude">Claude</option>
+                <option v-if="readyNewProviders.length === 0" value="codex">Codex</option>
+              </select>
+            </div>
+
             <div class="space-y-1.5">
               <Label class="text-xs">工作目录</Label>
               <Input
@@ -1425,9 +1498,9 @@ onUnmounted(() => {
                 class="h-8 font-mono text-xs"
                 @blur="onWorkingDirInput"
               />
-              <div v-if="selectedDevice?.allowed_roots?.length" class="flex flex-wrap gap-1 pt-0.5">
+              <div v-if="candidateAllowedRoots.length" class="flex flex-wrap gap-1 pt-0.5">
                 <button
-                  v-for="root in selectedDevice.allowed_roots"
+                  v-for="root in candidateAllowedRoots"
                   :key="root"
                   type="button"
                   class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
@@ -1463,18 +1536,9 @@ onUnmounted(() => {
             >
               <ChevronDown v-if="showAdvancedPrompt" class="w-3 h-3" />
               <ChevronRight v-else class="w-3 h-3" />
-              附加通道与房间约束（可选）
+              附加房间约束（可选）
             </button>
-            <div v-if="showAdvancedPrompt" class="mt-2 space-y-2">
-              <select
-                v-model="newAgent.driver_id"
-                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-              >
-                <option value="">自动选择就绪通道</option>
-                <option v-for="dr in selectedProviderObj?.drivers || []" :key="dr.driver_id" :value="dr.driver_id">
-                  {{ dr.driver_id }} ({{ dr.status }})
-                </option>
-              </select>
+            <div v-if="showAdvancedPrompt" class="mt-2">
               <Textarea
                 v-model="newAgent.system_prompt"
                 rows="2"

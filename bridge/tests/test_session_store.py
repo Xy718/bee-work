@@ -234,3 +234,19 @@ async def test_session_watcher_eof_watermark_and_anti_echo(tmp_path: Path):
     assert emitted[0]["content"] == "我在本机终端直接敲的指令"
     assert emitted[1]["role"] == "agent"
     assert emitted[1]["content"] == "终端侧直接产出的回复"
+
+
+def test_bridge_session_share_permissions():
+    cfg = BridgeConfig(server_url="http://127.0.0.1:4510", token="t")
+    assert cfg.is_session_shared("claude", "s1") is True
+
+    # Hide s1 in default "all" mode
+    cfg.set_session_shared("claude", "s1", False)
+    assert cfg.is_session_shared("claude", "s1") is False
+    assert cfg.is_session_shared("claude", "s2") is True
+
+    # Switch to strict allowlist mode
+    cfg.session_share_mode = "allowlist"
+    assert cfg.is_session_shared("claude", "s2") is False
+    cfg.set_session_shared("claude", "s2", True)
+    assert cfg.is_session_shared("claude", "s2") is True

@@ -1,34 +1,174 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
-import { BarChart3, BookOpen, Cpu, Hexagon, LogOut } from 'lucide-vue-next'
+import {
+  BarChart3,
+  BookOpen,
+  Check,
+  Copy,
+  Hexagon,
+  LogOut,
+  Plus,
+  Radio,
+  RefreshCw,
+  Terminal,
+  Trash2,
+} from 'lucide-vue-next'
+import { api } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
+import { setLocale as setLocaleValue } from '@/i18n'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+
+interface BridgeNodeSummary {
+  id: string
+  name: string
+  hostname: string
+  status: string
+  allowed_roots: string[]
+  providers_report: Array<{
+    provider_id: string
+    display_name: string
+    available: boolean
+  }>
+}
 
 const { t, locale } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
-const showNav = computed(() => route.name !== 'login' && (auth.authenticated || !auth.authRequired))
+const showNav = computed(
+  () => route.name !== 'login' && (auth.authenticated || !auth.authRequired),
+)
 
 const navItems = computed(() => [
-  { to: '/', label: t('nav.workspaces'), icon: Hexagon, active: route.path === '/' || route.path.startsWith('/workspaces') },
-  { to: '/devices', label: t('nav.devices'), icon: Cpu, active: route.path.startsWith('/devices') },
-  { to: '/skills', label: t('nav.skills'), icon: BookOpen, active: route.path.startsWith('/skills') },
-  { to: '/usage', label: t('nav.usage'), icon: BarChart3, active: route.path.startsWith('/usage') },
+  {
+    to: '/',
+    label: t('nav.workspaces'),
+    icon: Hexagon,
+    active: route.path === '/' || route.path.startsWith('/workspaces'),
+  },
+  {
+    to: '/sessions',
+    label: t('nav.sessions'),
+    icon: Terminal,
+    active: route.path.startsWith('/sessions'),
+  },
+  {
+    to: '/skills',
+    label: t('nav.skills'),
+    icon: BookOpen,
+    active: route.path.startsWith('/skills'),
+  },
+  {
+    to: '/usage',
+    label: t('nav.usage'),
+    icon: BarChart3,
+    active: route.path.startsWith('/usage'),
+  },
 ])
+
+// Lightweight top-right Bridge Status Capsule & Pairing Modal
+const bridgeOpen = ref(false)
+const nodes = ref<BridgeNodeSummary[]>([])
+const loadingNodes = ref(false)
+const showAddForm = ref(false)
+const newNodeName = ref('')
+const pairCommand = ref('')
+const copiedPair = ref(false)
+const pairError = ref('')
+
+const onlineCount = computed(() => nodes.value.filter((n) => n.status === 'online').length)
+
+async function loadBridgeNodes() {
+  if (!showNav.value) return
+  loadingNodes.value = true
+  try {
+    const { data } = await api.get('/devices')
+    nodes.value = data.items || []
+  } catch {
+    // ignore background status fetch failure
+  } finally {
+    loadingNodes.value = false
+  }
+}
+
+async function createBridgePair() {
+  if (!newNodeName.value.trim()) return
+  pairError.value = ''
+  try {
+    const { data } = await api.post('/devices', { name: newNodeName.value.trim() })
+    pairCommand.value = data.pair_command
+    newNodeName.value = ''
+    await loadBridgeNodes()
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    pairError.value = msg || '生成失败'
+  }
+}
+
+async function copyPairCommand() {
+  if (!pairCommand.value) return
+  await navigator.clipboard.writeText(pairCommand.value)
+  copiedPair.value = true
+  setTimeout(() => {
+    copiedPair.value = false
+  }, 1500)
+}
+
+async function refreshNodeProbe(id: string) {
+  await api.post(`/devices/${id}/refresh-probe`)
+  setTimeout(loadBridgeNodes, 700)
+}
+
+async function removeNode(id: string) {
+  await api.delete(`/devices/${id}`)
+  await loadBridgeNodes()
+}
+
+function openBridgeModal() {
+  pairCommand.value = ''
+  pairError.value = ''
+  showAddForm.value = nodes.value.length === 0
+  bridgeOpen.value = true
+  loadBridgeNodes()
+}
 
 function toggleLocale() {
   setLocaleValue(locale.value === 'zh-CN' ? 'en-US' : 'zh-CN')
 }
 
-import { setLocale as setLocaleValue } from '@/i18n'
-
 function handleLogout() {
   auth.logout()
   router.push('/login')
 }
+
+let pollTimer: ReturnType<typeof setInterval> | null = null
+
+watch(showNav, (val) => {
+  if (val) loadBridgeNodes()
+})
+
+onMounted(() => {
+  loadBridgeNodes()
+  window.addEventListener('open-bridge-modal', openBridgeModal)
+  pollTimer = setInterval(() => {
+    if (showNav.value) loadBridgeNodes()
+  }, 20000)
+})
+
+onUnmounted(() => {
+  window.removeEventListener('open-bridge-modal', openBridgeModal)
+  if (pollTimer) clearInterval(pollTimer)
+})
 </script>
 
 <template>
@@ -64,6 +204,24 @@ function handleLogout() {
       </div>
 
       <div class="flex items-center gap-1.5">
+        <!-- Compact Top-Right Bridge Status Capsule -->
+        <button
+          type="button"
+          class="px-2.5 py-1 rounded-full border text-xs font-mono flex items-center gap-1.5 transition-colors"
+          :class="
+            onlineCount > 0
+              ? 'border-zinc-800 bg-zinc-900/90 text-zinc-200 hover:border-amber-500/40'
+              : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+          "
+          @click="openBridgeModal"
+        >
+          <span
+            class="w-1.5 h-1.5 rounded-full"
+            :class="onlineCount > 0 ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'"
+          />
+          <span>{{ onlineCount > 0 ? `Bridge ${onlineCount}` : '接入 Bridge' }}</span>
+        </button>
+
         <span
           v-if="auth.mode === 'local_bypass'"
           class="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
@@ -93,5 +251,128 @@ function handleLogout() {
     <main class="flex-1 flex flex-col">
       <router-view />
     </main>
+
+    <!-- Lightweight Bridge Connection & Pairing Dialog -->
+    <Dialog v-model:open="bridgeOpen">
+      <DialogContent class="sm:max-w-md">
+        <DialogHeader>
+          <div class="flex items-center justify-between pr-6">
+            <DialogTitle class="flex items-center gap-2 text-sm">
+              <Radio class="w-4 h-4 text-amber-400" />
+              Bridge 连接
+            </DialogTitle>
+            <div class="flex items-center gap-1">
+              <button
+                type="button"
+                title="刷新"
+                class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
+                @click="loadBridgeNodes"
+              >
+                <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loadingNodes }" />
+              </button>
+              <button
+                type="button"
+                class="px-2 py-1 rounded text-xs font-medium bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border border-amber-500/30 flex items-center gap-1 transition-colors"
+                @click="
+                  showAddForm = !showAddForm;
+                  pairCommand = ''
+                "
+              >
+                <Plus class="w-3 h-3" />
+                接入新终端
+              </button>
+            </div>
+          </div>
+        </DialogHeader>
+
+        <div class="space-y-3 py-1 text-xs">
+          <!-- Inline Pair Command Generator -->
+          <div v-if="showAddForm || pairCommand" class="rounded-md border border-zinc-800 bg-zinc-900/60 p-3 space-y-2.5">
+            <form v-if="!pairCommand" class="flex gap-2" @submit.prevent="createBridgePair">
+              <Input v-model="newNodeName" placeholder="终端标识，如 macbook" class="h-8 text-xs" />
+              <Button type="submit" size="sm" class="h-8 text-xs shrink-0" :disabled="!newNodeName.trim()">
+                生成命令
+              </Button>
+            </form>
+            <div v-else class="space-y-2">
+              <pre class="p-2.5 rounded bg-zinc-950 border border-zinc-800 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all text-zinc-200">{{ pairCommand }}</pre>
+              <div class="flex items-center justify-between">
+                <Button variant="secondary" size="sm" class="h-7 text-xs gap-1" @click="copyPairCommand">
+                  <Check v-if="copiedPair" class="w-3 h-3 text-emerald-400" />
+                  <Copy v-else class="w-3 h-3" />
+                  {{ copiedPair ? '已复制' : '复制配对命令' }}
+                </Button>
+                <button
+                  type="button"
+                  class="text-xs text-zinc-500 hover:text-zinc-300"
+                  @click="
+                    pairCommand = '';
+                    showAddForm = false
+                  "
+                >
+                  收起
+                </button>
+              </div>
+            </div>
+            <p v-if="pairError" class="text-xs text-destructive">{{ pairError }}</p>
+          </div>
+
+          <!-- Connected Bridge Nodes (Clean 1-row cards, zero driver clutter) -->
+          <div v-if="nodes.length === 0" class="py-6 text-center text-zinc-500">
+            暂无已配对 Bridge 节点
+          </div>
+
+          <div v-else class="space-y-2 max-h-64 overflow-y-auto">
+            <div
+              v-for="node in nodes"
+              :key="node.id"
+              class="rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2.5 flex items-center justify-between gap-2"
+            >
+              <div class="space-y-1 min-w-0">
+                <div class="flex items-center gap-2">
+                  <span
+                    class="w-2 h-2 rounded-full shrink-0"
+                    :class="node.status === 'online' ? 'bg-emerald-500' : 'bg-zinc-600'"
+                  />
+                  <span class="font-medium text-zinc-100 truncate">{{ node.name }}</span>
+                  <div class="flex items-center gap-1">
+                    <span
+                      v-for="p in node.providers_report.filter((x) => x.available)"
+                      :key="p.provider_id"
+                      class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25"
+                    >
+                      {{ p.display_name }}
+                    </span>
+                  </div>
+                </div>
+                <div v-if="node.allowed_roots?.length" class="text-[10px] font-mono text-zinc-500 truncate">
+                  {{ node.allowed_roots.join(', ') }}
+                </div>
+              </div>
+
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  v-if="node.status === 'online'"
+                  type="button"
+                  title="重扫 Agent"
+                  class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
+                  @click="refreshNodeProbe(node.id)"
+                >
+                  <RefreshCw class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  title="解绑"
+                  class="p-1.5 rounded text-zinc-500 hover:text-red-400 hover:bg-red-950/30 transition-colors"
+                  @click="removeNode(node.id)"
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   </div>
 </template>

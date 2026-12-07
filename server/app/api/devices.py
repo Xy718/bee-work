@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -12,6 +14,7 @@ from app.models.base import utc_now
 from app.models.device import BridgeDevice
 
 router = APIRouter(prefix="/devices", tags=["devices"])
+sessions_router = APIRouter(tags=["sessions"])
 
 
 class CreateDeviceRequest(BaseModel):
@@ -150,3 +153,81 @@ async def delete_device(
     dev.status = "offline"
     await db.commit()
     return {"ok": True}
+
+
+@sessions_router.get("/sessions")
+async def list_aggregated_sessions(
+    provider_id: str = "",
+    limit: int = 40,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """跨所有在线 Bridge 节点聚合可用 Agent 产品与本机原生 Session 列表（隐藏底层设备选择）。"""
+    stmt = select(BridgeDevice).where(BridgeDevice.deleted_at.is_(None)).order_by(BridgeDevice.created_at.asc())
+    all_devices = (await db.execute(stmt)).scalars().all()
+    online_devices = [d for d in all_devices if bridge_hub.is_online(d.id)]
+
+    providers_map: dict[str, dict] = {}
+    for dev in online_devices:
+        for p in dev.providers_report or []:
+            if not isinstance(p, dict):
+                continue
+            pid = str(p.get("provider_id") or "")
+            if not pid:
+                continue
+            avail = bool(p.get("available"))
+            entry = providers_map.setdefault(
+                pid,
+                {
+                    "provider_id": pid,
+                    "display_name": str(p.get("display_name") or pid),
+                    "available": False,
+                    "resume_cmd_template": str(p.get("resume_cmd_template") or ""),
+                    "supports_session_discovery": bool(p.get("supports_session_discovery")),
+                    "targets": [],
+                },
+            )
+            if avail:
+                entry["available"] = True
+                if p.get("resume_cmd_template"):
+                    entry["resume_cmd_template"] = str(p["resume_cmd_template"])
+                if p.get("supports_session_discovery"):
+                    entry["supports_session_discovery"] = True
+                entry["targets"].append(
+                    {
+                        "device_id": dev.id,
+                        "device_name": dev.name,
+                        "preferred_driver_id": p.get("preferred_driver_id"),
+                        "allowed_roots": dev.allowed_roots or [],
+                    }
+                )
+
+    capped_limit = max(1, min(limit, 100))
+
+    async def _query_one(dev: BridgeDevice) -> list[dict]:
+        try:
+            resp = await bridge_hub.call_rpc(
+                dev.id,
+                "session.list",
+                {"provider_id": provider_id.strip(), "working_dir": "", "limit": capped_limit},
+                timeout=8.0,
+            )
+        except Exception:
+            return []
+        if not resp.get("ok"):
+            return []
+        out: list[dict] = []
+        for item in resp.get("items") or []:
+            if isinstance(item, dict):
+                out.append({**item, "device_id": dev.id, "device_name": dev.name})
+        return out
+
+    per_device = await asyncio.gather(*(_query_one(d) for d in online_devices))
+    merged_items = [item for group in per_device for item in group]
+    merged_items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
+
+    return {
+        "online_nodes": len(online_devices),
+        "providers": list(providers_map.values()),
+        "items": merged_items[:capped_limit],
+    }

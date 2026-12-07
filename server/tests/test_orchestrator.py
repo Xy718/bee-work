@@ -165,3 +165,8 @@ async def test_session_seat_rebind_and_terminal_sync_projection(client: AsyncCli
     assert reset_resp.status_code == 200
     ws_detail = await client.get(f"/api/v1/workspaces/{ws_id}", headers={"Host": "127.0.0.1:4510"})
     assert ws_detail.json()["agents"][0]["external_session_id"] is None
+
+    pool_resp = await client.get("/api/v1/sessions", headers={"Host": "127.0.0.1:4510"})
+    assert pool_resp.status_code == 200
+    assert "items" in pool_resp.json()
+    assert "providers" in pool_resp.json()

@@ -55,7 +55,12 @@ class BridgeClient:
         self._config = config
         self._registry = ProviderRegistry(config)
         self._state = BridgeRuntimeStatus(server_url=config.server_url)
-        self._status_server = LocalStatusServer(config, self._state, on_refresh_probe=self._refresh_probe)
+        self._status_server = LocalStatusServer(
+            config,
+            self._state,
+            on_refresh_probe=self._refresh_probe,
+            list_all_local_sessions=lambda: self._list_local_sessions("", "", 40, shared_only=False),
+        )
         self._watch_manager = SessionWatchManager(config, self._registry, on_external_turn=self._send_json)
         self._turn_cancels: dict[str, asyncio.Event] = {}
         self._session_locks: dict[tuple[str, str], asyncio.Lock] = {}
@@ -99,7 +104,14 @@ class BridgeClient:
             }
         )
 
-    def _list_local_sessions(self, provider_id: str, working_dir: str, limit: int) -> list[dict[str, Any]]:
+    def _list_local_sessions(
+        self,
+        provider_id: str,
+        working_dir: str,
+        limit: int,
+        *,
+        shared_only: bool = True,
+    ) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         providers = (
             [p for p in [self._registry.get_provider(provider_id)] if p is not None]
@@ -115,7 +127,10 @@ class BridgeClient:
                 working_dir=working_dir,
                 limit=limit,
             )
-            items.extend(s.to_dict() for s in discovered)
+            for s in discovered:
+                if shared_only and not self._config.is_session_shared(s.provider_id, s.external_session_id):
+                    continue
+                items.append(s.to_dict())
         items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
         return items[:limit]
 
@@ -143,6 +158,21 @@ class BridgeClient:
         managed_started = False
 
         try:
+            if ext_sid and not self._config.is_session_shared(provider_id, ext_sid):
+                await self._send_json(
+                    {
+                        "type": "turn.event",
+                        "turn_id": turn_id,
+                        "agent_profile_id": agent_profile_id,
+                        "event": {
+                            "type": "error",
+                            "content": f"Session '{ext_sid[:12]}' is not shared on this bridge client",
+                            "data": {},
+                        },
+                    }
+                )
+                return
+
             if working_dir:
                 validate_path_in_roots(working_dir, self._config.allowed_roots)
             elif self._config.allowed_roots:

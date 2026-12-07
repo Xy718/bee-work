@@ -16,9 +16,13 @@ const router = createRouter({
       component: () => import('@/views/HomeView.vue'),
     },
     {
+      path: '/sessions',
+      name: 'sessions',
+      component: () => import('@/views/SessionsView.vue'),
+    },
+    {
       path: '/devices',
-      name: 'devices',
-      component: () => import('@/views/DevicesView.vue'),
+      redirect: '/sessions',
     },
     {
       path: '/workspaces/:id',

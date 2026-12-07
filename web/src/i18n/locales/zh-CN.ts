@@ -4,7 +4,7 @@ export default {
   },
   nav: {
     workspaces: '蜂巢',
-    devices: '设备',
+    sessions: '会话池',
     skills: '技能',
     usage: '用量',
     logout: '退出',

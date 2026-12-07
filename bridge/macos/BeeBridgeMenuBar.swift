@@ -29,6 +29,15 @@ struct ConfigSummary: Decodable {
     let device_name: String?
     let allowed_roots: [String]?
     let local_status_port: Int?
+    let session_share_mode: String?
+}
+
+struct LocalSessionItem: Decodable {
+    let external_session_id: String
+    let provider_id: String
+    let title: String
+    let working_dir: String
+    let shared: Bool
 }
 
 struct BridgeStatusResponse: Decodable {
@@ -37,6 +46,7 @@ struct BridgeStatusResponse: Decodable {
     let last_heartbeat_at: String?
     let active_turns: [String: ActiveTurnItem]?
     let providers_report: [ProviderItem]?
+    let local_sessions: [LocalSessionItem]?
     let config: ConfigSummary?
 }
 
@@ -247,7 +257,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(NSMenuItem.separator())
 
-        let openPanel = NSMenuItem(title: "打开本地状态面板", action: #selector(handleOpenPanel), keyEquivalent: "o")
+        let localSessions = currentStatus?.local_sessions ?? []
+        let sharedCount = localSessions.filter { $0.shared }.count
+        let shareRootItem = NSMenuItem(
+            title: "分享会话权限 (\(sharedCount)/\(localSessions.count) 已分享)",
+            action: nil,
+            keyEquivalent: ""
+        )
+        let shareSub = NSMenu()
+        let curMode = currentStatus?.config?.session_share_mode ?? "all"
+
+        let modeAll = NSMenuItem(title: "默认分享授权目录下全部会话", action: #selector(handleSetModeAll), keyEquivalent: "")
+        modeAll.target = self
+        modeAll.state = (curMode == "all") ? .on : .off
+        shareSub.addItem(modeAll)
+
+        let modeAllow = NSMenuItem(title: "仅分享手动勾选的会话", action: #selector(handleSetModeAllowlist), keyEquivalent: "")
+        modeAllow.target = self
+        modeAllow.state = (curMode == "allowlist") ? .on : .off
+        shareSub.addItem(modeAllow)
+
+        shareSub.addItem(NSMenuItem.separator())
+
+        if localSessions.isEmpty {
+            shareSub.addItem(makeInfoItem("暂无扫描到的本地会话"))
+        } else {
+            for s in localSessions.prefix(16) {
+                let shortSid = String(s.external_session_id.prefix(8))
+                let sItem = NSMenuItem(
+                    title: "[\(s.provider_id)] \(s.title) (#\(shortSid))",
+                    action: #selector(handleToggleSessionShare(_:)),
+                    keyEquivalent: ""
+                )
+                sItem.target = self
+                sItem.state = s.shared ? .on : .off
+                sItem.representedObject = [
+                    "provider_id": s.provider_id,
+                    "external_session_id": s.external_session_id,
+                    "shared": !s.shared
+                ] as [String: Any]
+                shareSub.addItem(sItem)
+            }
+        }
+        shareRootItem.submenu = shareSub
+        menu.addItem(shareRootItem)
+
+        menu.addItem(NSMenuItem.separator())
+
+        let openPanel = NSMenuItem(title: "打开本地会话分享与状态面板", action: #selector(handleOpenPanel), keyEquivalent: "o")
         openPanel.target = self
         menu.addItem(openPanel)
 
@@ -294,6 +351,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let url = URL(string: "http://127.0.0.1:\(statusPort)") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    private func postSharePayload(_ payload: [String: Any]) {
+        guard let url = URL(string: "http://127.0.0.1:\(statusPort)/api/local/sessions/share"),
+              let body = try? JSONSerialization.data(withJSONObject: payload) else { return }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.httpBody = body
+        req.timeoutInterval = 4.0
+        URLSession.shared.dataTask(with: req) { [weak self] _, _, _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                self?.fetchStatus()
+            }
+        }.resume()
+    }
+
+    @objc private func handleSetModeAll() {
+        postSharePayload(["mode": "all"])
+    }
+
+    @objc private func handleSetModeAllowlist() {
+        postSharePayload(["mode": "allowlist"])
+    }
+
+    @objc private func handleToggleSessionShare(_ sender: NSMenuItem) {
+        guard let info = sender.representedObject as? [String: Any] else { return }
+        postSharePayload(info)
     }
 
     @objc private func handleRefreshProbe() {

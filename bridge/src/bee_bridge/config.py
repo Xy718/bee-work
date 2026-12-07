@@ -34,8 +34,38 @@ class BridgeConfig(BaseModel):
     local_status_port: int = 4519
     rpc_endpoints: dict[str, str] = Field(default_factory=dict)
     custom_providers: list[CustomProviderConfig] = Field(default_factory=list)
+    session_share_mode: str = "all"  # "all" (分享授权目录下全部，排除 hidden) | "allowlist" (仅分享 shared 列表)
+    shared_session_ids: list[str] = Field(default_factory=list)
+    hidden_session_ids: list[str] = Field(default_factory=list)
     heartbeat_interval_s: int = 15
     max_file_bytes: int = 512_000
+
+    def is_session_shared(self, provider_id: str, external_session_id: str) -> bool:
+        sid = (external_session_id or "").strip()
+        if not sid:
+            return False
+        scoped = f"{provider_id}:{sid}"
+        if self.session_share_mode == "allowlist":
+            return scoped in self.shared_session_ids or sid in self.shared_session_ids
+        return scoped not in self.hidden_session_ids and sid not in self.hidden_session_ids
+
+    def set_session_shared(self, provider_id: str, external_session_id: str, shared: bool) -> None:
+        sid = (external_session_id or "").strip()
+        if not sid:
+            return
+        scoped = f"{provider_id}:{sid}"
+        if self.session_share_mode == "allowlist":
+            if shared:
+                if scoped not in self.shared_session_ids and sid not in self.shared_session_ids:
+                    self.shared_session_ids.append(scoped)
+            else:
+                self.shared_session_ids = [x for x in self.shared_session_ids if x not in (scoped, sid)]
+        else:
+            if shared:
+                self.hidden_session_ids = [x for x in self.hidden_session_ids if x not in (scoped, sid)]
+            else:
+                if scoped not in self.hidden_session_ids and sid not in self.hidden_session_ids:
+                    self.hidden_session_ids.append(scoped)
 
 
 def load_config(path: Path = DEFAULT_CONFIG_PATH) -> BridgeConfig:
@@ -122,4 +152,5 @@ def serialize_config_summary(cfg: BridgeConfig) -> dict[str, Any]:
         "token_masked": mask_token(cfg.token) if cfg.token else "",
         "allowed_roots": cfg.allowed_roots,
         "local_status_port": cfg.local_status_port,
+        "session_share_mode": cfg.session_share_mode,
     }
