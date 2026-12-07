@@ -32,8 +32,8 @@ describe('web core helpers', () => {
     expect(floorDepthMeters(3)).toBe(4 * DEPTH_PER_LEVEL_M)
 
     const overview = hiveOverviewCamera(4)
-    expect(overview.camPos[1]).toBeGreaterThan(4.5)
-    expect(overview.camPos[2]).toBeGreaterThan(40)
+    expect(overview.camPos[1]).toBeGreaterThanOrEqual(4.8)
+    expect(overview.camPos[2]).toBeGreaterThan(35)
     expect(overview.target[0]).toBe(0)
     expect(overview.target[1]).toBeLessThan(0)
     expect(overview.target[2]).toBe(0)

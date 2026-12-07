@@ -50,7 +50,7 @@ const emit = defineEmits<{
 }>()
 
 const FOV = 42
-const CALLOUT_OPTICAL_BIAS_PX = 20
+const CALLOUT_OPTICAL_BIAS_PX = 24
 const containerRef = ref<HTMLElement | null>(null)
 const autoRotateEnabled = ref(true)
 const initialView = hiveOverviewCamera(Math.max(props.workspaces.length, 4), FOV)

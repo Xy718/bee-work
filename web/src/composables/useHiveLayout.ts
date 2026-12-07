@@ -23,21 +23,51 @@ export function hiveOverviewCamera(
   target: [number, number, number]
 } {
   const effectiveLevels = Math.max(floorCount, 1)
-  const topBoundY = SURFACE_Y + 1.4
-  const bottomBoundY = floorIndexToY(effectiveLevels) - 1.4
-  const midY = (topBoundY + bottomBoundY) * 0.5
-  const halfSpan = Math.max((topBoundY - bottomBoundY) * 0.5, 6.5)
+  const topY = SURFACE_Y
+  const bottomY = floorIndexToY(effectiveLevels) - 1.2
+  const outerRadius = 5.6
   const tanHalfFov = Math.tan((fovDeg * 0.5 * Math.PI) / 180)
-  const dist = Math.min(Math.max((halfSpan * 1.24) / tanHalfFov + 6.5, 24), 165)
+  // Fill ~92% of viewport height (~4% top margin, ~4% bottom margin across full 360 rotation)
+  const desiredNdc = 0.92
+  const pitchRad = 0.25
+  const minCamY = 4.8
 
-  // Keep camera above B1 (y = 0) so B1 sits cleanly near the top of the frame with its upper deck visible
-  const camY = Math.max(midY + dist * 0.3, 4.8)
-  const dy = camY - midY
-  const horizDist = Math.sqrt(Math.max(dist * dist - dy * dy, 144))
+  let targetY = (topY + bottomY) * 0.5
+  let dist = Math.max(((topY - bottomY) * 0.5) / (tanHalfFov * desiredNdc), 15)
+
+  for (let iter = 0; iter < 12; iter++) {
+    const camY = Math.max(targetY + dist * Math.sin(pitchRad), minCamY)
+    const dy = camY - targetY
+    if (dy > dist * 0.62) {
+      dist = dy / 0.62
+    }
+    const horizDist = Math.sqrt(Math.max(dist * dist - dy * dy, 64))
+    const len = Math.hypot(horizDist, dy)
+    const sinP = dy / len
+    const cosP = horizDist / len
+
+    const projectNdcY = (r: number, y: number): number => {
+      const depth = (horizDist - r) * cosP + (camY - y) * sinP
+      const yCam = (horizDist - r) * sinP + (y - camY) * cosP
+      return yCam / (depth * tanHalfFov)
+    }
+
+    const maxTop = Math.max(projectNdcY(outerRadius, topY), projectNdcY(-outerRadius, topY))
+    const minBot = Math.min(projectNdcY(outerRadius, bottomY), projectNdcY(-outerRadius, bottomY))
+    const midNdc = (maxTop + minBot) * 0.5
+    const spanNdc = (maxTop - minBot) * 0.5
+
+    targetY += midNdc * dist * tanHalfFov * 0.85
+    dist = Math.min(Math.max(dist * (spanNdc / desiredNdc), 15), 165)
+  }
+
+  const camY = Math.max(targetY + dist * Math.sin(pitchRad), minCamY)
+  const dy = camY - targetY
+  const horizDist = Math.sqrt(Math.max(dist * dist - dy * dy, 64))
   const azimuth = 0.36
 
   return {
     camPos: [horizDist * Math.sin(azimuth), camY, horizDist * Math.cos(azimuth)],
-    target: [0, midY, 0],
+    target: [0, targetY, 0],
   }
 }
