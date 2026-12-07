@@ -526,7 +526,9 @@ struct FlatButton: View {
                 }
                 Text(title)
                     .font(.system(size: compact ? 11 : 12, weight: .medium))
+                    .lineLimit(1)
             }
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundColor(
                 primary
                     ? Color.black.opacity(0.92)
@@ -555,6 +557,8 @@ struct FlatTag: View {
     var body: some View {
         Text(text)
             .font(.system(size: 10, weight: .medium, design: .monospaced))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
             .foregroundColor(accent ? FlatTheme.amberBright : FlatTheme.textSecondary)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
@@ -588,6 +592,8 @@ struct FlatModeTabs: View {
         } label: {
             Text(label)
                 .font(.system(size: 11, weight: active ? .medium : .regular))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundColor(active ? FlatTheme.amberBright : FlatTheme.textMuted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 4)
@@ -1396,6 +1402,8 @@ struct BridgeConsoleWindowView: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 11, weight: active ? .medium : .regular, design: .monospaced))
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 .foregroundColor(active ? FlatTheme.amberBright : FlatTheme.textMuted)
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
@@ -1426,7 +1434,7 @@ private struct FlatSessionRow: View {
     var body: some View {
         HStack(spacing: 12) {
             FlatTag(text: item.provider_id, accent: item.shared)
-                .frame(width: 76, alignment: .leading)
+                .frame(minWidth: 92, alignment: .leading)
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 8) {
@@ -1437,6 +1445,8 @@ private struct FlatSessionRow: View {
                     Text("#\(String(item.external_session_id.prefix(8)))")
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundColor(FlatTheme.textMuted)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
                 }
 
                 Text(compactPath(item.working_dir))
@@ -1477,9 +1487,11 @@ private struct FlatSkillRow: View {
                     Text(item.name)
                         .font(.system(size: 12.5, weight: .medium))
                         .foregroundColor(item.shared ? FlatTheme.textPrimary : FlatTheme.textSecondary)
+                        .lineLimit(1)
                     Text(item.slug)
                         .font(.system(size: 10.5, design: .monospaced))
                         .foregroundColor(FlatTheme.textMuted)
+                        .lineLimit(1)
                     ForEach(item.scopes ?? [], id: \.self) { sc in
                         FlatTag(text: sc, accent: item.shared)
                     }
