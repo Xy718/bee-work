@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.beework.bridge</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/Users/your-user/workspace/bee-work/bridge/.venv/bin/bee-bridge</string>
+        <string>run</string>
+    </array>
+    <key>WorkingDirectory</key>
+    <string>/Users/your-user/workspace/bee-work/bridge</string>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>/Users/your-user/.bee-work/logs/bridge.stdout.log</string>
+    <key>StandardErrorPath</key>
+    <string>/Users/your-user/.bee-work/logs/bridge.stderr.log</string>
+</dict>
+</plist>
