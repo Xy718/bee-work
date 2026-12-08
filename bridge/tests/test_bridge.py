@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from bee_bridge.client import build_ws_target
-from bee_bridge.config import BridgeConfig, CustomProviderConfig
+from bee_bridge.config import BridgeConfig, CustomProviderConfig, build_enhanced_env
 from bee_bridge.drivers.external_worker import RegisteredExternalWorker, external_worker_registry
 from bee_bridge.providers.antigravity import parse_agy_stream_line
 from bee_bridge.providers.claude import parse_claude_stream_line
@@ -214,3 +214,15 @@ async def test_cli_install_background_job_and_auto_reprobe(tmp_path: Path):
             assert reprobed["count"] >= 1
     finally:
         await srv.stop()
+
+
+def test_build_enhanced_env_strips_dead_local_proxy():
+    env = build_enhanced_env(
+        extra_env={
+            "HTTP_PROXY": "http://127.0.0.1:59997",
+            "HTTPS_PROXY": "http://127.0.0.1:59997",
+        },
+        auto_system_proxy=False,
+    )
+    assert env.get("HTTP_PROXY") != "http://127.0.0.1:59997"
+    assert env.get("HTTPS_PROXY") != "http://127.0.0.1:59997"

@@ -3,8 +3,13 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
+import socket
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
@@ -117,16 +122,106 @@ def save_config(cfg: BridgeConfig, path: Path = DEFAULT_CONFIG_PATH) -> Path:
     return path
 
 
+_PROXY_ENV_KEYS = (
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "http_proxy",
+    "https_proxy",
+    "all_proxy",
+)
+
+
+def _is_local_proxy_alive(proxy_url: str) -> bool:
+    raw = (proxy_url or "").strip()
+    if not raw:
+        return False
+    parsed = urlparse(raw if "://" in raw else f"http://{raw}")
+    host = (parsed.hostname or "").lower()
+    port = parsed.port
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return True
+    if not port:
+        return False
+    try:
+        with socket.create_connection((host, port), timeout=0.08):
+            return True
+    except OSError:
+        return False
+
+
+def _detect_macos_system_proxy() -> dict[str, str]:
+    if sys.platform != "darwin":
+        return {}
+    try:
+        res = subprocess.run(
+            ["/usr/sbin/scutil", "--proxy"],
+            capture_output=True,
+            text=True,
+            timeout=0.5,
+            check=False,
+        )
+        if res.returncode != 0:
+            return {}
+        kv: dict[str, str] = {}
+        for line in res.stdout.splitlines():
+            m = re.match(r"^\s*([A-Za-z0-9_]+)\s*:\s*(.+?)\s*$", line)
+            if m:
+                kv[m.group(1)] = m.group(2)
+
+        out: dict[str, str] = {}
+        if kv.get("HTTPEnable") == "1" and kv.get("HTTPProxy") and kv.get("HTTPPort"):
+            http_url = f"http://{kv['HTTPProxy']}:{kv['HTTPPort']}"
+            if _is_local_proxy_alive(http_url):
+                out["HTTP_PROXY"] = http_url
+                out["http_proxy"] = http_url
+        if kv.get("HTTPSEnable") == "1" and kv.get("HTTPSProxy") and kv.get("HTTPSPort"):
+            https_url = f"http://{kv['HTTPSProxy']}:{kv['HTTPSPort']}"
+            if _is_local_proxy_alive(https_url):
+                out["HTTPS_PROXY"] = https_url
+                out["https_proxy"] = https_url
+                out.setdefault("HTTP_PROXY", https_url)
+                out.setdefault("http_proxy", https_url)
+        if not out and kv.get("SOCKSEnable") == "1" and kv.get("SOCKSProxy") and kv.get("SOCKSPort"):
+            socks_url = f"socks5h://{kv['SOCKSProxy']}:{kv['SOCKSPort']}"
+            if _is_local_proxy_alive(socks_url):
+                out["ALL_PROXY"] = socks_url
+                out["all_proxy"] = socks_url
+        return out
+    except Exception:
+        return {}
+
+
 def build_enhanced_env(
     extra_paths: list[str] | None = None,
     extra_env: dict[str, str] | None = None,
+    *,
+    auto_system_proxy: bool = True,
 ) -> dict[str, str]:
-    """为 launchd / 非交互后台进程构建完整 PATH 与环境，并清理嵌套 CLI 冲突变量。"""
+    """为 launchd / 非交互后台进程构建完整 PATH 与环境，清理失效本地代理并自动同步系统代理。"""
     env = os.environ.copy()
     env.pop("CLAUDECODE", None)
     if extra_env:
         for k, v in extra_env.items():
             env[str(k)] = str(v)
+
+    # 自动剔除指向本机已关闭端口的陈旧代理变量（例如残留的 127.0.0.1:17890）
+    for pkey in _PROXY_ENV_KEYS:
+        pval = env.get(pkey)
+        if pval and not _is_local_proxy_alive(pval):
+            env.pop(pkey, None)
+
+    # 若未配置存活代理，在 macOS 下自动读取当前生效的系统代理（如 Clash/Mihomo 实时端口）
+    has_live_proxy = any(env.get(k) for k in _PROXY_ENV_KEYS)
+    if auto_system_proxy and not has_live_proxy:
+        detected = _detect_macos_system_proxy()
+        if detected:
+            env.update(detected)
+
+    if any(env.get(k) for k in _PROXY_ENV_KEYS):
+        no_proxy = env.get("NO_PROXY") or env.get("no_proxy") or "127.0.0.1,localhost"
+        env["NO_PROXY"] = no_proxy
+        env["no_proxy"] = no_proxy
 
     home = str(Path.home())
     candidates: list[str] = [

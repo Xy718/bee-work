@@ -525,12 +525,22 @@ final class BridgeStore: ObservableObject {
     }
 
     func reloadLogs() {
-        let fileName = (logKind == "out") ? "bridge.out.log" : "bridge.err.log"
-        let logURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".bee-work/logs/\(fileName)")
+        let candidates = (logKind == "out")
+            ? ["bridge.stdout.log", "bridge.out.log"]
+            : ["bridge.stderr.log", "bridge.err.log"]
+        let logsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".bee-work/logs")
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            guard let data = try? Data(contentsOf: logURL), !data.isEmpty else {
-                DispatchQueue.main.async { self?.logText = "暂无日志记录 (\(fileName))" }
+            var chosenData: Data?
+            for name in candidates {
+                let candidateURL = logsDir.appendingPathComponent(name)
+                if let d = try? Data(contentsOf: candidateURL), !d.isEmpty {
+                    chosenData = d
+                    break
+                }
+            }
+            guard let data = chosenData else {
+                DispatchQueue.main.async { self?.logText = "暂无日志记录" }
                 return
             }
             let slice = data.count > 48_000 ? data.suffix(48_000) : data
