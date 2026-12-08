@@ -12,6 +12,7 @@ import {
   Clock,
   Copy,
   FileText,
+  Folder,
   FolderOpen,
   Hexagon,
   LayoutGrid,
@@ -213,6 +214,10 @@ const showAdvancedPrompt = ref(false)
 const aggregatedProviders = ref<AggregatedProviderOption[]>([])
 const discoveredSessions = ref<DiscoveredSessionItem[]>([])
 const loadingSessions = ref(false)
+const newDirBrowserOpen = ref(false)
+const loadingNewDirs = ref(false)
+const newBrowsedPath = ref('')
+const newBrowsedDirs = ref<Array<{ name: string; path: string; is_dir: boolean }>>([])
 
 const newAgent = ref({
   slug: '',
@@ -242,24 +247,23 @@ const filteredMountSessions = computed(() => {
   return discoveredSessions.value.filter((s) => s.provider_id === mountProviderFilter.value)
 })
 
-const readyNewProviders = computed(() =>
-  aggregatedProviders.value.filter((p) => p.available && p.targets.length > 0),
+const selectedNewDevice = computed(
+  () => devices.value.find((d) => d.id === newAgent.value.device_id) || null,
 )
 
-const candidateAllowedRoots = computed(() => {
-  const roots = new Set<string>()
-  const prov = aggregatedProviders.value.find((p) => p.provider_id === newAgent.value.provider_id)
-  for (const t of prov?.targets || []) {
-    for (const r of t.allowed_roots || []) roots.add(r)
-  }
-  if (roots.size === 0) {
-    for (const d of devices.value) {
-      if (d.status === 'online') {
-        for (const r of d.allowed_roots || []) roots.add(r)
-      }
-    }
-  }
-  return Array.from(roots)
+const selectedNewDeviceProviders = computed(
+  () => selectedNewDevice.value?.providers_report || [],
+)
+
+const candidateAllowedRoots = computed(() => selectedNewDevice.value?.allowed_roots || [])
+
+const canBrowseNewParentDir = computed(() => {
+  const cur = newBrowsedPath.value.replace(/\/+$/, '')
+  if (!cur) return false
+  return candidateAllowedRoots.value.some((r) => {
+    const rc = r.replace(/\/+$/, '')
+    return cur.startsWith(rc + '/') && cur.length > rc.length
+  })
 })
 
 const parentBrowsePath = computed(() => {
@@ -347,21 +351,68 @@ async function refreshMountSessions() {
 }
 
 function syncNewModeTargetDevice() {
-  const prov = aggregatedProviders.value.find((p) => p.provider_id === newAgent.value.provider_id)
-  const target = prov?.targets?.[0]
-  if (target) {
-    newAgent.value.device_id = target.device_id
-    if (!newAgent.value.working_dir && target.allowed_roots?.[0]) {
-      newAgent.value.working_dir = target.allowed_roots[0]
-    }
-  } else {
-    const firstOnline = devices.value.find((d) => d.status === 'online') || devices.value[0]
-    if (firstOnline) {
-      newAgent.value.device_id = firstOnline.id
-      if (!newAgent.value.working_dir && firstOnline.allowed_roots?.[0]) {
-        newAgent.value.working_dir = firstOnline.allowed_roots[0]
-      }
-    }
+  let dev = devices.value.find((d) => d.id === newAgent.value.device_id && d.status === 'online')
+  if (!dev) {
+    dev = devices.value.find((d) => d.status === 'online') || devices.value[0]
+  }
+  if (!dev) return
+  newAgent.value.device_id = dev.id
+  const curProv = dev.providers_report.find(
+    (p) => p.provider_id === newAgent.value.provider_id && p.available,
+  )
+  if (!curProv) {
+    const firstReady = dev.providers_report.find((p) => p.available) || dev.providers_report[0]
+    if (firstReady) newAgent.value.provider_id = firstReady.provider_id
+  }
+  if (!newAgent.value.working_dir || !dev.allowed_roots.some((r) => newAgent.value.working_dir.startsWith(r))) {
+    newAgent.value.working_dir = dev.allowed_roots?.[0] || ''
+  }
+  onWorkingDirInput()
+}
+
+function onNewDeviceSelectChange() {
+  const dev = selectedNewDevice.value
+  if (!dev) return
+  const curProv = dev.providers_report.find(
+    (p) => p.provider_id === newAgent.value.provider_id && p.available,
+  )
+  if (!curProv) {
+    const firstReady = dev.providers_report.find((p) => p.available) || dev.providers_report[0]
+    if (firstReady) newAgent.value.provider_id = firstReady.provider_id
+  }
+  newAgent.value.working_dir = dev.allowed_roots?.[0] || ''
+  newDirBrowserOpen.value = false
+  newBrowsedDirs.value = []
+  const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
+  newAgent.value.slug = makeUniqueSlug(base)
+  newAgent.value.display_name = `${newAgent.value.provider_id} (${base})`
+}
+
+async function browseNewAgentDir(targetPath?: string) {
+  if (!newAgent.value.device_id) return
+  const queryPath = targetPath ?? (newAgent.value.working_dir.trim() || candidateAllowedRoots.value[0] || '')
+  if (!queryPath) return
+  newDirBrowserOpen.value = true
+  loadingNewDirs.value = true
+  try {
+    const { data } = await api.get(`/devices/${newAgent.value.device_id}/dirs`, {
+      params: { path: queryPath },
+    })
+    newBrowsedPath.value = data.path || queryPath
+    newBrowsedDirs.value = data.directories || []
+    newAgent.value.working_dir = newBrowsedPath.value
+    const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
+    newAgent.value.slug = makeUniqueSlug(base)
+  } finally {
+    loadingNewDirs.value = false
+  }
+}
+
+function browseNewParentDir() {
+  const cur = newBrowsedPath.value.replace(/\/+$/, '')
+  const idx = cur.lastIndexOf('/')
+  if (idx > 0) {
+    browseNewAgentDir(cur.slice(0, idx))
   }
 }
 
@@ -403,7 +454,10 @@ watch(
   () => newAgent.value.provider_id,
   () => {
     if (mountMode.value === 'new') {
-      syncNewModeTargetDevice()
+      const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
+      if (newAgent.value.display_name) {
+        newAgent.value.display_name = `${newAgent.value.provider_id} (${base})`
+      }
     }
   },
 )
@@ -551,6 +605,7 @@ function openCreateAt(coord: { q: number; r: number }) {
   mountMode.value = 'existing'
   mountProviderFilter.value = ''
   showAdvancedPrompt.value = false
+  newDirBrowserOpen.value = false
 
   newAgent.value = {
     slug: makeUniqueSlug(dirBasename(defaultRoot) || provId),
@@ -1438,6 +1493,12 @@ onUnmounted(() => {
                       <span class="text-[10px] font-mono px-1 rounded bg-zinc-900 border border-zinc-800 text-amber-400 shrink-0">
                         {{ item.provider_id }}
                       </span>
+                      <span
+                        v-if="item.device_name"
+                        class="text-[10px] font-mono px-1 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 shrink-0"
+                      >
+                        {{ item.device_name }}
+                      </span>
                       <span class="font-medium truncate">{{ item.title }}</span>
                     </div>
                     <span class="text-[10px] font-mono text-zinc-500 shrink-0">
@@ -1472,24 +1533,62 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <!-- Mode B: New Session (Pick Agent + Working Dir only) -->
+          <!-- Mode B: New Session on Specified Device + Specified Agent -->
           <template v-else>
-            <div class="space-y-1">
-              <Label class="text-xs">Agent</Label>
-              <select
-                v-model="newAgent.provider_id"
-                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-              >
-                <option v-for="p in readyNewProviders" :key="p.provider_id" :value="p.provider_id">
-                  {{ p.display_name }}
-                </option>
-                <option v-if="readyNewProviders.length === 0" value="claude">Claude</option>
-                <option v-if="readyNewProviders.length === 0" value="codex">Codex</option>
-              </select>
+            <div class="grid grid-cols-2 gap-2.5">
+              <div class="space-y-1">
+                <Label class="text-xs">目标设备</Label>
+                <select
+                  v-model="newAgent.device_id"
+                  class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+                  @change="onNewDeviceSelectChange"
+                >
+                  <option
+                    v-for="dev in devices"
+                    :key="dev.id"
+                    :value="dev.id"
+                    :disabled="dev.status !== 'online'"
+                  >
+                    {{ dev.name }} ({{ dev.status === 'online' ? '在线' : '离线' }})
+                  </option>
+                </select>
+              </div>
+
+              <div class="space-y-1">
+                <Label class="text-xs">Agent 通道</Label>
+                <select
+                  v-model="newAgent.provider_id"
+                  class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+                >
+                  <option
+                    v-for="p in selectedNewDeviceProviders"
+                    :key="p.provider_id"
+                    :value="p.provider_id"
+                    :disabled="!p.available"
+                  >
+                    {{ p.display_name }} ({{ p.available ? '就绪' : '待机' }})
+                  </option>
+                  <option v-if="selectedNewDeviceProviders.length === 0" value="claude">Claude</option>
+                  <option v-if="selectedNewDeviceProviders.length === 0" value="codex">Codex</option>
+                  <option v-if="selectedNewDeviceProviders.length === 0" value="antigravity">Antigravity</option>
+                </select>
+              </div>
             </div>
 
             <div class="space-y-1.5">
-              <Label class="text-xs">工作目录</Label>
+              <div class="flex items-center justify-between">
+                <Label class="text-xs">设备工作目录</Label>
+                <button
+                  v-if="newAgent.device_id"
+                  type="button"
+                  class="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                  @click="newDirBrowserOpen ? (newDirBrowserOpen = false) : browseNewAgentDir()"
+                >
+                  <FolderOpen class="w-3 h-3" />
+                  {{ newDirBrowserOpen ? '收起目录浏览' : '浏览设备目录' }}
+                </button>
+              </div>
+
               <Input
                 v-model="newAgent.working_dir"
                 placeholder="/Users/you/workspace/project"
@@ -1504,10 +1603,44 @@ onUnmounted(() => {
                   class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
                   @click="
                     newAgent.working_dir = root;
-                    onWorkingDirInput()
+                    onWorkingDirInput();
+                    if (newDirBrowserOpen) browseNewAgentDir(root)
                   "
                 >
                   {{ root }}
+                </button>
+              </div>
+
+              <div
+                v-if="newDirBrowserOpen"
+                class="rounded-md border border-zinc-800 bg-zinc-950/80 divide-y divide-zinc-800/70 max-h-36 overflow-y-auto"
+              >
+                <div class="px-2.5 py-1.5 flex items-center justify-between text-[11px] font-mono text-zinc-400 bg-zinc-900/50">
+                  <span class="truncate">{{ newBrowsedPath }}</span>
+                  <button
+                    v-if="canBrowseNewParentDir"
+                    type="button"
+                    class="text-amber-400 hover:text-amber-300 inline-flex items-center gap-0.5 shrink-0 ml-2"
+                    @click="browseNewParentDir"
+                  >
+                    <ArrowUp class="w-3 h-3" />
+                    上级
+                  </button>
+                </div>
+
+                <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">正在读取远程目录...</div>
+                <div v-else-if="newBrowsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
+                  当前目录下无子文件夹（已选中当前目录）
+                </div>
+                <button
+                  v-for="d in newBrowsedDirs"
+                  :key="d.path"
+                  type="button"
+                  class="w-full text-left px-2.5 py-1.5 hover:bg-zinc-900 flex items-center gap-2 font-mono text-[11px] text-zinc-300"
+                  @click="browseNewAgentDir(d.path)"
+                >
+                  <Folder class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span class="truncate">{{ d.name }}</span>
                 </button>
               </div>
             </div>

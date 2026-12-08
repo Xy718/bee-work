@@ -1,7 +1,18 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowRight, FolderOpen, GitBranch, Hexagon, Plus, Radio, RefreshCw, Search } from 'lucide-vue-next'
+import {
+  ArrowRight,
+  ArrowUp,
+  Folder,
+  FolderOpen,
+  GitBranch,
+  Hexagon,
+  Plus,
+  Radio,
+  RefreshCw,
+  Search,
+} from 'lucide-vue-next'
 import { api } from '@/services/api'
 import { floorCode } from '@/composables/useHiveLayout'
 import { spiralLayout } from '@/composables/useHexLayout'
@@ -33,6 +44,26 @@ interface AggregatedProviderItem {
   available: boolean
 }
 
+interface DeviceProviderReport {
+  provider_id: string
+  display_name: string
+  available: boolean
+}
+
+interface BridgeDeviceItem {
+  id: string
+  name: string
+  status: string
+  allowed_roots: string[]
+  providers_report: DeviceProviderReport[]
+}
+
+interface RemoteDirEntry {
+  name: string
+  path: string
+  is_dir: boolean
+}
+
 interface WorkspaceFloorItem {
   id: string
   slug: string
@@ -53,29 +84,51 @@ const router = useRouter()
 const loading = ref(false)
 const onlineNodes = ref(0)
 const providers = ref<AggregatedProviderItem[]>([])
+const devices = ref<BridgeDeviceItem[]>([])
 const sessions = ref<SharedSessionItem[]>([])
 const workspaces = ref<WorkspaceFloorItem[]>([])
 
 const activeProvider = ref('')
+const activeDeviceId = ref('')
 const keyword = ref('')
 
-// Quick mount into floor dialog
+// Quick mount existing session into floor dialog
 const mountDialogOpen = ref(false)
 const targetSession = ref<SharedSessionItem | null>(null)
 const targetWorkspaceId = ref('')
 const targetSlug = ref('')
 const mountError = ref('')
 
+// Create brand-new worker session on specified Device + specified Agent
+const createDialogOpen = ref(false)
+const creating = ref(false)
+const createError = ref('')
+const newDeviceId = ref('')
+const newProviderId = ref('')
+const newWorkingDir = ref('')
+const newWorkspaceId = ref('')
+const newSlug = ref('')
+const newDisplayName = ref('')
+const newInitialPrompt = ref('')
+
+// Remote directory browser inside Create dialog
+const dirBrowserOpen = ref(false)
+const loadingDirs = ref(false)
+const browsedCurrentPath = ref('')
+const browsedDirs = ref<RemoteDirEntry[]>([])
+
 async function loadPool() {
   loading.value = true
   try {
-    const [sessResp, wsResp] = await Promise.all([
+    const [sessResp, wsResp, devResp] = await Promise.all([
       api.get('/sessions', { params: { limit: 60 } }),
       api.get('/workspaces'),
+      api.get('/devices'),
     ])
     onlineNodes.value = sessResp.data.online_nodes ?? 0
     providers.value = sessResp.data.providers || []
     sessions.value = sessResp.data.items || []
+    devices.value = devResp.data.items || []
 
     const rawWs: WorkspaceFloorItem[] = wsResp.data.items || []
     rawWs.sort((a, b) => {
@@ -87,25 +140,52 @@ async function loadPool() {
     if (!targetWorkspaceId.value && rawWs.length > 0) {
       targetWorkspaceId.value = rawWs[0].id
     }
+    if (!newWorkspaceId.value && rawWs.length > 0) {
+      newWorkspaceId.value = rawWs[0].id
+    }
   } finally {
     loading.value = false
   }
 }
 
+const onlineDevices = computed(() => devices.value.filter((d) => d.status === 'online'))
+
+const selectedCreateDevice = computed(
+  () => devices.value.find((d) => d.id === newDeviceId.value) || null,
+)
+
+const selectedDeviceProviders = computed(
+  () => selectedCreateDevice.value?.providers_report || [],
+)
+
+const selectedDeviceRoots = computed(
+  () => selectedCreateDevice.value?.allowed_roots || [],
+)
+
+const canBrowseParentDir = computed(() => {
+  const cur = browsedCurrentPath.value.replace(/\/+$/, '')
+  if (!cur) return false
+  return selectedDeviceRoots.value.some((r) => {
+    const rootClean = r.replace(/\/+$/, '')
+    return cur.startsWith(rootClean + '/') && cur.length > rootClean.length
+  })
+})
+
 const filteredSessions = computed(() => {
   const kw = keyword.value.trim().toLowerCase()
   return sessions.value.filter((s) => {
     if (activeProvider.value && s.provider_id !== activeProvider.value) return false
+    if (activeDeviceId.value && s.device_id !== activeDeviceId.value) return false
     if (!kw) return true
     return (
       s.title.toLowerCase().includes(kw) ||
       s.working_dir.toLowerCase().includes(kw) ||
+      s.device_name.toLowerCase().includes(kw) ||
       s.external_session_id.toLowerCase().includes(kw)
     )
   })
 })
 
-// Map external_session_id -> list of mounted Hive floors
 const mountedMap = computed(() => {
   const map: Record<string, Array<{ workspaceId: string; floorLabel: string; slug: string }>> = {}
   workspaces.value.forEach((ws, idx) => {
@@ -165,6 +245,126 @@ function pickNextEmptyHex(wsId: string): { q: number; r: number } {
   return { q: 1, r: 0 }
 }
 
+function openCreateDialog() {
+  createError.value = ''
+  dirBrowserOpen.value = false
+  newInitialPrompt.value = ''
+  newDisplayName.value = ''
+
+  const firstDev = onlineDevices.value[0] || devices.value[0] || null
+  newDeviceId.value = firstDev?.id || ''
+  const readyProv =
+    firstDev?.providers_report.find((p) => p.available) || firstDev?.providers_report[0]
+  newProviderId.value = readyProv?.provider_id || 'claude'
+  newWorkingDir.value = firstDev?.allowed_roots?.[0] || ''
+  if (!newWorkspaceId.value && workspaces.value.length > 0) {
+    newWorkspaceId.value = workspaces.value[0].id
+  }
+  refreshSuggestedCreateSlug()
+  createDialogOpen.value = true
+}
+
+function onCreateDeviceChange() {
+  const dev = selectedCreateDevice.value
+  if (!dev) return
+  const currentAvail = dev.providers_report.find(
+    (p) => p.provider_id === newProviderId.value && p.available,
+  )
+  if (!currentAvail) {
+    const firstReady = dev.providers_report.find((p) => p.available) || dev.providers_report[0]
+    if (firstReady) newProviderId.value = firstReady.provider_id
+  }
+  newWorkingDir.value = dev.allowed_roots?.[0] || ''
+  dirBrowserOpen.value = false
+  browsedDirs.value = []
+  refreshSuggestedCreateSlug()
+}
+
+function refreshSuggestedCreateSlug() {
+  const base = dirBasename(newWorkingDir.value) || newProviderId.value || 'worker'
+  newSlug.value = suggestSlugForWorkspace(newWorkspaceId.value, base)
+}
+
+async function browseDeviceDir(targetPath?: string) {
+  if (!newDeviceId.value) return
+  const pathToQuery = targetPath ?? (newWorkingDir.value.trim() || selectedDeviceRoots.value[0] || '')
+  if (!pathToQuery) return
+  dirBrowserOpen.value = true
+  loadingDirs.value = true
+  createError.value = ''
+  try {
+    const { data } = await api.get(`/devices/${newDeviceId.value}/dirs`, {
+      params: { path: pathToQuery },
+    })
+    browsedCurrentPath.value = data.path || pathToQuery
+    browsedDirs.value = data.directories || []
+    newWorkingDir.value = browsedCurrentPath.value
+    refreshSuggestedCreateSlug()
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    createError.value = msg || '读取设备目录失败'
+  } finally {
+    loadingDirs.value = false
+  }
+}
+
+function browseParentDir() {
+  const cur = browsedCurrentPath.value.replace(/\/+$/, '')
+  const idx = cur.lastIndexOf('/')
+  if (idx > 0) {
+    browseDeviceDir(cur.slice(0, idx))
+  }
+}
+
+async function submitCreateWorker() {
+  if (!newDeviceId.value || !newProviderId.value || !newSlug.value.trim()) return
+  creating.value = true
+  createError.value = ''
+  try {
+    let wsId = newWorkspaceId.value
+    if (!wsId) {
+      const { data: createdWs } = await api.post('/workspaces', {
+        name: 'B1 主工作层',
+        slug: `b1-${Date.now().toString(36)}`,
+        description: '',
+      })
+      wsId = createdWs.id
+    }
+
+    const slug = newSlug.value.trim()
+    const coord = pickNextEmptyHex(wsId)
+    const baseLabel = dirBasename(newWorkingDir.value) || slug
+    const dispName = newDisplayName.value.trim() || `${newProviderId.value} (${baseLabel})`
+
+    await api.post(`/workspaces/${wsId}/agents`, {
+      slug,
+      display_name: dispName,
+      device_id: newDeviceId.value,
+      provider_id: newProviderId.value,
+      external_session_id: null,
+      working_dir: newWorkingDir.value.trim(),
+      is_coordinator: (workspaces.value.find((w) => w.id === wsId)?.agents.length ?? 0) === 0,
+      hex_q: coord.q,
+      hex_r: coord.r,
+    })
+
+    const prompt = newInitialPrompt.value.trim()
+    if (prompt) {
+      await api.post(`/workspaces/${wsId}/chat`, {
+        content: `@${slug} ${prompt}`,
+      })
+    }
+
+    createDialogOpen.value = false
+    await router.push(`/workspaces/${wsId}`)
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    createError.value = msg || '创建工蜂失败'
+  } finally {
+    creating.value = false
+  }
+}
+
 function openMountToFloor(item: SharedSessionItem) {
   targetSession.value = item
   mountError.value = ''
@@ -215,29 +415,38 @@ onMounted(loadPool)
 
 <template>
   <div class="max-w-5xl mx-auto w-full p-6 space-y-5">
-    <!-- Top Header & Filters -->
+    <!-- Top Header & Actions -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
         <h1 class="text-lg font-semibold tracking-tight text-zinc-100">工蜂</h1>
         <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ sessions.length }} 可用
+          {{ sessions.length }} 已共享
         </span>
       </div>
 
       <div class="flex items-center gap-2">
-        <div class="relative w-56">
+        <div class="relative w-52">
           <Search class="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <Input v-model="keyword" placeholder="搜索工蜂或目录" class="h-8 pl-8 text-xs" />
+          <Input v-model="keyword" placeholder="搜索工蜂、设备或目录" class="h-8 pl-8 text-xs" />
         </div>
         <Button variant="outline" size="sm" :disabled="loading" class="h-8 text-xs gap-1.5" @click="loadPool">
           <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
           刷新
         </Button>
+        <Button
+          size="sm"
+          class="h-8 text-xs gap-1.5"
+          :disabled="onlineDevices.length === 0"
+          @click="openCreateDialog"
+        >
+          <Plus class="w-3.5 h-3.5" />
+          新建工蜂
+        </Button>
       </div>
     </div>
 
-    <!-- Provider Filter Pills -->
-    <div v-if="providers.length > 0" class="flex flex-wrap items-center gap-1.5">
+    <!-- Provider & Device Filter Pills -->
+    <div v-if="providers.length > 0 || onlineDevices.length > 1" class="flex flex-wrap items-center gap-1.5">
       <button
         type="button"
         class="px-2.5 py-1 rounded-md text-xs font-medium border transition-colors"
@@ -248,7 +457,7 @@ onMounted(loadPool)
         "
         @click="activeProvider = ''"
       >
-        全部
+        全部通道
       </button>
       <button
         v-for="p in providers"
@@ -264,6 +473,36 @@ onMounted(loadPool)
       >
         {{ p.display_name }}
       </button>
+
+      <template v-if="onlineDevices.length > 1">
+        <span class="mx-1 h-3.5 w-px bg-zinc-800" />
+        <button
+          type="button"
+          class="px-2.5 py-1 rounded-md text-xs font-mono border transition-colors"
+          :class="
+            activeDeviceId === ''
+              ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+              : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
+          "
+          @click="activeDeviceId = ''"
+        >
+          全部设备
+        </button>
+        <button
+          v-for="d in onlineDevices"
+          :key="d.id"
+          type="button"
+          class="px-2.5 py-1 rounded-md text-xs font-mono border transition-colors"
+          :class="
+            activeDeviceId === d.id
+              ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+              : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
+          "
+          @click="activeDeviceId = d.id"
+        >
+          {{ d.name }}
+        </button>
+      </template>
     </div>
 
     <!-- Offline / Empty States -->
@@ -281,9 +520,15 @@ onMounted(loadPool)
 
     <div
       v-else-if="filteredSessions.length === 0 && !loading"
-      class="rounded-lg border border-dashed border-zinc-800 p-10 text-center text-xs text-zinc-500"
+      class="rounded-lg border border-dashed border-zinc-800 p-10 text-center space-y-3"
     >
-      暂无允许分享的会话（可在电脑状态栏 Bee 图标的「分享会话权限」中勾选开放）
+      <div class="text-xs text-zinc-500">
+        暂无匹配的已共享会话，可直接点击右上角「新建工蜂」在指定设备上创建新会话
+      </div>
+      <Button v-if="onlineDevices.length > 0" size="sm" class="h-8 text-xs gap-1.5" @click="openCreateDialog">
+        <Plus class="w-3.5 h-3.5" />
+        新建工蜂
+      </Button>
     </div>
 
     <!-- Shared Sessions List -->
@@ -297,6 +542,9 @@ onMounted(loadPool)
           <div class="flex items-center gap-2 flex-wrap">
             <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-amber-400">
               {{ item.provider_id }}
+            </span>
+            <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+              {{ item.device_name }}
             </span>
             <span class="text-sm font-medium text-zinc-100 truncate max-w-xl">
               {{ item.title }}
@@ -316,7 +564,6 @@ onMounted(loadPool)
               {{ item.git_branch }}
             </span>
             <span>{{ formatTime(item.updated_at) }}</span>
-            <span class="text-zinc-600">{{ item.device_name }}</span>
           </div>
         </div>
 
@@ -348,6 +595,178 @@ onMounted(loadPool)
       </div>
     </div>
 
+    <!-- Create Brand-New Worker Session on Specified Device + Specified Agent -->
+    <Dialog v-model:open="createDialogOpen">
+      <DialogContent class="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle>新建工蜂</DialogTitle>
+        </DialogHeader>
+
+        <div class="grid gap-3 py-1 text-xs">
+          <!-- 1. Specify Device + Specify Agent -->
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <Label class="text-xs">目标设备</Label>
+              <select
+                v-model="newDeviceId"
+                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+                @change="onCreateDeviceChange"
+              >
+                <option
+                  v-for="dev in devices"
+                  :key="dev.id"
+                  :value="dev.id"
+                  :disabled="dev.status !== 'online'"
+                >
+                  {{ dev.name }} ({{ dev.status === 'online' ? '在线' : '离线' }})
+                </option>
+              </select>
+            </div>
+
+            <div class="space-y-1">
+              <Label class="text-xs">Agent 通道</Label>
+              <select
+                v-model="newProviderId"
+                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+                @change="refreshSuggestedCreateSlug"
+              >
+                <option
+                  v-for="prov in selectedDeviceProviders"
+                  :key="prov.provider_id"
+                  :value="prov.provider_id"
+                  :disabled="!prov.available"
+                >
+                  {{ prov.display_name }} ({{ prov.available ? '就绪' : '待机' }})
+                </option>
+              </select>
+            </div>
+          </div>
+
+          <!-- 2. Working Directory on Target Device + Live Remote Folder Picker -->
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <Label class="text-xs">设备工作目录</Label>
+              <button
+                type="button"
+                class="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1"
+                @click="dirBrowserOpen ? (dirBrowserOpen = false) : browseDeviceDir()"
+              >
+                <FolderOpen class="w-3 h-3" />
+                {{ dirBrowserOpen ? '收起目录浏览' : '浏览设备目录' }}
+              </button>
+            </div>
+
+            <Input
+              v-model="newWorkingDir"
+              placeholder="/Users/you/workspace/project"
+              class="h-8 font-mono text-xs"
+              @blur="refreshSuggestedCreateSlug"
+            />
+
+            <div v-if="selectedDeviceRoots.length" class="flex flex-wrap gap-1">
+              <button
+                v-for="root in selectedDeviceRoots"
+                :key="root"
+                type="button"
+                class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
+                @click="
+                  newWorkingDir = root;
+                  refreshSuggestedCreateSlug();
+                  if (dirBrowserOpen) browseDeviceDir(root)
+                "
+              >
+                {{ root }}
+              </button>
+            </div>
+
+            <!-- Inline Remote Subdirectory Picker -->
+            <div
+              v-if="dirBrowserOpen"
+              class="rounded-md border border-zinc-800 bg-zinc-950/80 divide-y divide-zinc-800/70 max-h-40 overflow-y-auto"
+            >
+              <div class="px-2.5 py-1.5 flex items-center justify-between text-[11px] font-mono text-zinc-400 bg-zinc-900/50">
+                <span class="truncate">{{ browsedCurrentPath }}</span>
+                <button
+                  v-if="canBrowseParentDir"
+                  type="button"
+                  class="text-amber-400 hover:text-amber-300 inline-flex items-center gap-0.5 shrink-0 ml-2"
+                  @click="browseParentDir"
+                >
+                  <ArrowUp class="w-3 h-3" />
+                  上级
+                </button>
+              </div>
+
+              <div v-if="loadingDirs" class="p-3 text-center text-zinc-500">正在读取远程目录...</div>
+              <div v-else-if="browsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
+                当前目录下无子文件夹（已选中当前目录）
+              </div>
+              <button
+                v-for="d in browsedDirs"
+                :key="d.path"
+                type="button"
+                class="w-full text-left px-2.5 py-1.5 hover:bg-zinc-900 flex items-center gap-2 font-mono text-[11px] text-zinc-300"
+                @click="browseDeviceDir(d.path)"
+              >
+                <Folder class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span class="truncate">{{ d.name }}</span>
+              </button>
+            </div>
+          </div>
+
+          <!-- 3. Target Floor & Handle -->
+          <div class="grid grid-cols-2 gap-2.5">
+            <div class="space-y-1">
+              <Label class="text-xs">派驻楼层</Label>
+              <select
+                v-if="workspaces.length > 0"
+                v-model="newWorkspaceId"
+                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
+                @change="refreshSuggestedCreateSlug"
+              >
+                <option v-for="(ws, idx) in workspaces" :key="ws.id" :value="ws.id">
+                  {{ floorCode(idx) }} {{ ws.name }} ({{ ws.agents.length }} 工蜂)
+                </option>
+              </select>
+              <div
+                v-else
+                class="h-8 px-2.5 rounded-md border border-zinc-800 bg-zinc-900/60 flex items-center text-zinc-400"
+              >
+                自动创建 B1 主工作层
+              </div>
+            </div>
+
+            <div class="space-y-1">
+              <Label class="text-xs">房间呼号 (@slug)</Label>
+              <Input v-model="newSlug" placeholder="bee-work" class="h-8 font-mono text-xs" />
+            </div>
+          </div>
+
+          <!-- 4. Optional Initial Prompt to Immediately Materialize Native Session -->
+          <div class="space-y-1">
+            <Label class="text-xs">首条启动指令（可选，填写后立即在该设备启动原生 Session）</Label>
+            <Input
+              v-model="newInitialPrompt"
+              placeholder="例如：查看当前仓库结构并汇报分支状态（留空则仅创建空工位）"
+              class="h-8 text-xs"
+            />
+          </div>
+
+          <p v-if="createError" class="text-xs text-destructive">{{ createError }}</p>
+        </div>
+
+        <DialogFooter>
+          <Button
+            size="sm"
+            :disabled="creating || !newDeviceId || !newProviderId || !newSlug.trim()"
+            @click="submitCreateWorker"
+          >
+            {{ creating ? '正在创建...' : newInitialPrompt.trim() ? '创建并立即启动' : '创建并进入楼层' }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
     <!-- Mount Shared Session to Floor Dialog -->
     <Dialog v-model:open="mountDialogOpen">
       <DialogContent class="sm:max-w-md">
@@ -359,7 +778,7 @@ onMounted(loadPool)
           <div class="rounded-md border border-zinc-800 bg-zinc-900/60 p-2.5 space-y-1">
             <div class="font-medium text-zinc-100 truncate">{{ targetSession.title }}</div>
             <div class="text-[11px] font-mono text-zinc-500 truncate">
-              {{ targetSession.provider_id }} / #{{ targetSession.external_session_id.slice(0, 8) }} / {{ targetSession.working_dir }}
+              {{ targetSession.device_name }} / {{ targetSession.provider_id }} / #{{ targetSession.external_session_id.slice(0, 8) }}
             </div>
           </div>
 
@@ -371,7 +790,7 @@ onMounted(loadPool)
               @change="onTargetFloorChange"
             >
               <option v-for="(ws, idx) in workspaces" :key="ws.id" :value="ws.id">
-                {{ floorCode(idx) }}  {{ ws.name }} ({{ ws.agents.length }} 工蜂)
+                {{ floorCode(idx) }} {{ ws.name }} ({{ ws.agents.length }} 工蜂)
               </option>
             </select>
           </div>

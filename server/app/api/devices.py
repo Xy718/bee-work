@@ -85,6 +85,42 @@ async def create_device(
     }
 
 
+@router.get("/{device_id}/dirs")
+async def list_device_directories(
+    device_id: str,
+    path: str = "",
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    dev = (
+        await db.execute(select(BridgeDevice).where(BridgeDevice.id == device_id, BridgeDevice.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not dev:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Device not found")
+    if not bridge_hub.is_online(device_id):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Device is offline")
+
+    roots = dev.allowed_roots or []
+    target_path = path.strip() or (roots[0] if roots else "")
+    if not target_path:
+        return {"path": "", "directories": []}
+
+    try:
+        resp = await bridge_hub.call_rpc(device_id, "fs.list", {"path": target_path}, timeout=8.0)
+    except Exception as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    if not resp.get("ok"):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(resp.get("error") or "Failed to browse directory"),
+        )
+    result = resp.get("result") or {}
+    entries = result.get("entries") or []
+    dirs = [e for e in entries if isinstance(e, dict) and e.get("is_dir") and not str(e.get("name", "")).startswith(".")]
+    return {"path": result.get("path") or target_path, "directories": dirs}
+
+
 @router.get("/{device_id}/sessions")
 async def list_device_sessions(
     device_id: str,
