@@ -72,6 +72,9 @@ scene.add(gridHelper)
 const worldGroup = new THREE.Group()
 scene.add(worldGroup)
 
+const spawnFxGroup = new THREE.Group()
+scene.add(spawnFxGroup)
+
 const hexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.9, HEX_SIZE * 0.9, 0.14, 6)
 const plinthGeo = new THREE.CylinderGeometry(0.42, 0.52, 0.14, 6)
 const corePrismGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.34, 6)
@@ -80,13 +83,32 @@ const bbConsoleGeo = new THREE.CylinderGeometry(0.48, 0.56, 0.2, 6)
 const sharedGeos = new Set<THREE.BufferGeometry>([hexGeo, plinthGeo, corePrismGeo, bbConsoleGeo])
 
 interface CoreAnimItem {
+  agentId: string
   mesh: THREE.Object3D
   baseY: number
   active: boolean
   phase: number
 }
 
+interface SpawnFxAnim {
+  root: THREE.Group
+  beamMat: THREE.MeshBasicMaterial
+  beamMesh: THREE.Mesh
+  ring1: THREE.Line
+  ring1Mat: THREE.LineBasicMaterial
+  ring2: THREE.Line
+  ring2Mat: THREE.LineBasicMaterial
+  packet: THREE.Mesh
+  packetMat: THREE.MeshBasicMaterial
+  targetX: number
+  targetZ: number
+  startTime: number
+  duration: number
+}
+
 const coreAnims: CoreAnimItem[] = []
+const spawnAnims: SpawnFxAnim[] = []
+const spawnStartTimes = new Map<string, number>()
 const textEntries: Text[] = []
 
 function makeHexLoopPoints(radius: number, y = 0): THREE.Vector3[] {
@@ -285,6 +307,7 @@ function rebuildScene() {
     agentGroup.add(coreMesh)
 
     coreAnims.push({
+      agentId: agent.id,
       mesh: coreMesh,
       baseY: 0.46,
       active,
@@ -379,9 +402,121 @@ watch(hoveredId, (id) => {
 })
 
 let elapsed = 0
+
+function disposeObjectTree(root: THREE.Object3D) {
+  root.traverse((obj) => {
+    const geo = (obj as THREE.Mesh).geometry
+    if (geo && !sharedGeos.has(geo)) {
+      geo.dispose?.()
+    }
+    const mat = (obj as THREE.Mesh).material
+    if (Array.isArray(mat)) {
+      mat.forEach((m) => m.dispose?.())
+    } else if (mat) {
+      ;(mat as THREE.Material).dispose?.()
+    }
+  })
+}
+
+function triggerSpawnEffect(agentId: string) {
+  const agent = props.agents.find((a) => a.id === agentId)
+  if (!agent) return
+  const { x, y: z } = axialToWorld(agent.hex_q, agent.hex_r)
+  spawnStartTimes.set(agentId, elapsed)
+
+  // Tactical camera glide toward newly deployed station
+  orbitControls.animateToView(
+    [x * 0.45, 6.1, z * 0.45 + 7.6],
+    [x * 0.62, 0.25, z * 0.62],
+  )
+
+  const fxRoot = new THREE.Group()
+  spawnFxGroup.add(fxRoot)
+
+  // 1. Vertical golden orbital drop pillar
+  const beamGeo = new THREE.CylinderGeometry(0.24, 0.48, 5.2, 6, 1, true)
+  const beamMat = new THREE.MeshBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.42,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  })
+  const beamMesh = new THREE.Mesh(beamGeo, beamMat)
+  beamMesh.position.set(x, 2.7, z)
+  fxRoot.add(beamMesh)
+
+  // 2. Dual staggered hexagonal shockwave rings
+  const baseRingPts = makeHexLoopPoints(1.0, 0.11)
+  const ring1Mat = new THREE.LineBasicMaterial({
+    color: 0xfbbf24,
+    transparent: true,
+    opacity: 0.95,
+  })
+  const ring1 = new THREE.Line(new THREE.BufferGeometry().setFromPoints(baseRingPts), ring1Mat)
+  ring1.position.set(x, 0, z)
+  fxRoot.add(ring1)
+
+  const ring2Mat = new THREE.LineBasicMaterial({
+    color: 0xf59e0b,
+    transparent: true,
+    opacity: 0.85,
+  })
+  const ring2 = new THREE.Line(new THREE.BufferGeometry().setFromPoints(baseRingPts), ring2Mat)
+  ring2.position.set(x, 0, z)
+  fxRoot.add(ring2)
+
+  // 3. Circuit trace link pulse from central blackboard (0,0) -> station (x,z)
+  const packetGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.06, 6)
+  const packetMat = new THREE.MeshBasicMaterial({
+    color: 0xfde68a,
+    transparent: true,
+    opacity: 0.95,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  })
+  const packet = new THREE.Mesh(packetGeo, packetMat)
+  packet.position.set(0, 0.12, 0)
+  fxRoot.add(packet)
+
+  spawnAnims.push({
+    root: fxRoot,
+    beamMat,
+    beamMesh,
+    ring1,
+    ring1Mat,
+    ring2,
+    ring2Mat,
+    packet,
+    packetMat,
+    targetX: x,
+    targetZ: z,
+    startTime: elapsed,
+    duration: 1.45,
+  })
+}
+
+defineExpose({
+  triggerSpawnEffect,
+})
+
 addToLoop((delta) => {
   elapsed += delta
   for (const item of coreAnims) {
+    const spawnAt = spawnStartTimes.get(item.agentId)
+    if (spawnAt !== undefined) {
+      const dropProgress = (elapsed - spawnAt) / 0.82
+      if (dropProgress < 1) {
+        const eased = 1 - Math.pow(1 - Math.max(0, dropProgress), 3)
+        item.mesh.position.y = 2.6 - (2.6 - item.baseY) * eased
+        item.mesh.rotation.y = (1 - eased) * 5.2 + elapsed * 0.4
+        continue
+      } else {
+        spawnStartTimes.delete(item.agentId)
+      }
+    }
+
     if (item.active) {
       item.mesh.position.y = item.baseY + Math.sin(elapsed * 3.4 + item.phase) * 0.07
       item.mesh.rotation.y = elapsed * 1.5 + item.phase
@@ -390,10 +525,46 @@ addToLoop((delta) => {
       item.mesh.rotation.y = elapsed * 0.3 + item.phase
     }
   }
+
+  for (let i = spawnAnims.length - 1; i >= 0; i--) {
+    const fx = spawnAnims[i]
+    const p = (elapsed - fx.startTime) / fx.duration
+    if (p >= 1) {
+      spawnFxGroup.remove(fx.root)
+      disposeObjectTree(fx.root)
+      spawnAnims.splice(i, 1)
+      continue
+    }
+
+    const fade = Math.pow(1 - p, 1.8)
+    fx.beamMat.opacity = 0.46 * fade
+    const beamScale = 1 - p * 0.35
+    fx.beamMesh.scale.set(beamScale, 1, beamScale)
+
+    const r1 = 0.35 + Math.min(1, p / 0.78) * 1.65
+    fx.ring1.scale.set(r1, 1, r1)
+    fx.ring1Mat.opacity = Math.max(0, 1 - p / 0.78)
+
+    const p2 = Math.max(0, (p - 0.18) / 0.82)
+    const r2 = 0.35 + p2 * 1.85
+    fx.ring2.scale.set(r2, 1, r2)
+    fx.ring2Mat.opacity = p < 0.18 ? 0 : Math.max(0, (1 - p2) * 0.85)
+
+    const linkT = Math.min(1, p / 0.62)
+    const linkEased = 1 - Math.pow(1 - linkT, 2)
+    fx.packet.position.set(fx.targetX * linkEased, 0.12, fx.targetZ * linkEased)
+    fx.packetMat.opacity = p < 0.65 ? 0.95 : Math.max(0, (1 - p) * 2.5)
+  }
 })
 
 onUnmounted(() => {
   clearWorldGroup()
+  while (spawnFxGroup.children.length > 0) {
+    const c = spawnFxGroup.children[0]
+    spawnFxGroup.remove(c)
+    disposeObjectTree(c)
+  }
+  spawnAnims.length = 0
   for (const geo of sharedGeos) {
     geo.dispose()
   }

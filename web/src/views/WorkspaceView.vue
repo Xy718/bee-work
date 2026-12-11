@@ -37,6 +37,7 @@ import { api, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import HexWorkspace3D, { type WorkspaceAgentItem } from '@/components/hex3d/HexWorkspace3D.vue'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
+import { spiralLayout } from '@/composables/useHexLayout'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -268,6 +269,74 @@ const newAgentSlugManual = ref(false)
 const renamingSelected = ref(false)
 const renameSelectedDraft = ref('')
 const savingSelectedRename = ref(false)
+
+// 3D Hex ref + Tactical Worker Spawn / Arrival HUD feedback
+const hex3dRef = ref<InstanceType<typeof HexWorkspace3D> | null>(null)
+const creatingSeat = ref(false)
+const recentlySpawnedId = ref<string | null>(null)
+const spawnBanner = ref<{
+  id: string
+  name: string
+  slug: string
+  providerId: string
+  workingDir: string
+  hexQ: number
+  hexR: number
+} | null>(null)
+let spawnBannerTimer: ReturnType<typeof setTimeout> | null = null
+let spawnHighlightTimer: ReturnType<typeof setTimeout> | null = null
+
+const quickStarterPrompts = [
+  '查看当前工作目录结构并简要汇报关键模块',
+  '检查当前 Git 状态与最近一次提交变更',
+  '读取房间黑板目标并给出下一步执行建议',
+]
+
+function celebrateWorkerArrival(agent: WorkspaceAgentItem) {
+  selectedAgentId.value = agent.id
+  renamingSelected.value = false
+  recentlySpawnedId.value = agent.id
+  spawnBanner.value = {
+    id: agent.id,
+    name: agent.display_name || agent.slug,
+    slug: agent.slug,
+    providerId: agent.provider_id,
+    workingDir: agent.working_dir,
+    hexQ: agent.hex_q,
+    hexR: agent.hex_r,
+  }
+  if (spawnBannerTimer) clearTimeout(spawnBannerTimer)
+  spawnBannerTimer = setTimeout(() => {
+    spawnBanner.value = null
+  }, 4200)
+  if (spawnHighlightTimer) clearTimeout(spawnHighlightTimer)
+  spawnHighlightTimer = setTimeout(() => {
+    recentlySpawnedId.value = null
+  }, 2400)
+  nextTick(() => {
+    setTimeout(() => {
+      hex3dRef.value?.triggerSpawnEffect(agent.id)
+    }, 60)
+  })
+}
+
+async function sendQuickPromptToAgent(agent: WorkspaceAgentItem, promptText: string) {
+  const mentionTarget = agent.display_name || agent.slug
+  await api.post(`/workspaces/${workspaceId.value}/chat`, {
+    content: `@${mentionTarget} ${promptText}`,
+  })
+}
+
+function pickNextEmptyRoomHex(): { q: number; r: number } {
+  const occupied = new Set<string>(['0:0'])
+  for (const ag of agents.value) {
+    occupied.add(`${ag.hex_q}:${ag.hex_r}`)
+  }
+  for (const c of spiralLayout(24)) {
+    if (!occupied.has(`${c.q}:${c.r}`)) return c
+  }
+  return { q: 1, r: 0 }
+}
 
 const filteredMountSessions = computed(() => {
   const pool = discoveredSessions.value.filter((s) => !s.is_pending_session && s.external_session_id)
@@ -539,7 +608,8 @@ async function loadWorkspace() {
   agents.value = wsResp.data.agents || []
   messages.value = msgResp.data.items || []
   devices.value = devResp.data.items || []
-  blackboardText.value = bbResp.data.content || ''
+  const rawBb = bbResp.data.content || ''
+  blackboardText.value = rawBb.trim() === '<slot />' ? '' : rawBb
   blackboardVersion.value = bbResp.data.version || 1
   tasks.value = taskResp.data.items || []
   schedules.value = schedResp.data.items || []
@@ -728,43 +798,52 @@ async function submitNewAgent() {
   const slug = newAgentFullSlug.value
   if (!dispName || !newAgentSlugValid.value || newAgentSlugConflict.value || !slug) return
   const extSid = mountMode.value === 'existing' ? newAgent.value.external_session_id.trim() : ''
-  let finalWorkingDir = newAgent.value.working_dir.trim()
+  creatingSeat.value = true
+  try {
+    let finalWorkingDir = newAgent.value.working_dir.trim()
 
-  if (mountMode.value === 'new' && newAutoCreateDir.value) {
-    finalWorkingDir = computedNewAutoWorkingDir.value
-    if (newAgent.value.device_id && finalWorkingDir) {
-      const { data: dirRes } = await api.post(`/devices/${newAgent.value.device_id}/dirs`, {
-        path: finalWorkingDir,
-      })
-      finalWorkingDir = dirRes.path || finalWorkingDir
+    if (mountMode.value === 'new' && newAutoCreateDir.value) {
+      finalWorkingDir = computedNewAutoWorkingDir.value
+      if (newAgent.value.device_id && finalWorkingDir) {
+        const { data: dirRes } = await api.post(`/devices/${newAgent.value.device_id}/dirs`, {
+          path: finalWorkingDir,
+        })
+        finalWorkingDir = dirRes.path || finalWorkingDir
+      }
     }
-  }
 
-  if (extSid && newAgent.value.device_id) {
-    await api.put('/sessions/name', {
-      name: dispName,
-      device_id: newAgent.value.device_id,
+    if (extSid && newAgent.value.device_id) {
+      await api.put('/sessions/name', {
+        name: dispName,
+        device_id: newAgent.value.device_id,
+        provider_id: newAgent.value.provider_id,
+        external_session_id: extSid,
+      })
+    }
+
+    const { data: createdAgent } = await api.post(`/workspaces/${workspaceId.value}/agents`, {
+      slug,
+      display_name: dispName,
+      system_prompt: newAgent.value.system_prompt,
+      device_id: newAgent.value.device_id || null,
       provider_id: newAgent.value.provider_id,
-      external_session_id: extSid,
+      driver_id: newAgent.value.driver_id || null,
+      external_session_id: extSid || null,
+      session_title: extSid ? newAgent.value.session_title : '',
+      working_dir: finalWorkingDir,
+      is_coordinator: newAgent.value.is_coordinator,
+      hex_q: newAgent.value.hex_q,
+      hex_r: newAgent.value.hex_r,
     })
+    addDialogOpen.value = false
+    await loadWorkspace()
+    const landed = agents.value.find((a) => a.id === createdAgent?.id)
+    if (landed) {
+      celebrateWorkerArrival(landed)
+    }
+  } finally {
+    creatingSeat.value = false
   }
-
-  await api.post(`/workspaces/${workspaceId.value}/agents`, {
-    slug,
-    display_name: dispName,
-    system_prompt: newAgent.value.system_prompt,
-    device_id: newAgent.value.device_id || null,
-    provider_id: newAgent.value.provider_id,
-    driver_id: newAgent.value.driver_id || null,
-    external_session_id: extSid || null,
-    session_title: extSid ? newAgent.value.session_title : '',
-    working_dir: finalWorkingDir,
-    is_coordinator: newAgent.value.is_coordinator,
-    hex_q: newAgent.value.hex_q,
-    hex_r: newAgent.value.hex_r,
-  })
-  addDialogOpen.value = false
-  await loadWorkspace()
 }
 
 async function openRebindDialog() {
@@ -935,10 +1014,21 @@ async function syncSharedSkillToSeat(sk: SkillSummary) {
 onMounted(async () => {
   await loadWorkspace()
   await connectSse()
+
+  const spawnId = typeof route.query.spawn === 'string' ? route.query.spawn : ''
+  if (spawnId) {
+    const landed = agents.value.find((a) => a.id === spawnId)
+    if (landed) {
+      celebrateWorkerArrival(landed)
+    }
+    router.replace({ path: route.path, query: {} })
+  }
 })
 
 onUnmounted(() => {
   eventSource?.close()
+  if (spawnBannerTimer) clearTimeout(spawnBannerTimer)
+  if (spawnHighlightTimer) clearTimeout(spawnHighlightTimer)
   for (const timer of Object.values(passTimers)) clearTimeout(timer)
 })
 </script>
@@ -976,7 +1066,7 @@ onUnmounted(() => {
         </span>
       </div>
 
-      <Button size="sm" class="h-7 text-xs gap-1" @click="openCreateAt({ q: 1, r: 0 })">
+      <Button size="sm" class="h-7 text-xs gap-1" @click="openCreateAt(pickNextEmptyRoomHex())">
         <Plus class="w-3.5 h-3.5" /> 添加工蜂
       </Button>
     </div>
@@ -1294,8 +1384,37 @@ onUnmounted(() => {
       </aside>
 
       <!-- CENTER 3D HEXAGONAL WORKSPACE -->
-      <div class="flex-1 p-2.5 bg-[#0a0a0b] flex flex-col min-w-0 min-h-0">
+      <div class="flex-1 p-2.5 bg-[#0a0a0b] flex flex-col min-w-0 min-h-0 relative">
+        <!-- Tactical HUD Arrival Banner -->
+        <Transition
+          enter-active-class="transition-all duration-300 ease-out"
+          enter-from-class="opacity-0 -translate-y-2 scale-95"
+          enter-to-class="opacity-100 translate-y-0 scale-100"
+          leave-active-class="transition-all duration-200 ease-in"
+          leave-from-class="opacity-100 translate-y-0 scale-100"
+          leave-to-class="opacity-0 -translate-y-1 scale-95"
+        >
+          <div
+            v-if="spawnBanner"
+            class="absolute top-5 left-1/2 -translate-x-1/2 z-20 max-w-md w-max px-3.5 py-2 rounded-md bg-zinc-950/92 backdrop-blur border border-amber-500/45 border-l-4 border-l-amber-400 shadow-[0_8px_28px_rgba(245,158,11,0.18)] flex items-center gap-3 cursor-pointer"
+            @click="spawnBanner = null"
+          >
+            <ProviderGlyph :provider-id="spawnBanner.providerId" class="w-4 h-4 shrink-0" />
+            <div class="min-w-0 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] font-mono uppercase tracking-wider text-amber-400">工蜂已落位</span>
+                <span class="font-semibold text-zinc-100 truncate">{{ spawnBanner.name }}</span>
+                <span class="text-[10px] font-mono text-zinc-500">({{ spawnBanner.hexQ }}, {{ spawnBanner.hexR }})</span>
+              </div>
+              <div v-if="spawnBanner.workingDir" class="text-[11px] font-mono text-zinc-400 truncate max-w-xs">
+                {{ spawnBanner.workingDir }}
+              </div>
+            </div>
+          </div>
+        </Transition>
+
         <HexWorkspace3D
+          ref="hex3dRef"
           :agents="agents"
           :selected-agent-id="selectedAgent?.id || null"
           @agent-click="
@@ -1324,7 +1443,12 @@ onUnmounted(() => {
         <!-- Selected Session Strip -->
         <div
           v-if="selectedAgent"
-          class="px-3.5 py-2.5 border-b border-zinc-800/80 bg-zinc-900/60 space-y-1.5 text-xs shrink-0"
+          class="px-3.5 py-2.5 border-b space-y-1.5 text-xs shrink-0 transition-all duration-500"
+          :class="
+            recentlySpawnedId === selectedAgent.id
+              ? 'border-amber-500/60 bg-amber-500/10 shadow-[inset_3px_0_0_0_#f59e0b]'
+              : 'border-zinc-800/80 bg-zinc-900/60'
+          "
         >
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 min-w-0">
@@ -1450,9 +1574,42 @@ onUnmounted(() => {
         <div ref="chatScrollRef" class="flex-1 overflow-y-auto p-3.5 space-y-2.5">
           <div
             v-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0"
-            class="h-full flex items-center justify-center text-xs text-zinc-500"
+            class="h-full flex items-center justify-center p-4"
           >
-            暂无对话
+            <div
+              v-if="selectedAgent"
+              class="w-full max-w-sm rounded-lg border border-zinc-800/90 bg-zinc-900/45 p-4 space-y-3"
+            >
+              <div class="flex items-center gap-2.5">
+                <div class="w-8 h-8 rounded-md bg-zinc-950 border border-zinc-800 flex items-center justify-center shrink-0">
+                  <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-4 h-4" />
+                </div>
+                <div class="min-w-0">
+                  <div class="text-xs font-semibold text-zinc-100 truncate">
+                    {{ selectedAgent.display_name || selectedAgent.slug }} 已就绪
+                  </div>
+                  <div class="text-[11px] font-mono text-zinc-500 truncate">
+                    {{ selectedAgent.working_dir || selectedAgent.provider_id }}
+                  </div>
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <button
+                  v-for="qPrompt in quickStarterPrompts"
+                  :key="qPrompt"
+                  type="button"
+                  class="w-full text-left px-2.5 py-1.5 rounded border border-zinc-800 bg-zinc-950/70 hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-200 text-zinc-300 text-xs transition-colors flex items-center justify-between gap-2"
+                  @click="sendQuickPromptToAgent(selectedAgent, qPrompt)"
+                >
+                  <span class="truncate">{{ qPrompt }}</span>
+                  <Send class="w-3 h-3 text-amber-400 shrink-0" />
+                </button>
+              </div>
+            </div>
+            <span v-else class="text-xs text-zinc-500">
+              点击中央六边形工位选择或添加工蜂开始协作
+            </span>
           </div>
 
           <div
@@ -1504,6 +1661,30 @@ onUnmounted(() => {
               {{ buf.thoughts }}
             </div>
             <div class="whitespace-pre-wrap text-zinc-100">{{ buf.text }}</div>
+          </div>
+        </div>
+
+        <!-- Quick Launch Strip for Newly Stationed Unactivated Worker in Active Rooms -->
+        <div
+          v-if="messages.length > 0 && selectedAgent && !selectedAgent.external_session_id && selectedAgent.runtime_state === 'idle'"
+          class="border-t border-amber-500/25 bg-amber-500/5 px-3 py-2 space-y-1.5 shrink-0"
+        >
+          <div class="flex items-center justify-between text-[11px]">
+            <span class="font-medium text-amber-300 flex items-center gap-1.5">
+              <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5" />
+              {{ selectedAgent.display_name || selectedAgent.slug }} 待首条指令激活
+            </span>
+          </div>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="qPrompt in quickStarterPrompts"
+              :key="qPrompt"
+              type="button"
+              class="text-[11px] px-2 py-1 rounded border border-zinc-800 bg-zinc-950/90 hover:border-amber-500/50 hover:text-amber-200 text-zinc-300 transition-colors"
+              @click="sendQuickPromptToAgent(selectedAgent, qPrompt)"
+            >
+              {{ qPrompt }}
+            </button>
           </div>
         </div>
 
@@ -2025,6 +2206,7 @@ onUnmounted(() => {
           <Button
             size="sm"
             :disabled="
+              creatingSeat ||
               !newAgent.display_name.trim() ||
               !newAgentSlugValid ||
               newAgentSlugConflict ||
@@ -2033,7 +2215,7 @@ onUnmounted(() => {
             "
             @click="submitNewAgent"
           >
-            派驻上座
+            {{ creatingSeat ? '正在落位...' : '派驻上座' }}
           </Button>
         </DialogFooter>
       </DialogContent>

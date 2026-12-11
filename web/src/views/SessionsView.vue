@@ -497,7 +497,7 @@ async function submitCreateWorker() {
 
     const coord = pickNextEmptyHex(wsId)
 
-    await api.post(`/workspaces/${wsId}/agents`, {
+    const { data: createdAgent } = await api.post(`/workspaces/${wsId}/agents`, {
       slug,
       display_name: dispName,
       device_id: newDeviceId.value,
@@ -517,7 +517,7 @@ async function submitCreateWorker() {
     }
 
     createDialogOpen.value = false
-    await router.push(`/workspaces/${wsId}`)
+    await router.push({ path: `/workspaces/${wsId}`, query: { spawn: createdAgent.id } })
   } catch (err: unknown) {
     const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
     createError.value = msg || '创建工蜂失败'
@@ -598,7 +598,7 @@ async function submitMountToFloor() {
         external_session_id: targetSession.value.external_session_id,
       })
     }
-    await api.post(`/workspaces/${targetWorkspaceId.value}/agents`, {
+    const { data: createdAgent } = await api.post(`/workspaces/${targetWorkspaceId.value}/agents`, {
       slug,
       display_name: dispName,
       device_id: targetSession.value.device_id,
@@ -610,7 +610,10 @@ async function submitMountToFloor() {
       hex_r: coord.r,
     })
     mountDialogOpen.value = false
-    await router.push(`/workspaces/${targetWorkspaceId.value}`)
+    await router.push({
+      path: `/workspaces/${targetWorkspaceId.value}`,
+      query: { spawn: createdAgent.id },
+    })
   } catch (err: unknown) {
     const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
     mountError.value = msg || '挂载失败'
