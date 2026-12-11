@@ -1283,7 +1283,8 @@ onUnmounted(() => {
           <!-- Native Session Identity & One-Click Copy Resume -->
           <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
             <div class="flex items-center gap-2 min-w-0">
-              <span class="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0">
+              <span class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0">
+                <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5 shrink-0" />
                 {{ selectedAgent.provider_id }}
               </span>
               <span v-if="selectedAgent.external_session_id" class="text-zinc-300 truncate">
@@ -1339,7 +1340,8 @@ onUnmounted(() => {
                   终端同步
                 </span>
               </div>
-              <span v-if="m.meta?.provider_id" class="font-mono text-[11px] shrink-0">
+              <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0">
+                <ProviderGlyph :provider-id="m.meta.provider_id" class="w-3.5 h-3.5 shrink-0" />
                 {{ m.meta.provider_id }}
               </span>
             </div>
@@ -1464,7 +1466,10 @@ onUnmounted(() => {
                     "
                     @click="mountProviderFilter = p.provider_id"
                   >
-                    {{ p.display_name }}
+                    <span class="inline-flex items-center gap-1.5">
+                      <ProviderGlyph :provider-id="p.provider_id" class="w-3 h-3 shrink-0" />
+                      {{ p.display_name }}
+                    </span>
                   </button>
                 </div>
 
@@ -1508,7 +1513,8 @@ onUnmounted(() => {
                 >
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-1.5 min-w-0">
-                      <span class="text-[10px] font-mono px-1 rounded bg-zinc-900 border border-zinc-800 text-amber-400 shrink-0">
+                      <span class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-200 shrink-0">
+                        <ProviderGlyph :provider-id="item.provider_id" class="w-3 h-3 shrink-0" />
                         {{ item.provider_id }}
                       </span>
                       <span
@@ -1612,11 +1618,15 @@ onUnmounted(() => {
                         "
                         :title="selectedNewProvider.available ? '就绪' : '待机'"
                       />
-                      <ProviderGlyph :provider-id="selectedNewProvider.provider_id" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <ProviderGlyph
+                        :provider-id="selectedNewProvider.provider_id"
+                        class="w-4 h-4 shrink-0"
+                        :class="!selectedNewProvider.available ? 'opacity-40 grayscale' : ''"
+                      />
                       <span class="truncate text-zinc-100">{{ selectedNewProvider.display_name }}</span>
                     </div>
                     <div v-else class="flex items-center gap-2 min-w-0">
-                      <ProviderGlyph :provider-id="newAgent.provider_id" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <ProviderGlyph :provider-id="newAgent.provider_id" class="w-4 h-4 shrink-0" />
                       <span class="truncate text-zinc-100">{{ newAgent.provider_id }}</span>
                     </div>
                   </SelectTrigger>
@@ -1639,8 +1649,8 @@ onUnmounted(() => {
                         />
                         <ProviderGlyph
                           :provider-id="p.provider_id"
-                          class="w-3.5 h-3.5 shrink-0"
-                          :class="p.available ? 'text-amber-400' : 'text-zinc-500'"
+                          class="w-4 h-4 shrink-0"
+                          :class="!p.available ? 'opacity-40 grayscale' : ''"
                         />
                         <span>{{ p.display_name }}</span>
                       </span>

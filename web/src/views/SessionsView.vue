@@ -700,7 +700,11 @@ onMounted(loadPool)
                       "
                       :title="selectedCreateProvider.available ? '就绪' : '待机'"
                     />
-                    <ProviderGlyph :provider-id="selectedCreateProvider.provider_id" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <ProviderGlyph
+                      :provider-id="selectedCreateProvider.provider_id"
+                      class="w-4 h-4 shrink-0"
+                      :class="!selectedCreateProvider.available ? 'opacity-40 grayscale' : ''"
+                    />
                     <span class="truncate text-zinc-100">{{ selectedCreateProvider.display_name }}</span>
                   </div>
                   <span v-else class="text-zinc-500">选择通道</span>
@@ -724,8 +728,8 @@ onMounted(loadPool)
                       />
                       <ProviderGlyph
                         :provider-id="prov.provider_id"
-                        class="w-3.5 h-3.5 shrink-0"
-                        :class="prov.available ? 'text-amber-400' : 'text-zinc-500'"
+                        class="w-4 h-4 shrink-0"
+                        :class="!prov.available ? 'opacity-40 grayscale' : ''"
                       />
                       <span>{{ prov.display_name }}</span>
                     </span>

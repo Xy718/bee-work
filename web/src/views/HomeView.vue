@@ -13,6 +13,7 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import { api } from '@/services/api'
+import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import HiveShaft3D, {
   type HiveAgentSummary,
   type HiveWorkspaceFloor,
@@ -440,8 +441,9 @@ onUnmounted(() => {
                     {{ ag.slug ? `@${ag.slug}` : ag.display_name }}
                   </span>
                 </div>
-                <span class="text-[10px] font-mono text-zinc-500 shrink-0">
-                  {{ ag.external_session_id ? `${ag.provider_id} #${ag.external_session_id.slice(0, 6)}` : ag.provider_id }}
+                <span class="inline-flex items-center gap-1.5 text-[10px] font-mono text-zinc-400 shrink-0">
+                  <ProviderGlyph :provider-id="ag.provider_id" class="w-3.5 h-3.5 shrink-0" />
+                  <span>{{ ag.external_session_id ? `${ag.provider_id} #${ag.external_session_id.slice(0, 6)}` : ag.provider_id }}</span>
                 </span>
               </div>
             </div>

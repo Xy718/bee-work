@@ -16,6 +16,7 @@ import {
   Trash2,
 } from 'lucide-vue-next'
 import { api } from '@/services/api'
+import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { useAuthStore } from '@/stores/auth'
 import { setLocale as setLocaleValue } from '@/i18n'
 import { Button } from '@/components/ui/button'
@@ -383,8 +384,9 @@ onUnmounted(() => {
                     <span
                       v-for="p in node.providers_report.filter((x) => x.available)"
                       :key="p.provider_id"
-                      class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/25"
+                      class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-200 border border-zinc-800"
                     >
+                      <ProviderGlyph :provider-id="p.provider_id" class="w-3 h-3 shrink-0" />
                       {{ p.display_name }}
                     </span>
                   </div>
