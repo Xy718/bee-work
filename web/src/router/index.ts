@@ -48,7 +48,8 @@ router.beforeEach(async (to) => {
     try {
       await auth.fetchSession()
     } catch {
-      // 忽略网络瞬断
+      // 交由 App.vue 展示服务端连接异常与重试状态，避免空白黑屏
+      return true
     }
   }
   if (to.meta.public) {
@@ -61,6 +62,22 @@ router.beforeEach(async (to) => {
     return { name: 'login' }
   }
   return true
+})
+
+const CHUNK_RELOAD_KEY = 'bee_work_chunk_reload_ts'
+router.onError((err, to) => {
+  const msg = String(err?.message || '')
+  if (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('Unable to preload CSS')
+  ) {
+    const lastTs = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || '0')
+    if (Date.now() - lastTs > 10000) {
+      sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()))
+      window.location.assign(to.fullPath)
+    }
+  }
 })
 
 export default router

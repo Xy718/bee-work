@@ -46,8 +46,25 @@ const router = useRouter()
 const auth = useAuthStore()
 
 const showNav = computed(
-  () => route.name !== 'login' && (auth.authenticated || !auth.authRequired),
+  () =>
+    auth.initialized &&
+    !auth.sessionError &&
+    route.name !== 'login' &&
+    (auth.authenticated || !auth.authRequired),
 )
+
+async function retryConnectServer() {
+  try {
+    await auth.fetchSession()
+    if (auth.authRequired && !auth.authenticated && route.name !== 'login') {
+      await router.replace({ name: 'login' })
+    } else {
+      await loadBridgeNodes()
+    }
+  } catch {
+    // sessionError already updated in store
+  }
+}
 
 const navItems = computed(() => [
   {
@@ -249,7 +266,34 @@ onUnmounted(() => {
     </header>
 
     <main class="flex-1 flex flex-col">
-      <router-view />
+      <div
+        v-if="!auth.initialized && auth.loading"
+        class="flex-1 flex flex-col items-center justify-center gap-3 bg-[#0a0a0b] text-zinc-400"
+      >
+        <Hexagon class="w-7 h-7 text-amber-500 animate-pulse stroke-[1.75]" />
+        <span class="text-xs font-mono tracking-wide">正在连接蜂巢服务端...</span>
+      </div>
+
+      <div
+        v-else-if="!auth.initialized && auth.sessionError"
+        class="flex-1 flex items-center justify-center bg-[#0a0a0b] px-4"
+      >
+        <div class="w-full max-w-sm rounded-lg border border-zinc-800 bg-zinc-950 p-6 text-center space-y-4">
+          <div class="w-10 h-10 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-400 flex items-center justify-center mx-auto">
+            <Hexagon class="w-5 h-5 stroke-[2]" />
+          </div>
+          <div class="space-y-1">
+            <div class="text-sm font-medium text-zinc-100">无法连接服务端</div>
+            <div class="text-xs text-zinc-400 font-mono">{{ auth.sessionError }}</div>
+          </div>
+          <Button size="sm" class="h-8 text-xs gap-1.5" @click="retryConnectServer">
+            <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': auth.loading }" />
+            重试连接
+          </Button>
+        </div>
+      </div>
+
+      <router-view v-else />
     </main>
 
     <!-- Lightweight Bridge Connection & Pairing Dialog -->

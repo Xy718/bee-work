@@ -12,19 +12,33 @@ export interface UserInfo {
 
 export const useAuthStore = defineStore('auth', () => {
   const initialized = ref(false)
+  const loading = ref(false)
+  const sessionError = ref<string | null>(null)
   const authRequired = ref(false)
   const authenticated = ref(false)
   const mode = ref<string>('unauthenticated')
   const user = ref<UserInfo | null>(null)
 
   async function fetchSession() {
-    const { data } = await api.get('/auth/session')
-    authRequired.value = Boolean(data.auth_required)
-    authenticated.value = Boolean(data.authenticated)
-    mode.value = data.mode || 'unauthenticated'
-    user.value = data.user || null
-    initialized.value = true
-    return data
+    loading.value = true
+    sessionError.value = null
+    try {
+      const { data } = await api.get('/auth/session', { timeout: 6000 })
+      authRequired.value = Boolean(data.auth_required)
+      authenticated.value = Boolean(data.authenticated)
+      mode.value = data.mode || 'unauthenticated'
+      user.value = data.user || null
+      initialized.value = true
+      return data
+    } catch (err: unknown) {
+      const status = (err as { response?: { status?: number } })?.response?.status
+      sessionError.value = status
+        ? `服务端暂不可用 (HTTP ${status})`
+        : '服务端连接超时，请检查主机或网关状态'
+      throw err
+    } finally {
+      loading.value = false
+    }
   }
 
   async function login(username: string, password: string) {
@@ -43,6 +57,8 @@ export const useAuthStore = defineStore('auth', () => {
 
   return {
     initialized,
+    loading,
+    sessionError,
     authRequired,
     authenticated,
     mode,
