@@ -291,9 +291,10 @@ function rebuildScene() {
       phase: idx * 1.3,
     })
 
+    const baseLabel = agent.display_name || `@${agent.slug}`
     const tagLabel = agent.external_session_id
-      ? `@${agent.slug} #${agent.external_session_id.slice(0, 6)}`
-      : `@${agent.slug}`
+      ? `${baseLabel} #${agent.external_session_id.slice(0, 6)}`
+      : baseLabel
     agentGroup.add(makeLabel(tagLabel, isSelected ? 0xfbbf24 : 0xe4e4e7, 0.2))
 
     // Circuit trace to central blackboard

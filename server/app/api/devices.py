@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.bridge_hub.hub import bridge_hub
 from app.core.auth import AuthContext, generate_bridge_token, hash_bridge_token, require_auth
 from app.core.database import get_db
+from app.models.agent import AgentProfile
 from app.models.base import utc_now
 from app.models.device import BridgeDevice
 
@@ -24,6 +25,14 @@ class CreateDeviceRequest(BaseModel):
 
 class CreateDeviceDirRequest(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
+
+
+class RenameWorkerSessionRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=128)
+    device_id: str | None = None
+    provider_id: str = Field(default="", max_length=64)
+    external_session_id: str | None = None
+    agent_id: str | None = None
 
 
 def _serialize_device(dev: BridgeDevice) -> dict:
@@ -234,7 +243,25 @@ async def list_aggregated_sessions(
     """跨所有在线 Bridge 节点聚合可用 Agent 产品与本机原生 Session 列表（隐藏底层设备选择）。"""
     stmt = select(BridgeDevice).where(BridgeDevice.deleted_at.is_(None)).order_by(BridgeDevice.created_at.asc())
     all_devices = (await db.execute(stmt)).scalars().all()
+    dev_map = {d.id: d for d in all_devices}
     online_devices = [d for d in all_devices if bridge_hub.is_online(d.id)]
+
+    agent_rows = (
+        await db.execute(
+            select(AgentProfile).where(AgentProfile.deleted_at.is_(None)).order_by(AgentProfile.updated_at.desc())
+        )
+    ).scalars().all()
+
+    agent_by_session_key: dict[str, AgentProfile] = {}
+    pending_agents: list[AgentProfile] = []
+    for ag in agent_rows:
+        if provider_id.strip() and ag.provider_id != provider_id.strip():
+            continue
+        if ag.external_session_id:
+            skey = f"{ag.device_id or ''}:{ag.provider_id}:{ag.external_session_id}"
+            agent_by_session_key.setdefault(skey, ag)
+        else:
+            pending_agents.append(ag)
 
     providers_map: dict[str, dict] = {}
     for dev in online_devices:
@@ -286,13 +313,57 @@ async def list_aggregated_sessions(
         if not resp.get("ok"):
             return []
         out: list[dict] = []
+        alias_map = (dev.capabilities or {}).get("session_names") or {}
         for item in resp.get("items") or []:
             if isinstance(item, dict):
-                out.append({**item, "device_id": dev.id, "device_name": dev.name})
+                pid = str(item.get("provider_id") or "")
+                ext_sid = str(item.get("external_session_id") or "")
+                raw_title = str(item.get("title") or "")
+                bound_ag = agent_by_session_key.get(f"{dev.id}:{pid}:{ext_sid}")
+                custom_name = str(
+                    alias_map.get(f"{pid}:{ext_sid}")
+                    or (bound_ag.display_name if bound_ag else "")
+                    or ""
+                ).strip()
+                out.append(
+                    {
+                        **item,
+                        "name": custom_name or raw_title,
+                        "custom_name": custom_name,
+                        "raw_title": raw_title,
+                        "agent_id": bound_ag.id if bound_ag else None,
+                        "is_pending_session": False,
+                        "device_id": dev.id,
+                        "device_name": dev.name,
+                    }
+                )
         return out
 
     per_device = await asyncio.gather(*(_query_one(d) for d in online_devices))
     merged_items = [item for group in per_device for item in group]
+
+    for ag in pending_agents:
+        dev = dev_map.get(ag.device_id or "")
+        if ag.device_id and (not dev or not bridge_hub.is_online(dev.id)):
+            continue
+        merged_items.append(
+            {
+                "provider_id": ag.provider_id,
+                "external_session_id": "",
+                "agent_id": ag.id,
+                "is_pending_session": True,
+                "name": ag.display_name,
+                "custom_name": ag.display_name,
+                "title": ag.display_name,
+                "raw_title": "待首条消息激活会话",
+                "working_dir": ag.working_dir,
+                "updated_at": ag.updated_at.isoformat() if ag.updated_at else "",
+                "git_branch": "",
+                "device_id": ag.device_id or "",
+                "device_name": dev.name if dev else "",
+            }
+        )
+
     merged_items.sort(key=lambda x: str(x.get("updated_at") or ""), reverse=True)
 
     return {
@@ -300,3 +371,56 @@ async def list_aggregated_sessions(
         "providers": list(providers_map.values()),
         "items": merged_items[:capped_limit],
     }
+
+
+@sessions_router.put("/sessions/name")
+async def rename_worker_session(
+    req: RenameWorkerSessionRequest,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    clean_name = req.name.strip()
+    if not clean_name:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Name cannot be empty")
+
+    updated_agents = 0
+    if req.agent_id:
+        ag = (
+            await db.execute(
+                select(AgentProfile).where(AgentProfile.id == req.agent_id, AgentProfile.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if ag:
+            ag.display_name = clean_name
+            updated_agents += 1
+
+    ext_sid = (req.external_session_id or "").strip()
+    pid = req.provider_id.strip()
+    if ext_sid:
+        q = select(AgentProfile).where(
+            AgentProfile.external_session_id == ext_sid,
+            AgentProfile.deleted_at.is_(None),
+        )
+        if pid:
+            q = q.where(AgentProfile.provider_id == pid)
+        if req.device_id:
+            q = q.where(AgentProfile.device_id == req.device_id)
+        for ag in (await db.execute(q)).scalars().all():
+            ag.display_name = clean_name
+            updated_agents += 1
+
+    if req.device_id and ext_sid and pid:
+        dev = (
+            await db.execute(
+                select(BridgeDevice).where(BridgeDevice.id == req.device_id, BridgeDevice.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if dev:
+            caps = dict(dev.capabilities or {})
+            names_map = dict(caps.get("session_names") or {})
+            names_map[f"{pid}:{ext_sid}"] = clean_name
+            caps["session_names"] = names_map
+            dev.capabilities = caps
+
+    await db.commit()
+    return {"ok": True, "name": clean_name, "updated_agents": updated_agents}

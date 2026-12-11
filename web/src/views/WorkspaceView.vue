@@ -21,6 +21,7 @@ import {
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
+  Pencil,
   Play,
   Plus,
   RefreshCw,
@@ -40,6 +41,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
   Dialog,
@@ -95,12 +97,14 @@ interface DeviceOption {
 interface DiscoveredSessionItem {
   external_session_id: string
   provider_id: string
+  name?: string
   title: string
   working_dir: string
   updated_at: string
   git_branch?: string
   device_id?: string
   device_name?: string
+  is_pending_session?: boolean
 }
 
 interface AggregatedProviderTarget {
@@ -253,10 +257,18 @@ const rebindWorkingDir = ref('')
 const newAgentFolderOpen = ref(false)
 const newAgentFolderName = ref('')
 const creatingNewAgentFolder = ref(false)
+const newAutoCreateDir = ref(true)
+const newAutoBaseRoot = ref('')
+
+// Inline rename for selected worker in right chat header
+const renamingSelected = ref(false)
+const renameSelectedDraft = ref('')
+const savingSelectedRename = ref(false)
 
 const filteredMountSessions = computed(() => {
-  if (!mountProviderFilter.value) return discoveredSessions.value
-  return discoveredSessions.value.filter((s) => s.provider_id === mountProviderFilter.value)
+  const pool = discoveredSessions.value.filter((s) => !s.is_pending_session && s.external_session_id)
+  if (!mountProviderFilter.value) return pool
+  return pool.filter((s) => s.provider_id === mountProviderFilter.value)
 })
 
 const selectedNewDevice = computed(
@@ -272,6 +284,25 @@ const selectedNewProvider = computed(
 )
 
 const candidateAllowedRoots = computed(() => selectedNewDevice.value?.allowed_roots || [])
+
+function sanitizeWorkerFolder(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
+    .replace(/^\.+/, '')
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .replace(/^-|-$/g, '')
+}
+
+const safeNewAutoFolderSegment = computed(() => sanitizeWorkerFolder(newAgent.value.display_name))
+
+const computedNewAutoWorkingDir = computed(() => {
+  const base = (newAutoBaseRoot.value || candidateAllowedRoots.value[0] || '').replace(/\/+$/, '')
+  if (!base) return ''
+  const seg = safeNewAutoFolderSegment.value
+  return seg ? `${base}/${seg}` : base
+})
 
 const visibleNewRootShortcuts = computed(() =>
   candidateAllowedRoots.value.filter(
@@ -307,13 +338,18 @@ function scrollChatToBottom() {
   })
 }
 
-function makeUniqueSlug(baseRaw: string): string {
-  const clean =
-    baseRaw
+function makeUniqueSlug(preferredRaw: string, fallbackPrefix = 'worker'): string {
+  const ascii = preferredRaw
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24)
+  const fallback =
+    fallbackPrefix
       .toLowerCase()
       .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '')
-      .slice(0, 24) || 'seat'
+      .replace(/^-+|-+$/g, '') || 'worker'
+  const clean = ascii || fallback
   const existing = new Set(agents.value.map((a) => a.slug.toLowerCase()))
   if (!existing.has(clean)) return clean
   let i = 2
@@ -389,7 +425,7 @@ function syncNewModeTargetDevice() {
   if (!newAgent.value.working_dir || !dev.allowed_roots.some((r) => newAgent.value.working_dir.startsWith(r))) {
     newAgent.value.working_dir = dev.allowed_roots?.[0] || ''
   }
-  onWorkingDirInput()
+  newAutoBaseRoot.value = dev.allowed_roots?.[0] || ''
 }
 
 function onNewDeviceSelectChange() {
@@ -402,12 +438,11 @@ function onNewDeviceSelectChange() {
     const firstReady = dev.providers_report.find((p) => p.available) || dev.providers_report[0]
     if (firstReady) newAgent.value.provider_id = firstReady.provider_id
   }
-  newAgent.value.working_dir = dev.allowed_roots?.[0] || ''
+  const root = dev.allowed_roots?.[0] || ''
+  newAutoBaseRoot.value = root
+  newAgent.value.working_dir = root
   newDirBrowserOpen.value = false
   newBrowsedDirs.value = []
-  const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
-  newAgent.value.slug = makeUniqueSlug(base)
-  newAgent.value.display_name = `${newAgent.value.provider_id} (${base})`
 }
 
 async function browseNewAgentDir(targetPath?: string) {
@@ -473,20 +508,13 @@ function pickDiscoveredSession(item: DiscoveredSessionItem) {
   newAgent.value.session_title = item.title
   newAgent.value.working_dir = item.working_dir
   const base = dirBasename(item.working_dir) || item.provider_id
-  newAgent.value.slug = makeUniqueSlug(base)
-  newAgent.value.display_name = item.title || `${item.provider_id} (${base})`
+  const chosenName = item.name || item.title || `${item.provider_id} (${base})`
+  newAgent.value.display_name = chosenName
+  newAgent.value.slug = makeUniqueSlug(chosenName, item.provider_id)
 }
 
 function onWorkingDirInput() {
-  if (mountMode.value === 'new') {
-    const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
-    if (!newAgent.value.slug) {
-      newAgent.value.slug = makeUniqueSlug(base)
-    }
-    if (!newAgent.value.display_name) {
-      newAgent.value.display_name = `${newAgent.value.provider_id} (${base})`
-    }
-  }
+  // manual working_dir edited
 }
 
 watch(
@@ -494,18 +522,6 @@ watch(
   (isOpen) => {
     if (isOpen) {
       refreshMountSessions()
-    }
-  },
-)
-
-watch(
-  () => newAgent.value.provider_id,
-  () => {
-    if (mountMode.value === 'new') {
-      const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
-      if (newAgent.value.display_name) {
-        newAgent.value.display_name = `${newAgent.value.provider_id} (${base})`
-      }
     }
   },
 )
@@ -636,8 +652,37 @@ async function sendMessage() {
   await api.post(`/workspaces/${workspaceId.value}/chat`, { content: text })
 }
 
-function insertMention(slug: string) {
-  chatInput.value = `${chatInput.value ? chatInput.value + ' ' : ''}@${slug} `
+function insertMention(label: string) {
+  chatInput.value = `${chatInput.value ? chatInput.value + ' ' : ''}@${label} `
+}
+
+function startRenameSelected() {
+  if (!selectedAgent.value) return
+  renameSelectedDraft.value = selectedAgent.value.display_name || selectedAgent.value.slug
+  renamingSelected.value = true
+}
+
+async function saveSelectedRename() {
+  if (!selectedAgent.value) return
+  const clean = renameSelectedDraft.value.trim()
+  if (!clean) return
+  savingSelectedRename.value = true
+  try {
+    await api.patch(`/agents/${selectedAgent.value.id}`, { display_name: clean })
+    if (selectedAgent.value.external_session_id) {
+      await api.put('/sessions/name', {
+        name: clean,
+        agent_id: selectedAgent.value.id,
+        device_id: selectedAgent.value.device_id,
+        provider_id: selectedAgent.value.provider_id,
+        external_session_id: selectedAgent.value.external_session_id,
+      })
+    }
+    selectedAgent.value.display_name = clean
+    renamingSelected.value = false
+  } finally {
+    savingSelectedRename.value = false
+  }
 }
 
 async function cancelTurn(agentId: string) {
@@ -654,9 +699,13 @@ function openCreateAt(coord: { q: number; r: number }) {
   mountProviderFilter.value = ''
   showAdvancedPrompt.value = false
   newDirBrowserOpen.value = false
+  newAgentFolderOpen.value = false
+  newAgentFolderName.value = ''
+  newAutoCreateDir.value = true
+  newAutoBaseRoot.value = defaultRoot
 
   newAgent.value = {
-    slug: makeUniqueSlug(dirBasename(defaultRoot) || provId),
+    slug: makeUniqueSlug(provId, provId),
     display_name: '',
     system_prompt: '',
     device_id: firstOnline?.id || '',
@@ -673,24 +722,42 @@ function openCreateAt(coord: { q: number; r: number }) {
 }
 
 async function submitNewAgent() {
-  const slug = newAgent.value.slug.trim()
-  if (!slug) return
+  const dispName = newAgent.value.display_name.trim()
+  if (!dispName) return
   const extSid = mountMode.value === 'existing' ? newAgent.value.external_session_id.trim() : ''
-  const fallbackName =
-    newAgent.value.display_name.trim() ||
-    newAgent.value.session_title.trim() ||
-    `${newAgent.value.provider_id} (${dirBasename(newAgent.value.working_dir) || slug})`
+  let finalWorkingDir = newAgent.value.working_dir.trim()
+
+  if (mountMode.value === 'new' && newAutoCreateDir.value) {
+    finalWorkingDir = computedNewAutoWorkingDir.value
+    if (newAgent.value.device_id && finalWorkingDir) {
+      const { data: dirRes } = await api.post(`/devices/${newAgent.value.device_id}/dirs`, {
+        path: finalWorkingDir,
+      })
+      finalWorkingDir = dirRes.path || finalWorkingDir
+    }
+  }
+
+  const slug = makeUniqueSlug(dispName, newAgent.value.provider_id)
+
+  if (extSid && newAgent.value.device_id) {
+    await api.put('/sessions/name', {
+      name: dispName,
+      device_id: newAgent.value.device_id,
+      provider_id: newAgent.value.provider_id,
+      external_session_id: extSid,
+    })
+  }
 
   await api.post(`/workspaces/${workspaceId.value}/agents`, {
     slug,
-    display_name: fallbackName,
+    display_name: dispName,
     system_prompt: newAgent.value.system_prompt,
     device_id: newAgent.value.device_id || null,
     provider_id: newAgent.value.provider_id,
     driver_id: newAgent.value.driver_id || null,
     external_session_id: extSid || null,
     session_title: extSid ? newAgent.value.session_title : '',
-    working_dir: newAgent.value.working_dir,
+    working_dir: finalWorkingDir,
     is_coordinator: newAgent.value.is_coordinator,
     hex_q: newAgent.value.hex_q,
     hex_r: newAgent.value.hex_r,
@@ -999,7 +1066,7 @@ onUnmounted(() => {
                     class="flex-1 h-7 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
                   >
                     <option value="">未指派</option>
-                    <option v-for="a in agents" :key="a.id" :value="a.id">@{{ a.slug }}</option>
+                    <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
                   </select>
                   <Button type="submit" size="sm" class="h-7 px-2.5 text-xs">添加</Button>
                 </div>
@@ -1186,7 +1253,7 @@ onUnmounted(() => {
                     class="flex-1 h-7 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
                   >
                     <option value="">自动路由</option>
-                    <option v-for="a in agents" :key="a.id" :value="a.id">@{{ a.slug }}</option>
+                    <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
                   </select>
                   <Button type="submit" size="sm" class="h-7 px-2.5 text-xs">保存</Button>
                 </div>
@@ -1230,7 +1297,12 @@ onUnmounted(() => {
         <HexWorkspace3D
           :agents="agents"
           :selected-agent-id="selectedAgent?.id || null"
-          @agent-click="(a) => (selectedAgentId = a.id)"
+          @agent-click="
+            (a) => {
+              selectedAgentId = a.id;
+              renamingSelected = false
+            }
+          "
           @empty-click="openCreateAt"
           @blackboard-click="focusBlackboardSection"
         />
@@ -1256,8 +1328,41 @@ onUnmounted(() => {
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 min-w-0">
               <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span class="font-mono font-semibold text-amber-300 shrink-0">@{{ selectedAgent.slug }}</span>
-              <span class="text-zinc-300 truncate">{{ selectedAgent.display_name }}</span>
+              <div v-if="renamingSelected" class="inline-flex items-center gap-1 min-w-[160px]">
+                <Input
+                  v-model="renameSelectedDraft"
+                  class="h-6 text-xs px-2 bg-zinc-950 border-amber-500/50"
+                  placeholder="工蜂名称"
+                  @keydown.enter.prevent="saveSelectedRename"
+                  @keydown.esc.prevent="renamingSelected = false"
+                />
+                <button
+                  type="button"
+                  class="p-0.5 rounded text-emerald-400 hover:bg-zinc-800"
+                  :disabled="savingSelectedRename"
+                  @click="saveSelectedRename"
+                >
+                  <Check class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  class="p-0.5 rounded text-zinc-400 hover:bg-zinc-800"
+                  @click="renamingSelected = false"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <template v-else>
+                <span class="font-semibold text-zinc-100 truncate">{{ selectedAgent.display_name || selectedAgent.slug }}</span>
+                <button
+                  type="button"
+                  title="重命名工蜂"
+                  class="p-0.5 rounded text-zinc-500 hover:text-amber-400 transition-colors shrink-0"
+                  @click="startRenameSelected"
+                >
+                  <Pencil class="w-3 h-3" />
+                </button>
+              </template>
               <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-4.5 shrink-0">
                 {{ selectedAgent.runtime_state === 'passed' ? '已阅跳过' : selectedAgent.runtime_state }}
               </Badge>
@@ -1392,7 +1497,7 @@ onUnmounted(() => {
           >
             <div class="text-xs text-amber-400 font-medium flex items-center gap-1.5">
               <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              @{{ agents.find((a) => a.id === aid)?.slug || 'session' }}
+              {{ agents.find((a) => a.id === aid)?.display_name || agents.find((a) => a.id === aid)?.slug || '工蜂' }}
             </div>
             <div v-if="buf.thoughts" class="whitespace-pre-wrap text-xs text-zinc-400 font-mono">
               {{ buf.thoughts }}
@@ -1408,16 +1513,16 @@ onUnmounted(() => {
               v-for="a in agents"
               :key="a.id"
               type="button"
-              class="text-[11px] font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300 transition-colors"
-              @click="insertMention(a.slug)"
+              class="text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300 transition-colors"
+              @click="insertMention(a.display_name || a.slug)"
             >
-              @{{ a.slug }}
+              @{{ a.display_name || a.slug }}
             </button>
           </div>
           <form class="flex gap-2" @submit.prevent="sendMessage">
             <Input
               v-model="chatInput"
-              placeholder="发消息由沾边 Session 自主响应，或 @呼号 定向调用"
+              placeholder="发消息由相关工蜂自主响应，或 @工蜂名称 定向调用"
               class="h-8 text-xs"
             />
             <Button type="submit" size="sm" class="h-8 px-3 text-xs gap-1 shrink-0">
@@ -1465,6 +1570,16 @@ onUnmounted(() => {
             >
               新建空 Session
             </button>
+          </div>
+
+          <!-- Primary Worker Bee Name -->
+          <div class="space-y-1">
+            <Label class="text-xs">工蜂名称</Label>
+            <Input
+              v-model="newAgent.display_name"
+              placeholder="给工蜂起个名字，例如：前端重构 / payment-api"
+              class="h-8 text-xs"
+            />
           </div>
 
           <!-- Mode A: Aggregated Shared Sessions Pool (No Device Dropdown) -->
@@ -1553,7 +1668,7 @@ onUnmounted(() => {
                       >
                         {{ item.device_name }}
                       </span>
-                      <span class="font-medium truncate">{{ item.title }}</span>
+                      <span class="font-medium truncate">{{ item.name || item.title }}</span>
                     </div>
                     <span class="text-[10px] font-mono text-zinc-500 shrink-0">
                       {{ formatSessionTime(item.updated_at) }}
@@ -1693,116 +1808,145 @@ onUnmounted(() => {
             <div class="space-y-1.5">
               <div class="flex items-center justify-between">
                 <Label class="text-xs">工蜂工作目录</Label>
-                <div v-if="newAgent.device_id" class="flex items-center gap-3">
+                <label class="inline-flex items-center gap-2 cursor-pointer select-none">
+                  <span class="text-[11px] text-zinc-300">按名称自动建目录</span>
+                  <Switch v-model="newAutoCreateDir" />
+                </label>
+              </div>
+
+              <template v-if="newAutoCreateDir">
+                <div class="h-8 px-2.5 rounded-md border border-zinc-800 bg-zinc-900/70 flex items-center gap-2 font-mono text-xs overflow-hidden">
+                  <FolderPlus class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span class="truncate text-zinc-400">
+                    {{ (newAutoBaseRoot || candidateAllowedRoots[0] || '').replace(/\/+$/, '') }}/<span
+                      :class="safeNewAutoFolderSegment ? 'text-amber-300 font-medium' : 'text-zinc-500'"
+                    >{{ safeNewAutoFolderSegment || '工蜂名称' }}</span>
+                  </span>
+                </div>
+
+                <div v-if="candidateAllowedRoots.length > 1" class="flex flex-wrap gap-1 pt-0.5">
                   <button
+                    v-for="root in candidateAllowedRoots"
+                    :key="root"
                     type="button"
-                    class="text-[11px] text-zinc-400 hover:text-amber-300 flex items-center gap-1 transition-colors"
-                    @click="newAgentFolderOpen = !newAgentFolderOpen"
+                    class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded border transition-colors"
+                    :class="
+                      newAutoBaseRoot === root
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                        : 'bg-zinc-900 border-zinc-800 text-zinc-400 hover:text-zinc-200'
+                    "
+                    @click="newAutoBaseRoot = root"
                   >
-                    <FolderPlus class="w-3 h-3" />
-                    新建目录
+                    <Folder class="w-2.5 h-2.5" />
+                    {{ root }}
                   </button>
-                  <button
+                </div>
+              </template>
+
+              <template v-else>
+                <div class="flex items-center gap-1.5">
+                  <Input
+                    v-model="newAgent.working_dir"
+                    placeholder="/Users/you/workspace/existing-project"
+                    class="h-8 font-mono text-xs flex-1"
+                    @blur="onWorkingDirInput"
+                  />
+                  <Button
+                    v-if="newAgent.device_id"
                     type="button"
-                    class="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1 transition-colors"
+                    variant="outline"
+                    size="sm"
+                    class="h-8 px-2.5 text-xs gap-1 shrink-0"
                     @click="newDirBrowserOpen ? (newDirBrowserOpen = false) : browseNewAgentDir()"
                   >
-                    <FolderOpen class="w-3 h-3" />
-                    {{ newDirBrowserOpen ? '收起目录' : '选择目录' }}
-                  </button>
-                </div>
-              </div>
-
-              <Input
-                v-model="newAgent.working_dir"
-                placeholder="/Users/you/workspace/my-worker"
-                class="h-8 font-mono text-xs"
-                @blur="onWorkingDirInput"
-              />
-
-              <div
-                v-if="newAgentFolderOpen"
-                class="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/60 p-1.5"
-              >
-                <Input
-                  v-model="newAgentFolderName"
-                  placeholder="输入该工蜂专属目录名（将在当前路径下创建）"
-                  class="h-7 font-mono text-xs bg-zinc-950"
-                  @keydown.enter.prevent="createNewAgentWorkerDir"
-                />
-                <Button
-                  type="button"
-                  size="sm"
-                  class="h-7 px-2.5 text-xs shrink-0"
-                  :disabled="creatingNewAgentFolder || !newAgentFolderName.trim()"
-                  @click="createNewAgentWorkerDir"
-                >
-                  {{ creatingNewAgentFolder ? '创建中' : '创建并选用' }}
-                </Button>
-              </div>
-              <div v-if="visibleNewRootShortcuts.length" class="flex flex-wrap gap-1 pt-0.5">
-                <button
-                  v-for="root in visibleNewRootShortcuts"
-                  :key="root"
-                  type="button"
-                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
-                  @click="
-                    newAgent.working_dir = root;
-                    onWorkingDirInput();
-                    if (newDirBrowserOpen) browseNewAgentDir(root)
-                  "
-                >
-                  <Folder class="w-2.5 h-2.5 text-zinc-500" />
-                  {{ root }}
-                </button>
-              </div>
-
-              <div
-                v-if="newDirBrowserOpen"
-                class="rounded-md border border-zinc-800 bg-zinc-950/80 divide-y divide-zinc-800/70 max-h-36 overflow-y-auto"
-              >
-                <div class="px-2.5 py-1.5 flex items-center justify-between text-[11px] font-mono text-zinc-400 bg-zinc-900/50">
-                  <span class="truncate">{{ newBrowsedPath }}</span>
-                  <button
-                    v-if="canBrowseNewParentDir"
+                    <FolderOpen class="w-3.5 h-3.5 text-amber-400" />
+                    {{ newDirBrowserOpen ? '收起' : '选择目录' }}
+                  </Button>
+                  <Button
+                    v-if="newAgent.device_id"
                     type="button"
-                    class="text-amber-400 hover:text-amber-300 inline-flex items-center gap-0.5 shrink-0 ml-2"
-                    @click="browseNewParentDir"
+                    variant="outline"
+                    size="sm"
+                    class="h-8 px-2 text-xs shrink-0"
+                    title="手动新建目录"
+                    @click="newAgentFolderOpen = !newAgentFolderOpen"
                   >
-                    <ArrowUp class="w-3 h-3" />
-                    上级
+                    <FolderPlus class="w-3.5 h-3.5" />
+                  </Button>
+                </div>
+
+                <div
+                  v-if="newAgentFolderOpen"
+                  class="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/60 p-1.5"
+                >
+                  <Input
+                    v-model="newAgentFolderName"
+                    placeholder="输入新目录名"
+                    class="h-7 font-mono text-xs bg-zinc-950"
+                    @keydown.enter.prevent="createNewAgentWorkerDir"
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    class="h-7 px-2.5 text-xs shrink-0"
+                    :disabled="creatingNewAgentFolder || !newAgentFolderName.trim()"
+                    @click="createNewAgentWorkerDir"
+                  >
+                    {{ creatingNewAgentFolder ? '创建中' : '创建并选用' }}
+                  </Button>
+                </div>
+                <div v-if="visibleNewRootShortcuts.length" class="flex flex-wrap gap-1 pt-0.5">
+                  <button
+                    v-for="root in visibleNewRootShortcuts"
+                    :key="root"
+                    type="button"
+                    class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
+                    @click="
+                      newAgent.working_dir = root;
+                      onWorkingDirInput();
+                      if (newDirBrowserOpen) browseNewAgentDir(root)
+                    "
+                  >
+                    <Folder class="w-2.5 h-2.5 text-zinc-500" />
+                    {{ root }}
                   </button>
                 </div>
 
-                <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">正在读取目录...</div>
-                <div v-else-if="newBrowsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
-                  当前目录下无子文件夹（已选中当前目录）
-                </div>
-                <button
-                  v-for="d in newBrowsedDirs"
-                  :key="d.path"
-                  type="button"
-                  class="w-full text-left px-2.5 py-1.5 hover:bg-zinc-900 flex items-center gap-2 font-mono text-[11px] text-zinc-300"
-                  @click="browseNewAgentDir(d.path)"
+                <div
+                  v-if="newDirBrowserOpen"
+                  class="rounded-md border border-zinc-800 bg-zinc-950/80 divide-y divide-zinc-800/70 max-h-36 overflow-y-auto"
                 >
-                  <Folder class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span class="truncate">{{ d.name }}</span>
-                </button>
-              </div>
+                  <div class="px-2.5 py-1.5 flex items-center justify-between text-[11px] font-mono text-zinc-400 bg-zinc-900/50">
+                    <span class="truncate">{{ newBrowsedPath }}</span>
+                    <button
+                      v-if="canBrowseNewParentDir"
+                      type="button"
+                      class="text-amber-400 hover:text-amber-300 inline-flex items-center gap-0.5 shrink-0 ml-2"
+                      @click="browseNewParentDir"
+                    >
+                      <ArrowUp class="w-3 h-3" />
+                      上级
+                    </button>
+                  </div>
+
+                  <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">正在读取目录...</div>
+                  <div v-else-if="newBrowsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
+                    当前目录下无子文件夹（已选中当前目录）
+                  </div>
+                  <button
+                    v-for="d in newBrowsedDirs"
+                    :key="d.path"
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 hover:bg-zinc-900 flex items-center gap-2 font-mono text-[11px] text-zinc-300"
+                    @click="browseNewAgentDir(d.path)"
+                  >
+                    <Folder class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span class="truncate">{{ d.name }}</span>
+                  </button>
+                </div>
+              </template>
             </div>
           </template>
-
-          <!-- Room Handle & Display Label -->
-          <div class="grid grid-cols-2 gap-2.5">
-            <div class="space-y-1">
-              <Label class="text-xs">房间呼号 (@slug)</Label>
-              <Input v-model="newAgent.slug" placeholder="server" class="h-8 font-mono text-xs" />
-            </div>
-            <div class="space-y-1">
-              <Label class="text-xs">显示名（可选）</Label>
-              <Input v-model="newAgent.display_name" placeholder="默认取会话标题" class="h-8 text-xs" />
-            </div>
-          </div>
 
           <!-- Optional Folded Supplement -->
           <div>
@@ -1829,7 +1973,11 @@ onUnmounted(() => {
         <DialogFooter>
           <Button
             size="sm"
-            :disabled="!newAgent.slug.trim() || (mountMode === 'existing' && !newAgent.external_session_id.trim())"
+            :disabled="
+              !newAgent.display_name.trim() ||
+              (mountMode === 'existing' && !newAgent.external_session_id.trim()) ||
+              (mountMode === 'new' && !newAutoCreateDir && !newAgent.working_dir.trim())
+            "
             @click="submitNewAgent"
           >
             派驻上座
@@ -1842,7 +1990,7 @@ onUnmounted(() => {
     <Dialog v-model:open="rebindDialogOpen">
       <DialogContent class="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>切换绑定 Session (@{{ selectedAgent?.slug }})</DialogTitle>
+          <DialogTitle>切换绑定 Session ({{ selectedAgent?.display_name || selectedAgent?.slug }})</DialogTitle>
         </DialogHeader>
 
         <div class="space-y-3 py-1 text-xs">

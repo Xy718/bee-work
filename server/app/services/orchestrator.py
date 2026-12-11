@@ -18,6 +18,7 @@ from app.core.database import get_session_factory
 from app.core.events import event_bus
 from app.models.agent import AgentProfile, AgentSession
 from app.models.collaboration import Blackboard, WorkspaceMessage, WorkspaceTask
+from app.models.device import BridgeDevice
 from app.models.usage import UsageLog
 from app.models.workspace import Workspace
 from app.services.session_watch_service import sync_device_watched_sessions
@@ -430,11 +431,18 @@ class Orchestrator:
             return msg
 
         allow_pass = False
+        lower_content = (content or "").lower()
+        name_matched = [
+            a
+            for a in agents
+            if a.display_name.strip() and f"@{a.display_name.strip().lower()}" in lower_content
+        ]
         if force_target_ids is not None:
             targets = [a for a in agents if a.id in set(force_target_ids)]
-        elif mentions:
+        elif mentions or name_matched:
             mention_set = set(mentions)
-            targets = [a for a in agents if a.slug.lower() in mention_set]
+            matched_ids = {a.id for a in name_matched}
+            targets = [a for a in agents if a.slug.lower() in mention_set or a.id in matched_ids]
         else:
             targets, allow_pass = await self._select_relevant_targets(db, workspace.id, content, agents)
 
@@ -697,6 +705,16 @@ class Orchestrator:
                     self._active_turns.pop(agent.id, None)
 
                 if newly_bound_sid:
+                    if agent.device_id and agent.display_name.strip():
+                        dev_row = (
+                            await db.execute(select(BridgeDevice).where(BridgeDevice.id == agent.device_id))
+                        ).scalar_one_or_none()
+                        if dev_row:
+                            caps = dict(dev_row.capabilities or {})
+                            smap = dict(caps.get("session_names") or {})
+                            smap.setdefault(f"{agent.provider_id}:{newly_bound_sid}", agent.display_name.strip())
+                            caps["session_names"] = smap
+                            dev_row.capabilities = caps
                     await sync_device_watched_sessions(db, agent.device_id)
 
                 latency_ms = int(usage_data.get("latency_ms") or (time.monotonic() - t0) * 1000)
