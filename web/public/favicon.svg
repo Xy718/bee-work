@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="32" y1="2" x2="32" y2="62" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1A1A1F"/>
+      <stop offset="1" stop-color="#0B0B0D"/>
+    </linearGradient>
+    <linearGradient id="gold" x1="32" y1="10" x2="32" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FDD34D"/>
+      <stop offset="0.52" stop-color="#F59E0B"/>
+      <stop offset="1" stop-color="#D97706"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#bg)" stroke="#2A2A32" stroke-width="1.5"/>
+  <!-- 3 isometric bridge spokes -->
+  <path d="M32 13V25M15.5 41.5L26 35.5M48.5 41.5L38 35.5" stroke="url(#gold)" stroke-width="3.6" stroke-linecap="round"/>
+  <!-- Outer primary hexagon -->
+  <polygon points="32,12 49.3,22 49.3,42 32,52 14.7,42 14.7,22" stroke="url(#gold)" stroke-width="4.4" stroke-linejoin="round"/>
+  <!-- Inner core hexagon monolith -->
+  <polygon points="32,24.2 38.8,28.1 38.8,35.9 32,39.8 25.2,35.9 25.2,28.1" fill="url(#gold)"/>
+  <!-- Center precision pin -->
+  <polygon points="32,29.5 34.2,30.75 34.2,33.25 32,34.5 29.8,33.25 29.8,30.75" fill="#0D0D10"/>
+</svg>
