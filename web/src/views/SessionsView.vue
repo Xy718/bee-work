@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   ArrowRight,
@@ -21,6 +21,7 @@ import {
 import { api } from '@/services/api'
 import { floorCode } from '@/composables/useHiveLayout'
 import { spiralLayout } from '@/composables/useHexLayout'
+import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -115,6 +116,9 @@ const mountDialogOpen = ref(false)
 const targetSession = ref<SharedSessionItem | null>(null)
 const targetWorkspaceId = ref('')
 const targetDisplayName = ref('')
+const targetSlugBase = ref('')
+const targetSlugSuffix = ref(generateSafeSuffix(6))
+const targetSlugManual = ref(false)
 const mountError = ref('')
 
 // Inline rename on worker list
@@ -133,6 +137,9 @@ const autoCreateDirByName = ref(true)
 const autoBaseRoot = ref('')
 const newWorkspaceId = ref('')
 const newDisplayName = ref('')
+const newSlugBase = ref('')
+const newSlugSuffix = ref(generateSafeSuffix(6))
+const newSlugManual = ref(false)
 const newInitialPrompt = ref('')
 
 // Remote directory browser & dedicated folder creator inside Create dialog
@@ -269,17 +276,51 @@ function mountedEntriesFor(item: SharedSessionItem) {
   return []
 }
 
-function sanitizeFolderName(raw: string): string {
-  return raw
-    .trim()
-    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
-    .replace(/^\.+/, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
+const newSlugValid = computed(() => isValidDnsLabel(newSlugBase.value))
+const newFullSlug = computed(() =>
+  newSlugBase.value ? `${newSlugBase.value}-${newSlugSuffix.value}` : '',
+)
+const newSlugConflict = computed(() => {
+  if (!newFullSlug.value || !selectedCreateWorkspace.value) return false
+  return selectedCreateWorkspace.value.agents.some(
+    (a) => a.slug.toLowerCase() === newFullSlug.value.toLowerCase(),
+  )
+})
+
+const targetSlugValid = computed(() => isValidDnsLabel(targetSlugBase.value))
+const targetFullSlug = computed(() =>
+  targetSlugBase.value ? `${targetSlugBase.value}-${targetSlugSuffix.value}` : '',
+)
+const targetSlugConflict = computed(() => {
+  if (!targetFullSlug.value || !selectedMountWorkspace.value) return false
+  return selectedMountWorkspace.value.agents.some(
+    (a) => a.slug.toLowerCase() === targetFullSlug.value.toLowerCase(),
+  )
+})
+
+watch(newDisplayName, (val) => {
+  if (!newSlugManual.value) {
+    newSlugBase.value = toDnsSlug(val, 28)
+  }
+})
+
+watch(targetDisplayName, (val) => {
+  if (!targetSlugManual.value) {
+    targetSlugBase.value = toDnsSlug(val, 28)
+  }
+})
+
+function resetNewAutoSlug() {
+  newSlugManual.value = false
+  newSlugBase.value = toDnsSlug(newDisplayName.value, 28)
 }
 
-const safeAutoFolderSegment = computed(() => sanitizeFolderName(newDisplayName.value))
+function resetTargetAutoSlug() {
+  targetSlugManual.value = false
+  targetSlugBase.value = toDnsSlug(targetDisplayName.value, 28)
+}
+
+const safeAutoFolderSegment = computed(() => (newSlugValid.value ? newFullSlug.value : ''))
 
 const computedAutoWorkingDir = computed(() => {
   const base = (autoBaseRoot.value || selectedDeviceRoots.value[0] || '').replace(/\/+$/, '')
@@ -302,26 +343,6 @@ function formatTime(iso: string): string {
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-function suggestSlugForWorkspace(wsId: string, preferredName: string, fallbackPrefix = 'worker'): string {
-  const ws = workspaces.value.find((w) => w.id === wsId)
-  const ascii = preferredName
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 24)
-  const basePrefix =
-    fallbackPrefix
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'worker'
-  const clean = ascii || basePrefix
-  const used = new Set((ws?.agents || []).map((a) => a.slug.toLowerCase()))
-  if (!used.has(clean)) return clean
-  let i = 2
-  while (used.has(`${clean}-${i}`)) i++
-  return `${clean}-${i}`
-}
-
 function pickNextEmptyHex(wsId: string): { q: number; r: number } {
   const ws = workspaces.value.find((w) => w.id === wsId)
   const occupied = new Set<string>(['0:0'])
@@ -342,6 +363,9 @@ function openCreateDialog() {
   newFolderName.value = ''
   newInitialPrompt.value = ''
   newDisplayName.value = ''
+  newSlugBase.value = ''
+  newSlugSuffix.value = generateSafeSuffix(6)
+  newSlugManual.value = false
   autoCreateDirByName.value = true
 
   const firstDev = onlineDevices.value[0] || devices.value[0] || null
@@ -436,7 +460,17 @@ function browseParentDir() {
 
 async function submitCreateWorker() {
   const dispName = newDisplayName.value.trim()
-  if (!newDeviceId.value || !newProviderId.value || !dispName) return
+  const slug = newFullSlug.value
+  if (
+    !newDeviceId.value ||
+    !newProviderId.value ||
+    !dispName ||
+    !newSlugValid.value ||
+    newSlugConflict.value ||
+    !slug
+  ) {
+    return
+  }
   creating.value = true
   createError.value = ''
   try {
@@ -461,7 +495,6 @@ async function submitCreateWorker() {
       wsId = createdWs.id
     }
 
-    const slug = suggestSlugForWorkspace(wsId, dispName, newProviderId.value)
     const coord = pickNextEmptyHex(wsId)
 
     await api.post(`/workspaces/${wsId}/agents`, {
@@ -534,19 +567,27 @@ function openMountToFloor(item: SharedSessionItem) {
   if (!targetWorkspaceId.value && workspaces.value.length > 0) {
     targetWorkspaceId.value = workspaces.value[0].id
   }
-  targetDisplayName.value = item.name || item.title || dirBasename(item.working_dir) || item.provider_id
+  const initialName = item.name || item.title || dirBasename(item.working_dir) || item.provider_id
+  targetSlugManual.value = false
+  targetSlugSuffix.value = generateSafeSuffix(6)
+  targetDisplayName.value = initialName
+  targetSlugBase.value = toDnsSlug(initialName, 28) || toDnsSlug(item.provider_id, 28)
   mountDialogOpen.value = true
 }
 
 async function submitMountToFloor() {
-  if (!targetSession.value || !targetWorkspaceId.value || !targetDisplayName.value.trim()) return
+  if (
+    !targetSession.value ||
+    !targetWorkspaceId.value ||
+    !targetDisplayName.value.trim() ||
+    !targetSlugValid.value ||
+    targetSlugConflict.value
+  ) {
+    return
+  }
   mountError.value = ''
   const dispName = targetDisplayName.value.trim()
-  const slug = suggestSlugForWorkspace(
-    targetWorkspaceId.value,
-    dispName,
-    targetSession.value.provider_id,
-  )
+  const slug = targetFullSlug.value
   const coord = pickNextEmptyHex(targetWorkspaceId.value)
   try {
     if (targetSession.value.external_session_id) {
@@ -835,14 +876,64 @@ onMounted(loadPool)
         </DialogHeader>
 
         <div class="grid gap-3 py-1 text-xs">
-          <!-- 1. Worker Bee Name (First-Class Identity) -->
+          <!-- 1. Worker Bee Name + Live Pinyin DNS-Safe Slug with Random Suffix -->
           <div class="space-y-1">
             <Label class="text-xs">工蜂名称</Label>
             <Input
               v-model="newDisplayName"
-              placeholder="给工蜂起个名字，例如：前端重构 / payment-api"
+              placeholder="支持中文或英文，例如：你好 / 前端重构 / Payment API"
               class="h-8 text-xs"
             />
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <Label class="text-xs">工蜂标识 (Slug)</Label>
+                <span
+                  v-if="newSlugBase && !newSlugManual"
+                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
+                >
+                  自动生成
+                </span>
+              </div>
+              <button
+                v-if="newSlugManual"
+                type="button"
+                class="text-[11px] text-amber-400 hover:text-amber-300"
+                @click="resetNewAutoSlug"
+              >
+                恢复自动生成
+              </button>
+            </div>
+            <div class="flex items-center">
+              <Input
+                v-model="newSlugBase"
+                placeholder="ni-hao"
+                class="h-8 font-mono text-xs rounded-r-none flex-1"
+                :class="
+                  (newSlugBase && !newSlugValid) || newSlugConflict
+                    ? 'border-destructive'
+                    : newSlugBase && newSlugValid
+                      ? 'border-emerald-500/50'
+                      : ''
+                "
+                @input="newSlugManual = true"
+              />
+              <span class="h-8 px-2.5 flex items-center gap-1.5 rounded-r-md border border-l-0 border-zinc-800 bg-zinc-900 font-mono text-xs text-zinc-400 select-none whitespace-nowrap shrink-0">
+                -{{ newSlugSuffix }}
+                <Check
+                  v-if="newSlugBase && newSlugValid && !newSlugConflict"
+                  class="w-3.5 h-3.5 text-emerald-400"
+                />
+              </span>
+            </div>
+            <p v-if="newSlugBase && !newSlugValid" class="text-[11px] text-destructive">
+              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+            </p>
+            <p v-else-if="newSlugConflict" class="text-[11px] text-destructive">
+              当前楼层已存在相同标识，请修改前缀
+            </p>
           </div>
 
           <!-- 2. Specify Device + Specify Agent (Icon Status Indicators) -->
@@ -961,7 +1052,7 @@ onMounted(loadPool)
                 <span class="truncate text-zinc-400">
                   {{ (autoBaseRoot || selectedDeviceRoots[0] || '').replace(/\/+$/, '') }}/<span
                     :class="safeAutoFolderSegment ? 'text-amber-300 font-medium' : 'text-zinc-500'"
-                  >{{ safeAutoFolderSegment || '工蜂名称' }}</span>
+                  >{{ safeAutoFolderSegment || `slug-${newSlugSuffix}` }}</span>
                 </span>
               </div>
 
@@ -1153,6 +1244,8 @@ onMounted(loadPool)
               !newDeviceId ||
               !newProviderId ||
               !newDisplayName.trim() ||
+              !newSlugValid ||
+              newSlugConflict ||
               (!autoCreateDirByName && !newWorkingDir.trim())
             "
             @click="submitCreateWorker"
@@ -1182,9 +1275,59 @@ onMounted(loadPool)
             <Label class="text-xs">工蜂名称</Label>
             <Input
               v-model="targetDisplayName"
-              placeholder="输入工蜂名称"
+              placeholder="支持中文或英文"
               class="h-8 text-xs"
             />
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <Label class="text-xs">工蜂标识 (Slug)</Label>
+                <span
+                  v-if="targetSlugBase && !targetSlugManual"
+                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
+                >
+                  自动生成
+                </span>
+              </div>
+              <button
+                v-if="targetSlugManual"
+                type="button"
+                class="text-[11px] text-amber-400 hover:text-amber-300"
+                @click="resetTargetAutoSlug"
+              >
+                恢复自动生成
+              </button>
+            </div>
+            <div class="flex items-center">
+              <Input
+                v-model="targetSlugBase"
+                placeholder="worker"
+                class="h-8 font-mono text-xs rounded-r-none flex-1"
+                :class="
+                  (targetSlugBase && !targetSlugValid) || targetSlugConflict
+                    ? 'border-destructive'
+                    : targetSlugBase && targetSlugValid
+                      ? 'border-emerald-500/50'
+                      : ''
+                "
+                @input="targetSlugManual = true"
+              />
+              <span class="h-8 px-2.5 flex items-center gap-1.5 rounded-r-md border border-l-0 border-zinc-800 bg-zinc-900 font-mono text-xs text-zinc-400 select-none whitespace-nowrap shrink-0">
+                -{{ targetSlugSuffix }}
+                <Check
+                  v-if="targetSlugBase && targetSlugValid && !targetSlugConflict"
+                  class="w-3.5 h-3.5 text-emerald-400"
+                />
+              </span>
+            </div>
+            <p v-if="targetSlugBase && !targetSlugValid" class="text-[11px] text-destructive">
+              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+            </p>
+            <p v-else-if="targetSlugConflict" class="text-[11px] text-destructive">
+              当前楼层已存在相同标识，请修改前缀
+            </p>
           </div>
 
           <div class="space-y-1">
@@ -1229,7 +1372,11 @@ onMounted(loadPool)
         </div>
 
         <DialogFooter>
-          <Button size="sm" :disabled="!targetWorkspaceId || !targetDisplayName.trim()" @click="submitMountToFloor">
+          <Button
+            size="sm"
+            :disabled="!targetWorkspaceId || !targetDisplayName.trim() || !targetSlugValid || targetSlugConflict"
+            @click="submitMountToFloor"
+          >
             派驻并进入楼层
           </Button>
         </DialogFooter>

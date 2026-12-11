@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
@@ -14,6 +14,7 @@ import {
 } from 'lucide-vue-next'
 import { api } from '@/services/api'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
+import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
 import HiveShaft3D, {
   type HiveAgentSummary,
   type HiveWorkspaceFloor,
@@ -54,7 +55,9 @@ const hiveRef = ref<InstanceType<typeof HiveShaft3D> | null>(null)
 
 const createOpen = ref(false)
 const newName = ref('')
-const newSlug = ref('')
+const newSlugBase = ref('')
+const newSlugSuffix = ref(generateSafeSuffix(6))
+const newSlugManual = ref(false)
 const newDesc = ref('')
 const selectedTemplate = ref('')
 const errorMsg = ref('')
@@ -120,40 +123,51 @@ function enterWorkspace(workspaceId: string) {
   router.push(`/workspaces/${workspaceId}`)
 }
 
-function autoSlug() {
-  if (!newSlug.value && newName.value) {
-    newSlug.value =
-      newName.value
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-|-$/g, '') || `sector-${Date.now().toString(36)}`
+const newSlugValid = computed(() => isValidDnsLabel(newSlugBase.value))
+const fullNewWorkspaceSlug = computed(() =>
+  newSlugBase.value ? `${newSlugBase.value}-${newSlugSuffix.value}` : '',
+)
+
+watch(newName, (val) => {
+  if (!newSlugManual.value) {
+    newSlugBase.value = toDnsSlug(val, 24)
   }
-}
+})
+
+watch(createOpen, (open) => {
+  if (open) {
+    newName.value = ''
+    newSlugBase.value = ''
+    newSlugSuffix.value = generateSafeSuffix(6)
+    newSlugManual.value = false
+    newDesc.value = ''
+    errorMsg.value = ''
+  }
+})
 
 async function createWorkspace() {
   errorMsg.value = ''
-  autoSlug()
+  const slug =
+    fullNewWorkspaceSlug.value ||
+    `${toDnsSlug(newName.value, 24) || 'sector'}-${newSlugSuffix.value}`
   try {
     let createdId = ''
     if (selectedTemplate.value) {
       const { data } = await api.post('/workspaces/from-template', {
         template_slug: selectedTemplate.value,
         name: newName.value,
-        slug: newSlug.value,
+        slug,
       })
       createdId = data.id
     } else {
       const { data } = await api.post('/workspaces', {
         name: newName.value,
-        slug: newSlug.value,
+        slug,
         description: newDesc.value,
       })
       createdId = data.id
     }
     createOpen.value = false
-    newName.value = ''
-    newSlug.value = ''
-    newDesc.value = ''
     selectedTemplate.value = ''
     await router.push(`/workspaces/${createdId}`)
   } catch (err: unknown) {
@@ -558,11 +572,46 @@ onUnmounted(() => {
         <div class="space-y-3.5 py-1">
           <div class="space-y-1.5">
             <Label class="text-xs">名称</Label>
-            <Input v-model="newName" placeholder="核心研发室" @blur="autoSlug" />
+            <Input v-model="newName" placeholder="核心研发室" />
           </div>
           <div class="space-y-1.5">
-            <Label class="text-xs">标识 (slug)</Label>
-            <Input v-model="newSlug" placeholder="core-dev" class="font-mono text-xs" />
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <Label class="text-xs">标识 (Slug)</Label>
+                <span
+                  v-if="newSlugBase && !newSlugManual"
+                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
+                >
+                  自动生成
+                </span>
+              </div>
+              <button
+                v-if="newSlugManual"
+                type="button"
+                class="text-[11px] text-amber-400 hover:text-amber-300"
+                @click="
+                  newSlugManual = false;
+                  newSlugBase = toDnsSlug(newName, 24)
+                "
+              >
+                恢复自动生成
+              </button>
+            </div>
+            <div class="flex items-center">
+              <Input
+                v-model="newSlugBase"
+                placeholder="he-xin-yan-fa-shi"
+                class="font-mono text-xs rounded-r-none flex-1"
+                :class="newSlugBase && !newSlugValid ? 'border-destructive' : ''"
+                @input="newSlugManual = true"
+              />
+              <span class="h-9 px-2.5 flex items-center rounded-r-md border border-l-0 border-zinc-800 bg-zinc-900 font-mono text-xs text-zinc-400 select-none whitespace-nowrap shrink-0">
+                -{{ newSlugSuffix }}
+              </span>
+            </div>
+            <p v-if="newSlugBase && !newSlugValid" class="text-[11px] text-destructive">
+              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+            </p>
           </div>
           <div v-if="templates.length" class="space-y-1.5">
             <Label class="text-xs">模板</Label>
@@ -602,7 +651,7 @@ onUnmounted(() => {
           <p v-if="errorMsg" class="text-xs text-destructive">{{ errorMsg }}</p>
         </div>
         <DialogFooter>
-          <Button size="sm" :disabled="!newName.trim()" @click="createWorkspace">
+          <Button size="sm" :disabled="!newName.trim() || !newSlugValid" @click="createWorkspace">
             {{ t('common.create') }}
           </Button>
         </DialogFooter>

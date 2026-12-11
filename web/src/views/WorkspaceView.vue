@@ -37,6 +37,7 @@ import { api, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import HexWorkspace3D, { type WorkspaceAgentItem } from '@/components/hex3d/HexWorkspace3D.vue'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
+import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -259,6 +260,9 @@ const newAgentFolderName = ref('')
 const creatingNewAgentFolder = ref(false)
 const newAutoCreateDir = ref(true)
 const newAutoBaseRoot = ref('')
+const newAgentSlugBase = ref('')
+const newAgentSlugSuffix = ref(generateSafeSuffix(6))
+const newAgentSlugManual = ref(false)
 
 // Inline rename for selected worker in right chat header
 const renamingSelected = ref(false)
@@ -285,17 +289,32 @@ const selectedNewProvider = computed(
 
 const candidateAllowedRoots = computed(() => selectedNewDevice.value?.allowed_roots || [])
 
-function sanitizeWorkerFolder(raw: string): string {
-  return raw
-    .trim()
-    .replace(/[\\/:*?"<>|\x00-\x1f]+/g, '-')
-    .replace(/^\.+/, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
+const newAgentSlugValid = computed(() => isValidDnsLabel(newAgentSlugBase.value))
+const newAgentFullSlug = computed(() =>
+  newAgentSlugBase.value ? `${newAgentSlugBase.value}-${newAgentSlugSuffix.value}` : '',
+)
+const newAgentSlugConflict = computed(() => {
+  if (!newAgentFullSlug.value) return false
+  return agents.value.some((a) => a.slug.toLowerCase() === newAgentFullSlug.value.toLowerCase())
+})
+
+watch(
+  () => newAgent.value.display_name,
+  (val) => {
+    if (!newAgentSlugManual.value) {
+      newAgentSlugBase.value = toDnsSlug(val, 28)
+    }
+  },
+)
+
+function resetNewAgentAutoSlug() {
+  newAgentSlugManual.value = false
+  newAgentSlugBase.value = toDnsSlug(newAgent.value.display_name, 28)
 }
 
-const safeNewAutoFolderSegment = computed(() => sanitizeWorkerFolder(newAgent.value.display_name))
+const safeNewAutoFolderSegment = computed(() =>
+  newAgentSlugValid.value ? newAgentFullSlug.value : '',
+)
 
 const computedNewAutoWorkingDir = computed(() => {
   const base = (newAutoBaseRoot.value || candidateAllowedRoots.value[0] || '').replace(/\/+$/, '')
@@ -336,25 +355,6 @@ function scrollChatToBottom() {
       el.scrollTop = el.scrollHeight
     }
   })
-}
-
-function makeUniqueSlug(preferredRaw: string, fallbackPrefix = 'worker'): string {
-  const ascii = preferredRaw
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 24)
-  const fallback =
-    fallbackPrefix
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, '-')
-      .replace(/^-+|-+$/g, '') || 'worker'
-  const clean = ascii || fallback
-  const existing = new Set(agents.value.map((a) => a.slug.toLowerCase()))
-  if (!existing.has(clean)) return clean
-  let i = 2
-  while (existing.has(`${clean}-${i}`)) i++
-  return `${clean}-${i}`
 }
 
 function dirBasename(pathStr: string): string {
@@ -458,8 +458,6 @@ async function browseNewAgentDir(targetPath?: string) {
     newBrowsedPath.value = data.path || queryPath
     newBrowsedDirs.value = data.directories || []
     newAgent.value.working_dir = newBrowsedPath.value
-    const base = dirBasename(newAgent.value.working_dir) || newAgent.value.provider_id
-    newAgent.value.slug = makeUniqueSlug(base)
   } finally {
     loadingNewDirs.value = false
   }
@@ -509,8 +507,9 @@ function pickDiscoveredSession(item: DiscoveredSessionItem) {
   newAgent.value.working_dir = item.working_dir
   const base = dirBasename(item.working_dir) || item.provider_id
   const chosenName = item.name || item.title || `${item.provider_id} (${base})`
+  newAgentSlugManual.value = false
   newAgent.value.display_name = chosenName
-  newAgent.value.slug = makeUniqueSlug(chosenName, item.provider_id)
+  newAgentSlugBase.value = toDnsSlug(chosenName, 28) || toDnsSlug(item.provider_id, 28)
 }
 
 function onWorkingDirInput() {
@@ -703,9 +702,12 @@ function openCreateAt(coord: { q: number; r: number }) {
   newAgentFolderName.value = ''
   newAutoCreateDir.value = true
   newAutoBaseRoot.value = defaultRoot
+  newAgentSlugBase.value = ''
+  newAgentSlugSuffix.value = generateSafeSuffix(6)
+  newAgentSlugManual.value = false
 
   newAgent.value = {
-    slug: makeUniqueSlug(provId, provId),
+    slug: '',
     display_name: '',
     system_prompt: '',
     device_id: firstOnline?.id || '',
@@ -723,7 +725,8 @@ function openCreateAt(coord: { q: number; r: number }) {
 
 async function submitNewAgent() {
   const dispName = newAgent.value.display_name.trim()
-  if (!dispName) return
+  const slug = newAgentFullSlug.value
+  if (!dispName || !newAgentSlugValid.value || newAgentSlugConflict.value || !slug) return
   const extSid = mountMode.value === 'existing' ? newAgent.value.external_session_id.trim() : ''
   let finalWorkingDir = newAgent.value.working_dir.trim()
 
@@ -736,8 +739,6 @@ async function submitNewAgent() {
       finalWorkingDir = dirRes.path || finalWorkingDir
     }
   }
-
-  const slug = makeUniqueSlug(dispName, newAgent.value.provider_id)
 
   if (extSid && newAgent.value.device_id) {
     await api.put('/sessions/name', {
@@ -1572,14 +1573,64 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <!-- Primary Worker Bee Name -->
+          <!-- Primary Worker Bee Name + Live Pinyin DNS-Safe Slug with Random Suffix -->
           <div class="space-y-1">
             <Label class="text-xs">工蜂名称</Label>
             <Input
               v-model="newAgent.display_name"
-              placeholder="给工蜂起个名字，例如：前端重构 / payment-api"
+              placeholder="支持中文或英文，例如：你好 / 前端重构 / Payment API"
               class="h-8 text-xs"
             />
+          </div>
+
+          <div class="space-y-1">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-2">
+                <Label class="text-xs">工蜂标识 (Slug)</Label>
+                <span
+                  v-if="newAgentSlugBase && !newAgentSlugManual"
+                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
+                >
+                  自动生成
+                </span>
+              </div>
+              <button
+                v-if="newAgentSlugManual"
+                type="button"
+                class="text-[11px] text-amber-400 hover:text-amber-300"
+                @click="resetNewAgentAutoSlug"
+              >
+                恢复自动生成
+              </button>
+            </div>
+            <div class="flex items-center">
+              <Input
+                v-model="newAgentSlugBase"
+                placeholder="ni-hao"
+                class="h-8 font-mono text-xs rounded-r-none flex-1"
+                :class="
+                  (newAgentSlugBase && !newAgentSlugValid) || newAgentSlugConflict
+                    ? 'border-destructive'
+                    : newAgentSlugBase && newAgentSlugValid
+                      ? 'border-emerald-500/50'
+                      : ''
+                "
+                @input="newAgentSlugManual = true"
+              />
+              <span class="h-8 px-2.5 flex items-center gap-1.5 rounded-r-md border border-l-0 border-zinc-800 bg-zinc-900 font-mono text-xs text-zinc-400 select-none whitespace-nowrap shrink-0">
+                -{{ newAgentSlugSuffix }}
+                <Check
+                  v-if="newAgentSlugBase && newAgentSlugValid && !newAgentSlugConflict"
+                  class="w-3.5 h-3.5 text-emerald-400"
+                />
+              </span>
+            </div>
+            <p v-if="newAgentSlugBase && !newAgentSlugValid" class="text-[11px] text-destructive">
+              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+            </p>
+            <p v-else-if="newAgentSlugConflict" class="text-[11px] text-destructive">
+              当前楼层已存在相同标识，请修改前缀
+            </p>
           </div>
 
           <!-- Mode A: Aggregated Shared Sessions Pool (No Device Dropdown) -->
@@ -1820,7 +1871,7 @@ onUnmounted(() => {
                   <span class="truncate text-zinc-400">
                     {{ (newAutoBaseRoot || candidateAllowedRoots[0] || '').replace(/\/+$/, '') }}/<span
                       :class="safeNewAutoFolderSegment ? 'text-amber-300 font-medium' : 'text-zinc-500'"
-                    >{{ safeNewAutoFolderSegment || '工蜂名称' }}</span>
+                    >{{ safeNewAutoFolderSegment || `slug-${newAgentSlugSuffix}` }}</span>
                   </span>
                 </div>
 
@@ -1975,6 +2026,8 @@ onUnmounted(() => {
             size="sm"
             :disabled="
               !newAgent.display_name.trim() ||
+              !newAgentSlugValid ||
+              newAgentSlugConflict ||
               (mountMode === 'existing' && !newAgent.external_session_id.trim()) ||
               (mountMode === 'new' && !newAutoCreateDir && !newAgent.working_dir.trim())
             "
