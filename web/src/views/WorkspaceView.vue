@@ -14,6 +14,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  FolderPlus,
   Hexagon,
   LayoutGrid,
   MessageSquare,
@@ -249,6 +250,9 @@ const loadingRebindSessions = ref(false)
 const rebindExternalId = ref('')
 const rebindTitle = ref('')
 const rebindWorkingDir = ref('')
+const newAgentFolderOpen = ref(false)
+const newAgentFolderName = ref('')
+const creatingNewAgentFolder = ref(false)
 
 const filteredMountSessions = computed(() => {
   if (!mountProviderFilter.value) return discoveredSessions.value
@@ -423,6 +427,32 @@ async function browseNewAgentDir(targetPath?: string) {
     newAgent.value.slug = makeUniqueSlug(base)
   } finally {
     loadingNewDirs.value = false
+  }
+}
+
+async function createNewAgentWorkerDir() {
+  const folder = newAgentFolderName.value.trim().replace(/^\/+|\/+$/g, '')
+  if (!newAgent.value.device_id || !folder) return
+  const baseDir = (
+    (newDirBrowserOpen.value ? newBrowsedPath.value : newAgent.value.working_dir.trim()) ||
+    candidateAllowedRoots.value[0] ||
+    ''
+  ).replace(/\/+$/, '')
+  if (!baseDir) return
+  creatingNewAgentFolder.value = true
+  try {
+    const targetPath = `${baseDir}/${folder}`
+    const { data } = await api.post(`/devices/${newAgent.value.device_id}/dirs`, { path: targetPath })
+    const createdPath = data.path || targetPath
+    newAgent.value.working_dir = createdPath
+    newAgentFolderName.value = ''
+    newAgentFolderOpen.value = false
+    onWorkingDirInput()
+    if (newDirBrowserOpen.value) {
+      await browseNewAgentDir(createdPath)
+    }
+  } finally {
+    creatingNewAgentFolder.value = false
   }
 }
 
@@ -1547,10 +1577,10 @@ onUnmounted(() => {
                 />
               </div>
               <div class="space-y-1">
-                <Label class="text-xs">工作目录</Label>
+                <Label class="text-xs">工蜂工作目录</Label>
                 <Input
                   v-model="newAgent.working_dir"
-                  placeholder="/Users/you/workspace"
+                  placeholder="/Users/you/workspace/my-worker"
                   class="h-8 font-mono text-xs"
                 />
               </div>
@@ -1662,24 +1692,54 @@ onUnmounted(() => {
 
             <div class="space-y-1.5">
               <div class="flex items-center justify-between">
-                <Label class="text-xs">设备工作目录</Label>
-                <button
-                  v-if="newAgent.device_id"
-                  type="button"
-                  class="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1"
-                  @click="newDirBrowserOpen ? (newDirBrowserOpen = false) : browseNewAgentDir()"
-                >
-                  <FolderOpen class="w-3 h-3" />
-                  {{ newDirBrowserOpen ? '收起目录' : '浏览设备目录' }}
-                </button>
+                <Label class="text-xs">工蜂工作目录</Label>
+                <div v-if="newAgent.device_id" class="flex items-center gap-3">
+                  <button
+                    type="button"
+                    class="text-[11px] text-zinc-400 hover:text-amber-300 flex items-center gap-1 transition-colors"
+                    @click="newAgentFolderOpen = !newAgentFolderOpen"
+                  >
+                    <FolderPlus class="w-3 h-3" />
+                    新建目录
+                  </button>
+                  <button
+                    type="button"
+                    class="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1 transition-colors"
+                    @click="newDirBrowserOpen ? (newDirBrowserOpen = false) : browseNewAgentDir()"
+                  >
+                    <FolderOpen class="w-3 h-3" />
+                    {{ newDirBrowserOpen ? '收起目录' : '选择目录' }}
+                  </button>
+                </div>
               </div>
 
               <Input
                 v-model="newAgent.working_dir"
-                placeholder="/Users/you/workspace/project"
+                placeholder="/Users/you/workspace/my-worker"
                 class="h-8 font-mono text-xs"
                 @blur="onWorkingDirInput"
               />
+
+              <div
+                v-if="newAgentFolderOpen"
+                class="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/60 p-1.5"
+              >
+                <Input
+                  v-model="newAgentFolderName"
+                  placeholder="输入该工蜂专属目录名（将在当前路径下创建）"
+                  class="h-7 font-mono text-xs bg-zinc-950"
+                  @keydown.enter.prevent="createNewAgentWorkerDir"
+                />
+                <Button
+                  type="button"
+                  size="sm"
+                  class="h-7 px-2.5 text-xs shrink-0"
+                  :disabled="creatingNewAgentFolder || !newAgentFolderName.trim()"
+                  @click="createNewAgentWorkerDir"
+                >
+                  {{ creatingNewAgentFolder ? '创建中' : '创建并选用' }}
+                </Button>
+              </div>
               <div v-if="visibleNewRootShortcuts.length" class="flex flex-wrap gap-1 pt-0.5">
                 <button
                   v-for="root in visibleNewRootShortcuts"
@@ -1714,7 +1774,7 @@ onUnmounted(() => {
                   </button>
                 </div>
 
-                <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">正在读取远程目录...</div>
+                <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">正在读取目录...</div>
                 <div v-else-if="newBrowsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
                   当前目录下无子文件夹（已选中当前目录）
                 </div>
@@ -1827,7 +1887,7 @@ onUnmounted(() => {
               <Input v-model="rebindExternalId" placeholder="粘贴或选择 Session ID" class="h-8 font-mono text-xs" />
             </div>
             <div class="space-y-1">
-              <Label class="text-xs">工作目录</Label>
+              <Label class="text-xs">工蜂工作目录</Label>
               <Input v-model="rebindWorkingDir" class="h-8 font-mono text-xs" />
             </div>
           </div>

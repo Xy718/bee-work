@@ -15,7 +15,7 @@ import websockets
 from bee_bridge import __version__
 from bee_bridge.config import BridgeConfig
 from bee_bridge.drivers.base import TurnRequest
-from bee_bridge.fs_tools import list_directory, read_text_file
+from bee_bridge.fs_tools import list_directory, make_directory, read_text_file
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
 from bee_bridge.session_watcher import SessionWatchManager
@@ -180,7 +180,9 @@ class BridgeClient:
                 return
 
             if working_dir:
-                validate_path_in_roots(working_dir, self._config.allowed_roots)
+                target_dir = validate_path_in_roots(working_dir, self._config.allowed_roots)
+                target_dir.mkdir(parents=True, exist_ok=True)
+                working_dir = str(target_dir)
             elif self._config.allowed_roots:
                 working_dir = self._config.allowed_roots[0]
 
@@ -338,6 +340,13 @@ class BridgeClient:
             req_id = str(msg.get("request_id") or "")
             try:
                 res = list_directory(self._config, str(msg.get("path") or ""))
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": True, "result": res})
+            except Exception as exc:
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": False, "error": str(exc)})
+        elif msg_type == "fs.mkdir":
+            req_id = str(msg.get("request_id") or "")
+            try:
+                res = make_directory(self._config, str(msg.get("path") or ""))
                 await self._send_json({"type": "fs.response", "request_id": req_id, "ok": True, "result": res})
             except Exception as exc:
                 await self._send_json({"type": "fs.response", "request_id": req_id, "ok": False, "error": str(exc)})

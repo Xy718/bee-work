@@ -29,6 +29,14 @@ def list_directory(config: BridgeConfig, raw_path: str) -> dict[str, Any]:
     return {"path": str(target), "entries": entries[:500]}
 
 
+def make_directory(config: BridgeConfig, raw_path: str) -> dict[str, Any]:
+    target = validate_path_in_roots(raw_path, config.allowed_roots)
+    if target.exists() and not target.is_dir():
+        raise NotADirectoryError(f"Path exists and is not a directory: {target}")
+    target.mkdir(parents=True, exist_ok=True)
+    return {"path": str(target)}
+
+
 def read_text_file(config: BridgeConfig, raw_path: str) -> dict[str, Any]:
     target = validate_path_in_roots(raw_path, config.allowed_roots)
     if not target.exists() or not target.is_file():

@@ -6,6 +6,7 @@ import {
   ArrowUp,
   Folder,
   FolderOpen,
+  FolderPlus,
   GitBranch,
   Hexagon,
   Monitor,
@@ -119,11 +120,14 @@ const newSlug = ref('')
 const newDisplayName = ref('')
 const newInitialPrompt = ref('')
 
-// Remote directory browser inside Create dialog
+// Remote directory browser & dedicated folder creator inside Create dialog
 const dirBrowserOpen = ref(false)
 const loadingDirs = ref(false)
 const browsedCurrentPath = ref('')
 const browsedDirs = ref<RemoteDirEntry[]>([])
+const newFolderOpen = ref(false)
+const newFolderName = ref('')
+const creatingFolder = ref(false)
 
 async function loadPool() {
   loading.value = true
@@ -336,9 +340,39 @@ async function browseDeviceDir(targetPath?: string) {
     refreshSuggestedCreateSlug()
   } catch (err: unknown) {
     const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    createError.value = msg || '读取设备目录失败'
+    createError.value = msg || '读取目录失败'
   } finally {
     loadingDirs.value = false
+  }
+}
+
+async function createWorkerDir() {
+  const folder = newFolderName.value.trim().replace(/^\/+|\/+$/g, '')
+  if (!newDeviceId.value || !folder) return
+  const baseDir = (
+    (dirBrowserOpen.value ? browsedCurrentPath.value : newWorkingDir.value.trim()) ||
+    selectedDeviceRoots.value[0] ||
+    ''
+  ).replace(/\/+$/, '')
+  if (!baseDir) return
+  creatingFolder.value = true
+  createError.value = ''
+  try {
+    const targetPath = `${baseDir}/${folder}`
+    const { data } = await api.post(`/devices/${newDeviceId.value}/dirs`, { path: targetPath })
+    const createdPath = data.path || targetPath
+    newWorkingDir.value = createdPath
+    newFolderName.value = ''
+    newFolderOpen.value = false
+    refreshSuggestedCreateSlug()
+    if (dirBrowserOpen.value) {
+      await browseDeviceDir(createdPath)
+    }
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    createError.value = msg || '新建目录失败'
+  } finally {
+    creatingFolder.value = false
   }
 }
 
@@ -739,26 +773,57 @@ onMounted(loadPool)
             </div>
           </div>
 
-          <!-- 2. Working Directory on Target Device + Live Remote Folder Picker -->
+          <!-- 2. Worker Bee Dedicated Working Directory + Folder Picker / Creator -->
           <div class="space-y-1.5">
             <div class="flex items-center justify-between">
-              <Label class="text-xs">设备工作目录</Label>
-              <button
-                type="button"
-                class="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1"
-                @click="dirBrowserOpen ? (dirBrowserOpen = false) : browseDeviceDir()"
-              >
-                <FolderOpen class="w-3 h-3" />
-                {{ dirBrowserOpen ? '收起目录' : '浏览设备目录' }}
-              </button>
+              <Label class="text-xs">工蜂工作目录</Label>
+              <div class="flex items-center gap-3">
+                <button
+                  type="button"
+                  class="text-[11px] text-zinc-400 hover:text-amber-300 flex items-center gap-1 transition-colors"
+                  @click="newFolderOpen = !newFolderOpen"
+                >
+                  <FolderPlus class="w-3 h-3" />
+                  新建目录
+                </button>
+                <button
+                  type="button"
+                  class="text-[11px] text-amber-400 hover:text-amber-300 flex items-center gap-1 transition-colors"
+                  @click="dirBrowserOpen ? (dirBrowserOpen = false) : browseDeviceDir()"
+                >
+                  <FolderOpen class="w-3 h-3" />
+                  {{ dirBrowserOpen ? '收起目录' : '选择目录' }}
+                </button>
+              </div>
             </div>
 
             <Input
               v-model="newWorkingDir"
-              placeholder="/Users/you/workspace/project"
+              placeholder="/Users/you/workspace/my-worker"
               class="h-8 font-mono text-xs"
               @blur="refreshSuggestedCreateSlug"
             />
+
+            <div
+              v-if="newFolderOpen"
+              class="flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/60 p-1.5"
+            >
+              <Input
+                v-model="newFolderName"
+                placeholder="输入该工蜂专属目录名（将在当前路径下创建）"
+                class="h-7 font-mono text-xs bg-zinc-950"
+                @keydown.enter.prevent="createWorkerDir"
+              />
+              <Button
+                type="button"
+                size="sm"
+                class="h-7 px-2.5 text-xs shrink-0"
+                :disabled="creatingFolder || !newFolderName.trim()"
+                @click="createWorkerDir"
+              >
+                {{ creatingFolder ? '创建中' : '创建并选用' }}
+              </Button>
+            </div>
 
             <div v-if="visibleRootShortcuts.length" class="flex flex-wrap gap-1">
               <button
@@ -795,7 +860,7 @@ onMounted(loadPool)
                 </button>
               </div>
 
-              <div v-if="loadingDirs" class="p-3 text-center text-zinc-500">正在读取远程目录...</div>
+              <div v-if="loadingDirs" class="p-3 text-center text-zinc-500">正在读取目录...</div>
               <div v-else-if="browsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
                 当前目录下无子文件夹（已选中当前目录）
               </div>
