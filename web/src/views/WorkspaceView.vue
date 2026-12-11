@@ -17,6 +17,7 @@ import {
   Hexagon,
   LayoutGrid,
   MessageSquare,
+  Monitor,
   PanelLeftClose,
   PanelLeftOpen,
   Play,
@@ -33,6 +34,7 @@ import {
 import { api, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import HexWorkspace3D, { type WorkspaceAgentItem } from '@/components/hex3d/HexWorkspace3D.vue'
+import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -45,6 +47,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+} from '@/components/ui/select'
 
 interface ChatMessage {
   id: string
@@ -255,7 +263,17 @@ const selectedNewDeviceProviders = computed(
   () => selectedNewDevice.value?.providers_report || [],
 )
 
+const selectedNewProvider = computed(
+  () => selectedNewDeviceProviders.value.find((p) => p.provider_id === newAgent.value.provider_id) || null,
+)
+
 const candidateAllowedRoots = computed(() => selectedNewDevice.value?.allowed_roots || [])
+
+const visibleNewRootShortcuts = computed(() =>
+  candidateAllowedRoots.value.filter(
+    (r) => candidateAllowedRoots.value.length > 1 || r !== newAgent.value.working_dir.trim(),
+  ),
+)
 
 const canBrowseNewParentDir = computed(() => {
   const cur = newBrowsedPath.value.replace(/\/+$/, '')
@@ -1533,45 +1551,102 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <!-- Mode B: New Session on Specified Device + Specified Agent -->
+          <!-- Mode B: New Session on Specified Device + Specified Agent (Icon Status Indicators) -->
           <template v-else>
             <div class="grid grid-cols-2 gap-2.5">
               <div class="space-y-1">
                 <Label class="text-xs">目标设备</Label>
-                <select
-                  v-model="newAgent.device_id"
-                  class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-                  @change="onNewDeviceSelectChange"
-                >
-                  <option
-                    v-for="dev in devices"
-                    :key="dev.id"
-                    :value="dev.id"
-                    :disabled="dev.status !== 'online'"
-                  >
-                    {{ dev.name }} ({{ dev.status === 'online' ? '在线' : '离线' }})
-                  </option>
-                </select>
+                <Select v-model="newAgent.device_id" @update:model-value="onNewDeviceSelectChange">
+                  <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
+                    <div v-if="selectedNewDevice" class="flex items-center gap-2 min-w-0">
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="
+                          selectedNewDevice.status === 'online'
+                            ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                            : 'bg-zinc-600'
+                        "
+                        :title="selectedNewDevice.status === 'online' ? '在线' : '离线'"
+                      />
+                      <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <span class="truncate font-mono text-zinc-100">{{ selectedNewDevice.name }}</span>
+                    </div>
+                    <span v-else class="text-zinc-500">选择设备</span>
+                  </SelectTrigger>
+                  <SelectContent class="bg-zinc-950 border-zinc-800">
+                    <SelectItem
+                      v-for="dev in devices"
+                      :key="dev.id"
+                      :value="dev.id"
+                      :disabled="dev.status !== 'online'"
+                      class="text-xs"
+                    >
+                      <span class="inline-flex items-center gap-2">
+                        <span
+                          class="w-2 h-2 rounded-full shrink-0"
+                          :class="
+                            dev.status === 'online'
+                              ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                              : 'bg-zinc-600'
+                          "
+                        />
+                        <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                        <span class="font-mono">{{ dev.name }}</span>
+                      </span>
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
 
               <div class="space-y-1">
                 <Label class="text-xs">Agent 通道</Label>
-                <select
-                  v-model="newAgent.provider_id"
-                  class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-                >
-                  <option
-                    v-for="p in selectedNewDeviceProviders"
-                    :key="p.provider_id"
-                    :value="p.provider_id"
-                    :disabled="!p.available"
-                  >
-                    {{ p.display_name }} ({{ p.available ? '就绪' : '待机' }})
-                  </option>
-                  <option v-if="selectedNewDeviceProviders.length === 0" value="claude">Claude</option>
-                  <option v-if="selectedNewDeviceProviders.length === 0" value="codex">Codex</option>
-                  <option v-if="selectedNewDeviceProviders.length === 0" value="antigravity">Antigravity</option>
-                </select>
+                <Select v-model="newAgent.provider_id">
+                  <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
+                    <div v-if="selectedNewProvider" class="flex items-center gap-2 min-w-0">
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="
+                          selectedNewProvider.available
+                            ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                            : 'bg-zinc-600'
+                        "
+                        :title="selectedNewProvider.available ? '就绪' : '待机'"
+                      />
+                      <ProviderGlyph :provider-id="selectedNewProvider.provider_id" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span class="truncate text-zinc-100">{{ selectedNewProvider.display_name }}</span>
+                    </div>
+                    <div v-else class="flex items-center gap-2 min-w-0">
+                      <ProviderGlyph :provider-id="newAgent.provider_id" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span class="truncate text-zinc-100">{{ newAgent.provider_id }}</span>
+                    </div>
+                  </SelectTrigger>
+                  <SelectContent class="bg-zinc-950 border-zinc-800">
+                    <SelectItem
+                      v-for="p in selectedNewDeviceProviders"
+                      :key="p.provider_id"
+                      :value="p.provider_id"
+                      :disabled="!p.available"
+                      class="text-xs"
+                    >
+                      <span class="inline-flex items-center gap-2">
+                        <span
+                          class="w-2 h-2 rounded-full shrink-0"
+                          :class="
+                            p.available
+                              ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                              : 'bg-zinc-600'
+                          "
+                        />
+                        <ProviderGlyph
+                          :provider-id="p.provider_id"
+                          class="w-3.5 h-3.5 shrink-0"
+                          :class="p.available ? 'text-amber-400' : 'text-zinc-500'"
+                        />
+                        <span>{{ p.display_name }}</span>
+                      </span>
+                    </SelectItem>
+                  </SelectContent>
+                </Select>
               </div>
             </div>
 
@@ -1585,7 +1660,7 @@ onUnmounted(() => {
                   @click="newDirBrowserOpen ? (newDirBrowserOpen = false) : browseNewAgentDir()"
                 >
                   <FolderOpen class="w-3 h-3" />
-                  {{ newDirBrowserOpen ? '收起目录浏览' : '浏览设备目录' }}
+                  {{ newDirBrowserOpen ? '收起目录' : '浏览设备目录' }}
                 </button>
               </div>
 
@@ -1595,18 +1670,19 @@ onUnmounted(() => {
                 class="h-8 font-mono text-xs"
                 @blur="onWorkingDirInput"
               />
-              <div v-if="candidateAllowedRoots.length" class="flex flex-wrap gap-1 pt-0.5">
+              <div v-if="visibleNewRootShortcuts.length" class="flex flex-wrap gap-1 pt-0.5">
                 <button
-                  v-for="root in candidateAllowedRoots"
+                  v-for="root in visibleNewRootShortcuts"
                   :key="root"
                   type="button"
-                  class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
                   @click="
                     newAgent.working_dir = root;
                     onWorkingDirInput();
                     if (newDirBrowserOpen) browseNewAgentDir(root)
                   "
                 >
+                  <Folder class="w-2.5 h-2.5 text-zinc-500" />
                   {{ root }}
                 </button>
               </div>

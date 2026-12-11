@@ -8,6 +8,7 @@ import {
   FolderOpen,
   GitBranch,
   Hexagon,
+  Monitor,
   Plus,
   Radio,
   RefreshCw,
@@ -16,6 +17,7 @@ import {
 import { api } from '@/services/api'
 import { floorCode } from '@/composables/useHiveLayout'
 import { spiralLayout } from '@/composables/useHexLayout'
+import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -26,6 +28,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+} from '@/components/ui/select'
 
 interface SharedSessionItem {
   external_session_id: string
@@ -158,8 +166,34 @@ const selectedDeviceProviders = computed(
   () => selectedCreateDevice.value?.providers_report || [],
 )
 
+const selectedCreateProvider = computed(
+  () => selectedDeviceProviders.value.find((p) => p.provider_id === newProviderId.value) || null,
+)
+
+const selectedCreateWorkspaceIndex = computed(() =>
+  workspaces.value.findIndex((w) => w.id === newWorkspaceId.value),
+)
+
+const selectedCreateWorkspace = computed(
+  () => (selectedCreateWorkspaceIndex.value >= 0 ? workspaces.value[selectedCreateWorkspaceIndex.value] : null),
+)
+
+const selectedMountWorkspaceIndex = computed(() =>
+  workspaces.value.findIndex((w) => w.id === targetWorkspaceId.value),
+)
+
+const selectedMountWorkspace = computed(
+  () => (selectedMountWorkspaceIndex.value >= 0 ? workspaces.value[selectedMountWorkspaceIndex.value] : null),
+)
+
 const selectedDeviceRoots = computed(
   () => selectedCreateDevice.value?.allowed_roots || [],
+)
+
+const visibleRootShortcuts = computed(() =>
+  selectedDeviceRoots.value.filter(
+    (r) => selectedDeviceRoots.value.length > 1 || r !== newWorkingDir.value.trim(),
+  ),
 )
 
 const canBrowseParentDir = computed(() => {
@@ -463,7 +497,7 @@ onMounted(loadPool)
         v-for="p in providers"
         :key="p.provider_id"
         type="button"
-        class="px-2.5 py-1 rounded-md text-xs font-medium border transition-colors"
+        class="px-2.5 py-1 rounded-md text-xs font-medium border transition-colors inline-flex items-center gap-1.5"
         :class="
           activeProvider === p.provider_id
             ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
@@ -471,6 +505,7 @@ onMounted(loadPool)
         "
         @click="activeProvider = p.provider_id"
       >
+        <ProviderGlyph :provider-id="p.provider_id" class="w-3.5 h-3.5" />
         {{ p.display_name }}
       </button>
 
@@ -540,10 +575,12 @@ onMounted(loadPool)
       >
         <div class="space-y-1.5 min-w-0">
           <div class="flex items-center gap-2 flex-wrap">
-            <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-amber-400">
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-amber-400">
+              <ProviderGlyph :provider-id="item.provider_id" class="w-3 h-3" />
               {{ item.provider_id }}
             </span>
-            <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+            <span class="inline-flex items-center gap-1 text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+              <Monitor class="w-3 h-3 text-zinc-500" />
               {{ item.device_name }}
             </span>
             <span class="text-sm font-medium text-zinc-100 truncate max-w-xl">
@@ -603,42 +640,98 @@ onMounted(loadPool)
         </DialogHeader>
 
         <div class="grid gap-3 py-1 text-xs">
-          <!-- 1. Specify Device + Specify Agent -->
+          <!-- 1. Specify Device + Specify Agent (Icon Status Indicators) -->
           <div class="grid grid-cols-2 gap-2.5">
             <div class="space-y-1">
               <Label class="text-xs">目标设备</Label>
-              <select
-                v-model="newDeviceId"
-                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-                @change="onCreateDeviceChange"
-              >
-                <option
-                  v-for="dev in devices"
-                  :key="dev.id"
-                  :value="dev.id"
-                  :disabled="dev.status !== 'online'"
-                >
-                  {{ dev.name }} ({{ dev.status === 'online' ? '在线' : '离线' }})
-                </option>
-              </select>
+              <Select v-model="newDeviceId" @update:model-value="onCreateDeviceChange">
+                <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
+                  <div v-if="selectedCreateDevice" class="flex items-center gap-2 min-w-0">
+                    <span
+                      class="w-2 h-2 rounded-full shrink-0"
+                      :class="
+                        selectedCreateDevice.status === 'online'
+                          ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                          : 'bg-zinc-600'
+                      "
+                      :title="selectedCreateDevice.status === 'online' ? '在线' : '离线'"
+                    />
+                    <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <span class="truncate font-mono text-zinc-100">{{ selectedCreateDevice.name }}</span>
+                  </div>
+                  <span v-else class="text-zinc-500">选择设备</span>
+                </SelectTrigger>
+                <SelectContent class="bg-zinc-950 border-zinc-800">
+                  <SelectItem
+                    v-for="dev in devices"
+                    :key="dev.id"
+                    :value="dev.id"
+                    :disabled="dev.status !== 'online'"
+                    class="text-xs"
+                  >
+                    <span class="inline-flex items-center gap-2">
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="
+                          dev.status === 'online'
+                            ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                            : 'bg-zinc-600'
+                        "
+                      />
+                      <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <span class="font-mono">{{ dev.name }}</span>
+                    </span>
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
 
             <div class="space-y-1">
               <Label class="text-xs">Agent 通道</Label>
-              <select
-                v-model="newProviderId"
-                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-                @change="refreshSuggestedCreateSlug"
-              >
-                <option
-                  v-for="prov in selectedDeviceProviders"
-                  :key="prov.provider_id"
-                  :value="prov.provider_id"
-                  :disabled="!prov.available"
-                >
-                  {{ prov.display_name }} ({{ prov.available ? '就绪' : '待机' }})
-                </option>
-              </select>
+              <Select v-model="newProviderId" @update:model-value="refreshSuggestedCreateSlug">
+                <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
+                  <div v-if="selectedCreateProvider" class="flex items-center gap-2 min-w-0">
+                    <span
+                      class="w-2 h-2 rounded-full shrink-0"
+                      :class="
+                        selectedCreateProvider.available
+                          ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                          : 'bg-zinc-600'
+                      "
+                      :title="selectedCreateProvider.available ? '就绪' : '待机'"
+                    />
+                    <ProviderGlyph :provider-id="selectedCreateProvider.provider_id" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span class="truncate text-zinc-100">{{ selectedCreateProvider.display_name }}</span>
+                  </div>
+                  <span v-else class="text-zinc-500">选择通道</span>
+                </SelectTrigger>
+                <SelectContent class="bg-zinc-950 border-zinc-800">
+                  <SelectItem
+                    v-for="prov in selectedDeviceProviders"
+                    :key="prov.provider_id"
+                    :value="prov.provider_id"
+                    :disabled="!prov.available"
+                    class="text-xs"
+                  >
+                    <span class="inline-flex items-center gap-2">
+                      <span
+                        class="w-2 h-2 rounded-full shrink-0"
+                        :class="
+                          prov.available
+                            ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
+                            : 'bg-zinc-600'
+                        "
+                      />
+                      <ProviderGlyph
+                        :provider-id="prov.provider_id"
+                        class="w-3.5 h-3.5 shrink-0"
+                        :class="prov.available ? 'text-amber-400' : 'text-zinc-500'"
+                      />
+                      <span>{{ prov.display_name }}</span>
+                    </span>
+                  </SelectItem>
+                </SelectContent>
+              </Select>
             </div>
           </div>
 
@@ -652,7 +745,7 @@ onMounted(loadPool)
                 @click="dirBrowserOpen ? (dirBrowserOpen = false) : browseDeviceDir()"
               >
                 <FolderOpen class="w-3 h-3" />
-                {{ dirBrowserOpen ? '收起目录浏览' : '浏览设备目录' }}
+                {{ dirBrowserOpen ? '收起目录' : '浏览设备目录' }}
               </button>
             </div>
 
@@ -663,18 +756,19 @@ onMounted(loadPool)
               @blur="refreshSuggestedCreateSlug"
             />
 
-            <div v-if="selectedDeviceRoots.length" class="flex flex-wrap gap-1">
+            <div v-if="visibleRootShortcuts.length" class="flex flex-wrap gap-1">
               <button
-                v-for="root in selectedDeviceRoots"
+                v-for="root in visibleRootShortcuts"
                 :key="root"
                 type="button"
-                class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
+                class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400 hover:text-amber-300"
                 @click="
                   newWorkingDir = root;
                   refreshSuggestedCreateSlug();
                   if (dirBrowserOpen) browseDeviceDir(root)
                 "
               >
+                <Folder class="w-2.5 h-2.5 text-zinc-500" />
                 {{ root }}
               </button>
             </div>
@@ -718,16 +812,44 @@ onMounted(loadPool)
           <div class="grid grid-cols-2 gap-2.5">
             <div class="space-y-1">
               <Label class="text-xs">派驻楼层</Label>
-              <select
+              <Select
                 v-if="workspaces.length > 0"
                 v-model="newWorkspaceId"
-                class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-                @change="refreshSuggestedCreateSlug"
+                @update:model-value="refreshSuggestedCreateSlug"
               >
-                <option v-for="(ws, idx) in workspaces" :key="ws.id" :value="ws.id">
-                  {{ floorCode(idx) }} {{ ws.name }} ({{ ws.agents.length }} 工蜂)
-                </option>
-              </select>
+                <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
+                  <div v-if="selectedCreateWorkspace" class="flex items-center gap-2 min-w-0">
+                    <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 shrink-0">
+                      {{ floorCode(selectedCreateWorkspaceIndex) }}
+                    </span>
+                    <span class="truncate text-zinc-100">{{ selectedCreateWorkspace.name }}</span>
+                    <span class="inline-flex items-center gap-0.5 text-[10px] font-mono text-zinc-500 shrink-0">
+                      <Hexagon class="w-2.5 h-2.5" />
+                      {{ selectedCreateWorkspace.agents.length }}
+                    </span>
+                  </div>
+                  <span v-else class="text-zinc-500">选择楼层</span>
+                </SelectTrigger>
+                <SelectContent class="bg-zinc-950 border-zinc-800">
+                  <SelectItem
+                    v-for="(ws, idx) in workspaces"
+                    :key="ws.id"
+                    :value="ws.id"
+                    class="text-xs"
+                  >
+                    <span class="inline-flex items-center gap-2">
+                      <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                        {{ floorCode(idx) }}
+                      </span>
+                      <span>{{ ws.name }}</span>
+                      <span class="inline-flex items-center gap-0.5 text-[10px] font-mono text-zinc-500">
+                        <Hexagon class="w-2.5 h-2.5" />
+                        {{ ws.agents.length }}
+                      </span>
+                    </span>
+                  </SelectItem>
+                </SelectContent>
+              </Select>
               <div
                 v-else
                 class="h-8 px-2.5 rounded-md border border-zinc-800 bg-zinc-900/60 flex items-center text-zinc-400"
@@ -742,12 +864,12 @@ onMounted(loadPool)
             </div>
           </div>
 
-          <!-- 4. Optional Initial Prompt to Immediately Materialize Native Session -->
+          <!-- 4. Optional Initial Prompt -->
           <div class="space-y-1">
-            <Label class="text-xs">首条启动指令（可选，填写后立即在该设备启动原生 Session）</Label>
+            <Label class="text-xs">首条指令（可选）</Label>
             <Input
               v-model="newInitialPrompt"
-              placeholder="例如：查看当前仓库结构并汇报分支状态（留空则仅创建空工位）"
+              placeholder="输入消息立即启动会话，留空仅创建工位"
               class="h-8 text-xs"
             />
           </div>
@@ -784,15 +906,40 @@ onMounted(loadPool)
 
           <div class="space-y-1">
             <Label class="text-xs">目标楼层</Label>
-            <select
-              v-model="targetWorkspaceId"
-              class="w-full h-8 rounded-md border border-zinc-800 bg-zinc-900 px-2.5 text-xs text-zinc-100"
-              @change="onTargetFloorChange"
-            >
-              <option v-for="(ws, idx) in workspaces" :key="ws.id" :value="ws.id">
-                {{ floorCode(idx) }} {{ ws.name }} ({{ ws.agents.length }} 工蜂)
-              </option>
-            </select>
+            <Select v-model="targetWorkspaceId" @update:model-value="onTargetFloorChange">
+              <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
+                <div v-if="selectedMountWorkspace" class="flex items-center gap-2 min-w-0">
+                  <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 shrink-0">
+                    {{ floorCode(selectedMountWorkspaceIndex) }}
+                  </span>
+                  <span class="truncate text-zinc-100">{{ selectedMountWorkspace.name }}</span>
+                  <span class="inline-flex items-center gap-0.5 text-[10px] font-mono text-zinc-500 shrink-0">
+                    <Hexagon class="w-2.5 h-2.5" />
+                    {{ selectedMountWorkspace.agents.length }}
+                  </span>
+                </div>
+                <span v-else class="text-zinc-500">选择楼层</span>
+              </SelectTrigger>
+              <SelectContent class="bg-zinc-950 border-zinc-800">
+                <SelectItem
+                  v-for="(ws, idx) in workspaces"
+                  :key="ws.id"
+                  :value="ws.id"
+                  class="text-xs"
+                >
+                  <span class="inline-flex items-center gap-2">
+                    <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
+                      {{ floorCode(idx) }}
+                    </span>
+                    <span>{{ ws.name }}</span>
+                    <span class="inline-flex items-center gap-0.5 text-[10px] font-mono text-zinc-500">
+                      <Hexagon class="w-2.5 h-2.5" />
+                      {{ ws.agents.length }}
+                    </span>
+                  </span>
+                </SelectItem>
+              </SelectContent>
+            </Select>
           </div>
 
           <div class="space-y-1">
