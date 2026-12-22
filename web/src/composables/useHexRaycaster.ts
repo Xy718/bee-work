@@ -10,9 +10,11 @@ export function useHexRaycaster(
   options?: {
     meshFilter?: (obj: THREE.Object3D) => boolean
     preferClosestHit?: boolean
+    directMatchOnly?: boolean
   },
 ) {
   const raycaster = new THREE.Raycaster()
+  raycaster.params.Line.threshold = 0.05
   const pointer = new THREE.Vector2()
   const hoveredId = ref<string | null>(null)
   const selectedId = shallowRef<string | null>(null)
@@ -30,6 +32,15 @@ export function useHexRaycaster(
     return null
   }
 
+  function isPickableMesh(obj: THREE.Object3D): boolean {
+    if (!(obj as THREE.Mesh).isMesh) return false
+    // Exclude troika-three-text glyph meshes from hijacking floor clicks
+    if ('isTroikaText' in obj || typeof (obj as { sync?: unknown }).sync === 'function') {
+      return false
+    }
+    return true
+  }
+
   function cast(e: MouseEvent): THREE.Intersection[] {
     const el = containerRef.value
     if (!el) return []
@@ -38,9 +49,12 @@ export function useHexRaycaster(
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
     raycaster.setFromCamera(pointer, camera)
 
-    const rawHits = raycaster.intersectObjects(scene.children, true)
+    const rawHits = raycaster.intersectObjects(scene.children, true).filter((hit) => isPickableMesh(hit.object))
     if (!options?.meshFilter) return rawHits
     const filterFn = options.meshFilter
+    if (options.directMatchOnly) {
+      return rawHits.filter((hit) => filterFn(hit.object))
+    }
     return rawHits.filter((hit) => {
       let cur: THREE.Object3D | null = hit.object
       while (cur) {

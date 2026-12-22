@@ -28,59 +28,156 @@ export interface WorkspaceAgentItem {
   last_error: string
 }
 
+export interface WorkspaceCorridorItem {
+  id: string
+  hex_q: number
+  hex_r: number
+  label?: string
+}
+
 const props = defineProps<{
   agents: WorkspaceAgentItem[]
+  corridors?: WorkspaceCorridorItem[]
   selectedAgentId: string | null
+  selectedSlot?: { q: number; r: number } | null
+  selectedCorridorId?: string | null
 }>()
 
 const emit = defineEmits<{
   (e: 'agent-click', agent: WorkspaceAgentItem): void
   (e: 'empty-click', coord: { q: number; r: number }): void
+  (e: 'empty-dblclick', coord: { q: number; r: number }): void
+  (e: 'corridor-click', corridor: WorkspaceCorridorItem): void
   (e: 'blackboard-click'): void
 }>()
 
+const AXIAL_DIRS: [number, number][] = [
+  [1, 0],
+  [0, 1],
+  [-1, 1],
+  [-1, 0],
+  [0, -1],
+  [1, -1],
+]
+
+const HEX_CENTER_DIST = HEX_SIZE * Math.sqrt(3)
+const HALF_CENTER_DIST = HEX_CENTER_DIST * 0.5
+
+const DIR_VECTORS: Array<{ dx: number; dz: number; angle: number }> = AXIAL_DIRS.map(([dq, dr]) => {
+  const { x, y: z } = axialToWorld(dq, dr)
+  const len = Math.hypot(x, z) || 1
+  const dx = x / len
+  const dz = z / len
+  return { dx, dz, angle: Math.atan2(dx, dz) }
+})
+
+function coordKey(q: number, r: number): string {
+  return `${q}:${r}`
+}
+
+function hexDistance(aq: number, ar: number, bq: number, br: number): number {
+  const dq = aq - bq
+  const dr = ar - br
+  return (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2
+}
+
 const containerRef = ref<HTMLElement | null>(null)
 const { scene, camera, renderer, addToLoop } = useThreeScene(containerRef, {
-  cameraPos: [0, 7.2, 9.2],
+  cameraPos: [0, 7.4, 9.4],
   fov: 46,
 })
 
 scene.background = new THREE.Color(0x0a0a0b)
+scene.fog = new THREE.FogExp2(0x0a0a0b, 0.022)
 
 const orbitControls = useOrbitControls(camera, renderer, {
   minDistance: 4,
-  maxDistance: 22,
+  maxDistance: 26,
 })
 addToLoop(() => orbitControls.update())
 
-const { hoveredId, selectedId } = useHexRaycaster(scene, camera, containerRef, {
-  meshFilter: (obj) => obj.userData?.isHex === true || obj.userData?.hexId != null,
+// Strictly raycast explicit 3D hit plates & station cores (never THREE.Line or Text)
+const { hoveredId, selectedId, dblclickId } = useHexRaycaster(scene, camera, containerRef, {
+  meshFilter: (obj) => obj.userData?.isHexHit === true,
   preferClosestHit: true,
+  directMatchOnly: true,
 })
 
 // Warm carbon lighting (zero blue/purple)
-const ambient = new THREE.AmbientLight(0xf4f4f5, 0.95)
+const ambient = new THREE.AmbientLight(0xf4f4f5, 1.0)
 scene.add(ambient)
-const dirLight = new THREE.DirectionalLight(0xfef3c7, 1.1)
+const dirLight = new THREE.DirectionalLight(0xfef3c7, 1.15)
 dirLight.position.set(6, 14, 8)
 scene.add(dirLight)
 
-const gridHelper = new THREE.GridHelper(24, 24, 0x26262a, 0x161618)
-gridHelper.position.y = -0.08
-scene.add(gridHelper)
+// Background honeycomb hex lattice (replaces Cartesian square GridHelper)
+function createBackgroundHoneycombLattice(range = 7): THREE.LineSegments {
+  const vertices: number[] = []
+  const angles = Array.from({ length: 6 }, (_, i) => (Math.PI / 3) * i + Math.PI / 6)
+  for (let q = -range; q <= range; q++) {
+    for (let r = -range; r <= range; r++) {
+      if (hexDistance(q, r, 0, 0) > range) continue
+      const { x, y: z } = axialToWorld(q, r)
+      for (let i = 0; i < 6; i++) {
+        const a1 = angles[i]
+        const a2 = angles[(i + 1) % 6]
+        vertices.push(x + HEX_SIZE * Math.cos(a1), -0.055, z + HEX_SIZE * Math.sin(a1))
+        vertices.push(x + HEX_SIZE * Math.cos(a2), -0.055, z + HEX_SIZE * Math.sin(a2))
+      }
+    }
+  }
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(vertices, 3))
+  const mat = new THREE.LineBasicMaterial({
+    color: 0x242429,
+    transparent: true,
+    opacity: 0.65,
+  })
+  return new THREE.LineSegments(geo, mat)
+}
+
+const honeycombLattice = createBackgroundHoneycombLattice(7)
+scene.add(honeycombLattice)
 
 const worldGroup = new THREE.Group()
 scene.add(worldGroup)
 
+const pulseGroup = new THREE.Group()
+scene.add(pulseGroup)
+
 const spawnFxGroup = new THREE.Group()
 scene.add(spawnFxGroup)
 
+// Shared geometries
 const hexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.9, HEX_SIZE * 0.9, 0.14, 6)
+const emptyPadGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.92, HEX_SIZE * 0.92, 0.05, 6)
+const corridorDeckGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.88, HEX_SIZE * 0.9, 0.07, 6)
+const corridorHubGeo = new THREE.CylinderGeometry(0.27, 0.31, 0.06, 6)
+const corridorBeaconGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.07, 6)
+// Full-cell flat hit plate covering 98% of the true hexagon right up to the honeycomb border
+const fullHexHitGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.98, HEX_SIZE * 0.98, 0.03, 6)
 const plinthGeo = new THREE.CylinderGeometry(0.42, 0.52, 0.14, 6)
 const corePrismGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.34, 6)
 const bbConsoleGeo = new THREE.CylinderGeometry(0.48, 0.56, 0.2, 6)
+const pulseChevronGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.04, 6)
+const tieBarGeo = new THREE.BoxGeometry(0.26, 0.024, 0.036)
+const dockingCollarGeo = new THREE.BoxGeometry(0.36, 0.032, 0.055)
+const hitInvisibleMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
 
-const sharedGeos = new Set<THREE.BufferGeometry>([hexGeo, plinthGeo, corePrismGeo, bbConsoleGeo])
+const sharedGeos = new Set<THREE.BufferGeometry>([
+  hexGeo,
+  emptyPadGeo,
+  corridorDeckGeo,
+  corridorHubGeo,
+  corridorBeaconGeo,
+  fullHexHitGeo,
+  plinthGeo,
+  corePrismGeo,
+  bbConsoleGeo,
+  pulseChevronGeo,
+  tieBarGeo,
+  dockingCollarGeo,
+])
 
 interface CoreAnimItem {
   agentId: string
@@ -88,6 +185,15 @@ interface CoreAnimItem {
   baseY: number
   active: boolean
   phase: number
+}
+
+interface CorridorPulseRoute {
+  points: THREE.Vector3[]
+  active: boolean
+  highlighted: boolean
+  phase: number
+  mesh: THREE.Mesh
+  mat: THREE.MeshBasicMaterial
 }
 
 interface SpawnFxAnim {
@@ -107,6 +213,7 @@ interface SpawnFxAnim {
 }
 
 const coreAnims: CoreAnimItem[] = []
+const pulseRoutes: CorridorPulseRoute[] = []
 const spawnAnims: SpawnFxAnim[] = []
 const spawnStartTimes = new Map<string, number>()
 const textEntries: Text[] = []
@@ -120,17 +227,17 @@ function makeHexLoopPoints(radius: number, y = 0): THREE.Vector3[] {
   return pts
 }
 
-function clearWorldGroup() {
-  coreAnims.length = 0
-  for (const t of textEntries) {
-    t.removeFromParent()
-    t.dispose()
-  }
-  textEntries.length = 0
+function addFullHexHitPlate(parent: THREE.Object3D, hexId: string, localY: number) {
+  const hitMesh = new THREE.Mesh(fullHexHitGeo, hitInvisibleMat)
+  hitMesh.position.set(0, localY, 0)
+  hitMesh.userData = { hexId, isHexHit: true }
+  parent.add(hitMesh)
+}
 
-  while (worldGroup.children.length > 0) {
-    const child = worldGroup.children[0]
-    worldGroup.remove(child)
+function disposeGroupChildren(group: THREE.Group) {
+  while (group.children.length > 0) {
+    const child = group.children[0]
+    group.remove(child)
     child.traverse((obj) => {
       const geo = (obj as THREE.Mesh).geometry
       if (geo && !sharedGeos.has(geo)) {
@@ -138,22 +245,36 @@ function clearWorldGroup() {
       }
       const mat = (obj as THREE.Mesh).material
       if (Array.isArray(mat)) {
-        mat.forEach((m) => m.dispose?.())
-      } else if (mat) {
+        mat.forEach((m) => {
+          if (m !== hitInvisibleMat) m.dispose?.()
+        })
+      } else if (mat && mat !== hitInvisibleMat) {
         ;(mat as THREE.Material).dispose?.()
       }
     })
   }
 }
 
-function makeLabel(text: string, color: number, y: number): Text {
+function clearWorldGroup() {
+  coreAnims.length = 0
+  pulseRoutes.length = 0
+  for (const t of textEntries) {
+    t.removeFromParent()
+    t.dispose()
+  }
+  textEntries.length = 0
+  disposeGroupChildren(worldGroup)
+  disposeGroupChildren(pulseGroup)
+}
+
+function makeLabel(text: string, color: number, y: number, zOffset = 0.86, fontSize = 0.19): Text {
   const label = new Text()
   label.text = text
-  label.fontSize = 0.2
+  label.fontSize = fontSize
   label.color = color
   label.anchorX = 'center'
   label.anchorY = 'middle'
-  label.position.set(0, y, 0.88)
+  label.position.set(0, y, zOffset)
   label.rotation.x = -Math.PI / 5
   label.sync()
   textEntries.push(label)
@@ -180,50 +301,388 @@ function resolveAgentStatus(agent: WorkspaceAgentItem): { color: number; active:
   return { color: 0x10b981, active: false }
 }
 
+/**
+ * 构建一段 3D 双轨发光战术栈桥（从 local origin 沿 dirIdx 方向，起点 startOffset 到终点 endOffset）
+ */
+function buildDualRailCatwalkSegment(
+  parent: THREE.Group,
+  originX: number,
+  originZ: number,
+  dirIdx: number,
+  startOffset: number,
+  endOffset: number,
+  opts: {
+    y?: number
+    highlighted?: boolean
+    active?: boolean
+    ghostConduit?: boolean
+    withDockCollars?: boolean
+  } = {},
+) {
+  const segLen = endOffset - startOffset
+  if (segLen <= 0.05) return
+  const { dx, dz, angle } = DIR_VECTORS[dirIdx]
+  const midDist = (startOffset + endOffset) * 0.5
+  const midX = originX + dx * midDist
+  const midZ = originZ + dz * midDist
+  const perpX = -dz
+  const perpZ = dx
+  const y = opts.y ?? 0.082
+
+  const isHot = Boolean(opts.active)
+  const isHi = Boolean(opts.highlighted || opts.active)
+  const isGhost = Boolean(opts.ghostConduit)
+
+  // 1. Central metallic walkway deck plank
+  const deckWidth = isGhost ? 0.18 : 0.27
+  const deckGeo = new THREE.BoxGeometry(deckWidth, isGhost ? 0.014 : 0.022, segLen)
+  const deckMat = new THREE.MeshStandardMaterial({
+    color: isHi ? 0x292218 : 0x1c1a17,
+    emissive: new THREE.Color(isHot ? 0xb45309 : isHi ? 0x78350f : 0x27201a),
+    emissiveIntensity: isHot ? 0.45 : isHi ? 0.3 : 0.18,
+    metalness: 0.55,
+    roughness: 0.42,
+    transparent: isGhost,
+    opacity: isGhost ? 0.72 : 1,
+  })
+  const deckMesh = new THREE.Mesh(deckGeo, deckMat)
+  deckMesh.position.set(midX, y, midZ)
+  deckMesh.rotation.y = angle
+  parent.add(deckMesh)
+
+  // 2. Dual raised glowing amber guide rails
+  const railOffset = isGhost ? 0.105 : 0.148
+  const railWidth = isGhost ? 0.03 : 0.042
+  const railHeight = isGhost ? 0.024 : 0.034
+  const railGeo = new THREE.BoxGeometry(railWidth, railHeight, segLen + 0.02)
+  const railColor = isHot ? 0xfde68a : isHi ? 0xfbbf24 : 0xf59e0b
+  const railEmissive = isHot ? 0xfbbf24 : isHi ? 0xf59e0b : 0xd97706
+  const railMat = new THREE.MeshStandardMaterial({
+    color: railColor,
+    emissive: new THREE.Color(railEmissive),
+    emissiveIntensity: isHot ? 1.1 : isHi ? 0.85 : isGhost ? 0.45 : 0.68,
+    metalness: 0.35,
+    roughness: 0.25,
+    transparent: isGhost,
+    opacity: isGhost ? 0.78 : 0.96,
+  })
+
+  const leftRail = new THREE.Mesh(railGeo, railMat)
+  leftRail.position.set(midX + perpX * railOffset, y + 0.012, midZ + perpZ * railOffset)
+  leftRail.rotation.y = angle
+  parent.add(leftRail)
+
+  const rightRail = new THREE.Mesh(railGeo, railMat)
+  rightRail.position.set(midX - perpX * railOffset, y + 0.012, midZ - perpZ * railOffset)
+  rightRail.rotation.y = angle
+  parent.add(rightRail)
+
+  // 3. Center fiber-optic conduit line
+  const spineGeo = new THREE.BoxGeometry(0.02, 0.01, segLen * 0.94)
+  const spineMat = new THREE.MeshBasicMaterial({
+    color: isHot ? 0xfef3c7 : isHi ? 0xfbbf24 : 0xd97706,
+    transparent: true,
+    opacity: isHot ? 0.95 : isHi ? 0.8 : 0.52,
+  })
+  const spineMesh = new THREE.Mesh(spineGeo, spineMat)
+  spineMesh.position.set(midX, y + 0.015, midZ)
+  spineMesh.rotation.y = angle
+  parent.add(spineMesh)
+
+  // 4. Transverse deck tie-bars & platform docking collars
+  if (!isGhost) {
+    const tieCount = Math.max(2, Math.floor(segLen / 0.28))
+    const tieMat = new THREE.MeshStandardMaterial({
+      color: 0x3f3a32,
+      emissive: new THREE.Color(0x78350f),
+      emissiveIntensity: 0.2,
+      metalness: 0.6,
+      roughness: 0.35,
+    })
+    for (let k = 1; k <= tieCount; k++) {
+      const d = startOffset + (segLen * k) / (tieCount + 1)
+      const tie = new THREE.Mesh(tieBarGeo, tieMat)
+      tie.position.set(originX + dx * d, y + 0.006, originZ + dz * d)
+      tie.rotation.y = angle
+      parent.add(tie)
+    }
+  }
+
+  if (opts.withDockCollars) {
+    const collarMat = new THREE.MeshStandardMaterial({
+      color: 0x27241d,
+      emissive: new THREE.Color(isHi ? 0xd97706 : 0x92400e),
+      emissiveIntensity: isHi ? 0.55 : 0.32,
+      metalness: 0.65,
+      roughness: 0.3,
+    })
+    for (const d of [startOffset + 0.03, endOffset - 0.03]) {
+      const collar = new THREE.Mesh(dockingCollarGeo, collarMat)
+      collar.position.set(originX + dx * d, y + 0.01, originZ + dz * d)
+      collar.rotation.y = angle
+      parent.add(collar)
+    }
+  }
+}
+
+/**
+ * 计算工蜂回到中央黑板 (0, 0) 的最优六边形路径（优先走显式过道与相邻已占用节点）
+ */
+function findBestHexRouteToBlackboard(
+  targetQ: number,
+  targetR: number,
+  corridorSet: Set<string>,
+  agentSet: Set<string>,
+  maxRadius: number,
+): Array<{ q: number; r: number }> {
+  const startKey = '0:0'
+  const goalKey = coordKey(targetQ, targetR)
+  if (startKey === goalKey) return [{ q: 0, r: 0 }]
+
+  // Dijkstra: corridor step cost 1, occupied agent/blackboard step cost 2, empty cell fallback cost 6
+  const dist = new Map<string, number>([[startKey, 0]])
+  const prev = new Map<string, string>()
+  const queue: Array<{ q: number; r: number; cost: number }> = [{ q: 0, r: 0, cost: 0 }]
+
+  while (queue.length > 0) {
+    queue.sort((a, b) => a.cost - b.cost)
+    const cur = queue.shift()!
+    const curKey = coordKey(cur.q, cur.r)
+    if (curKey === goalKey) break
+    if (cur.cost > (dist.get(curKey) ?? Infinity)) continue
+
+    for (const [dq, dr] of AXIAL_DIRS) {
+      const nq = cur.q + dq
+      const nr = cur.r + dr
+      if (hexDistance(nq, nr, 0, 0) > maxRadius + 1) continue
+      const nKey = coordKey(nq, nr)
+      let stepCost = 6
+      if (nKey === goalKey || corridorSet.has(nKey)) {
+        stepCost = 1
+      } else if (agentSet.has(nKey) || nKey === startKey) {
+        stepCost = 2
+      }
+      const nextCost = cur.cost + stepCost
+      if (nextCost < (dist.get(nKey) ?? Infinity)) {
+        dist.set(nKey, nextCost)
+        prev.set(nKey, curKey)
+        queue.push({ q: nq, r: nr, cost: nextCost })
+      }
+    }
+  }
+
+  const path: Array<{ q: number; r: number }> = []
+  let cursor: string | undefined = goalKey
+  if (!prev.has(goalKey)) {
+    return [
+      { q: 0, r: 0 },
+      { q: targetQ, r: targetR },
+    ]
+  }
+  while (cursor) {
+    const [qStr, rStr] = cursor.split(':')
+    path.unshift({ q: Number(qStr), r: Number(rStr) })
+    cursor = prev.get(cursor)
+  }
+  return path
+}
+
 function rebuildScene() {
   clearWorldGroup()
 
-  // Center (0, 0): Shared Blackboard Command Core
+  const corridors = props.corridors || []
+  const corridorMap = new Map<string, WorkspaceCorridorItem>()
+  for (const c of corridors) {
+    corridorMap.set(coordKey(c.hex_q, c.hex_r), c)
+  }
+  const corridorSet = new Set<string>(corridorMap.keys())
+  const agentMap = new Map<string, WorkspaceAgentItem>()
+  for (const ag of props.agents) {
+    agentMap.set(coordKey(ag.hex_q, ag.hex_r), ag)
+  }
+  const agentSet = new Set<string>(agentMap.keys())
+
+  const occupied = new Set<string>(['0:0', ...corridorSet, ...agentSet])
+
+  let maxRing = 3
+  for (const ag of props.agents) {
+    maxRing = Math.max(maxRing, hexDistance(ag.hex_q, ag.hex_r, 0, 0) + 1)
+  }
+  for (const c of corridors) {
+    maxRing = Math.max(maxRing, hexDistance(c.hex_q, c.hex_r, 0, 0) + 1)
+  }
+  maxRing = Math.min(maxRing, 6)
+
+  // 1. Center (0, 0): Shared Blackboard Command Core
   const bbHovered = hoveredId.value === '__blackboard__'
   const bbGroup = new THREE.Group()
   bbGroup.position.set(0, 0, 0)
-  bbGroup.userData = { hexId: '__blackboard__', isHex: true }
 
   const bbMat = new THREE.MeshStandardMaterial({
-    color: 0x18181b,
-    emissive: new THREE.Color(bbHovered ? 0xd97706 : 0x78350f),
-    emissiveIntensity: bbHovered ? 0.35 : 0.18,
+    color: 0x1b1815,
+    emissive: new THREE.Color(bbHovered ? 0xf59e0b : 0x92400e),
+    emissiveIntensity: bbHovered ? 0.42 : 0.24,
     metalness: 0.5,
-    roughness: 0.4,
+    roughness: 0.38,
   })
   const bbHex = new THREE.Mesh(hexGeo, bbMat)
-  bbHex.userData = { hexId: '__blackboard__', isHex: true }
   bbGroup.add(bbHex)
 
   const bbConsoleMat = new THREE.MeshStandardMaterial({
-    color: 0x222226,
+    color: 0x24201a,
     emissive: new THREE.Color(0xd97706),
-    emissiveIntensity: 0.28,
+    emissiveIntensity: bbHovered ? 0.45 : 0.3,
     metalness: 0.65,
     roughness: 0.3,
   })
   const bbConsole = new THREE.Mesh(bbConsoleGeo, bbConsoleMat)
   bbConsole.position.set(0, 0.16, 0)
-  bbConsole.userData = { hexId: '__blackboard__', isHex: true }
+  bbConsole.userData = { hexId: '__blackboard__', isHexHit: true }
   bbGroup.add(bbConsole)
+
+  addFullHexHitPlate(bbGroup, '__blackboard__', 0.075)
 
   bbGroup.add(
     new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.08)),
-      new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.85 }),
+      new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.078)),
+      new THREE.LineBasicMaterial({
+        color: bbHovered ? 0xfbbf24 : 0xf59e0b,
+        transparent: true,
+        opacity: bbHovered ? 1 : 0.88,
+      }),
     ),
   )
-  bbGroup.add(makeLabel('黑板', 0xfbbf24, 0.2))
+  bbGroup.add(makeLabel('黑板', 0xfbbf24, 0.21))
   worldGroup.add(bbGroup)
 
-  const occupied = new Set<string>(['0:0'])
+  // 2. Explicit Corridor Hex Nodes (过道节点)
+  for (const corridor of corridors) {
+    const cKey = coordKey(corridor.hex_q, corridor.hex_r)
+    if (cKey === '0:0' || agentSet.has(cKey)) continue
+    const { x, y: z } = axialToWorld(corridor.hex_q, corridor.hex_r)
+    const hexTag = `corridor:${corridor.id}`
+    const isHovered = hoveredId.value === hexTag
+    const isSelected =
+      props.selectedCorridorId === corridor.id ||
+      (props.selectedSlot?.q === corridor.hex_q && props.selectedSlot?.r === corridor.hex_r)
+
+    const cGroup = new THREE.Group()
+    cGroup.position.set(x, 0, z)
+
+    // Recessed hexagonal transit deck
+    const deckMat = new THREE.MeshStandardMaterial({
+      color: isSelected || isHovered ? 0x262017 : 0x171614,
+      emissive: new THREE.Color(isSelected ? 0xb45309 : isHovered ? 0x92400e : 0x451a03),
+      emissiveIntensity: isSelected ? 0.42 : isHovered ? 0.32 : 0.2,
+      metalness: 0.48,
+      roughness: 0.45,
+    })
+    const deckMesh = new THREE.Mesh(corridorDeckGeo, deckMat)
+    deckMesh.position.set(0, 0.015, 0)
+    cGroup.add(deckMesh)
+
+    // Outer & inner hexagonal tactical rims
+    cGroup.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.89, 0.055)),
+        new THREE.LineBasicMaterial({
+          color: isSelected || isHovered ? 0xfbbf24 : 0xd97706,
+          transparent: true,
+          opacity: isSelected || isHovered ? 0.98 : 0.72,
+        }),
+      ),
+    )
+
+    // Central hexagonal transit junction hub
+    const hubMat = new THREE.MeshStandardMaterial({
+      color: 0x272118,
+      emissive: new THREE.Color(isSelected || isHovered ? 0xf59e0b : 0xb45309),
+      emissiveIntensity: isSelected || isHovered ? 0.65 : 0.4,
+      metalness: 0.6,
+      roughness: 0.32,
+    })
+    const hubMesh = new THREE.Mesh(corridorHubGeo, hubMat)
+    hubMesh.position.set(0, 0.068, 0)
+    cGroup.add(hubMesh)
+
+    cGroup.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.29, 0.102)),
+        new THREE.LineBasicMaterial({
+          color: isSelected || isHovered ? 0xfde68a : 0xf59e0b,
+          transparent: true,
+          opacity: 0.95,
+        }),
+      ),
+    )
+
+    const beaconMat = new THREE.MeshBasicMaterial({
+      color: isSelected || isHovered ? 0xfef3c7 : 0xfbbf24,
+    })
+    const beacon = new THREE.Mesh(corridorBeaconGeo, beaconMat)
+    beacon.position.set(0, 0.088, 0)
+    cGroup.add(beacon)
+
+    // Radiate dual-rail illuminated catwalk arms to every adjacent occupied hex
+    let connectedArms = 0
+    for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
+      const [dq, dr] = AXIAL_DIRS[dirIdx]
+      const nKey = coordKey(corridor.hex_q + dq, corridor.hex_r + dr)
+      if (!occupied.has(nKey)) continue
+      connectedArms++
+      // If neighbor is blackboard or agent, extend right onto their platform edge (1.52);
+      // if neighbor is another corridor, meet seamlessly at the shared hex border (HALF_CENTER_DIST)
+      const neighborIsPlatform = nKey === '0:0' || agentSet.has(nKey)
+      const neighborAg = agentMap.get(nKey)
+      const armActive = Boolean(
+        neighborAg &&
+          (neighborAg.runtime_state === 'thinking' ||
+            neighborAg.runtime_state === 'tool_running' ||
+            neighborAg.runtime_state === 'replying'),
+      )
+      const armHighlighted =
+        isSelected || isHovered || Boolean(neighborAg && neighborAg.id === props.selectedAgentId)
+      buildDualRailCatwalkSegment(
+        cGroup,
+        0,
+        0,
+        dirIdx,
+        0.24,
+        neighborIsPlatform ? HEX_CENTER_DIST - 0.56 : HALF_CENTER_DIST,
+        {
+          y: 0.078,
+          highlighted: armHighlighted,
+          active: armActive,
+          withDockCollars: neighborIsPlatform,
+        },
+      )
+    }
+
+    // If isolated corridor (no adjacent occupied hex yet), show 6 compact docking stubs so it's unmistakable
+    if (connectedArms === 0) {
+      for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
+        buildDualRailCatwalkSegment(cGroup, 0, 0, dirIdx, 0.25, 0.58, {
+          y: 0.074,
+          highlighted: isSelected || isHovered,
+        })
+      }
+    }
+
+    addFullHexHitPlate(cGroup, hexTag, 0.075)
+    cGroup.add(
+      makeLabel(
+        corridor.label || '过道',
+        isSelected || isHovered ? 0xfef3c7 : 0xf59e0b,
+        0.16,
+        0.72,
+        0.15,
+      ),
+    )
+    worldGroup.add(cGroup)
+  }
+
+  // 3. Worker Bee Stations (工蜂工位)
   props.agents.forEach((agent, idx) => {
-    occupied.add(`${agent.hex_q}:${agent.hex_r}`)
     const { x, y: z } = axialToWorld(agent.hex_q, agent.hex_r)
     const hexTag = `agent:${agent.id}`
     const isSelected = agent.id === props.selectedAgentId
@@ -232,33 +691,28 @@ function rebuildScene() {
 
     const agentGroup = new THREE.Group()
     agentGroup.position.set(x, 0, z)
-    agentGroup.userData = { hexId: hexTag, isHex: true }
 
-    // Hexagonal base tile
     const baseMat = new THREE.MeshStandardMaterial({
-      color: isSelected ? 0x24221d : 0x161619,
-      emissive: new THREE.Color(isSelected ? 0x92400e : isHovered ? 0x27272a : 0x09090b),
-      emissiveIntensity: isSelected ? 0.35 : 0.15,
+      color: isSelected ? 0x26221b : isHovered ? 0x1e1d1a : 0x161619,
+      emissive: new THREE.Color(isSelected ? 0x92400e : isHovered ? 0x3f3f46 : 0x09090b),
+      emissiveIntensity: isSelected ? 0.38 : 0.18,
       metalness: 0.45,
-      roughness: 0.45,
+      roughness: 0.44,
     })
     const hexMesh = new THREE.Mesh(hexGeo, baseMat)
-    hexMesh.userData = { hexId: hexTag, isHex: true }
     agentGroup.add(hexMesh)
 
-    // Perimeter rim
     agentGroup.add(
       new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.08)),
+        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.078)),
         new THREE.LineBasicMaterial({
-          color: isSelected ? 0xf59e0b : isHovered ? 0xd4d4d8 : 0x3f3f46,
+          color: isSelected ? 0xf59e0b : isHovered ? 0xe4e4e7 : 0x4b4b55,
           transparent: true,
-          opacity: isSelected ? 1 : 0.75,
+          opacity: isSelected ? 1 : 0.82,
         }),
       ),
     )
 
-    // Precision architectural terminal plinth
     const plinthMat = new THREE.MeshStandardMaterial({
       color: 0x242428,
       metalness: 0.65,
@@ -266,10 +720,9 @@ function rebuildScene() {
     })
     const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat)
     plinthMesh.position.set(0, 0.14, 0)
-    plinthMesh.userData = { hexId: hexTag, isHex: true }
+    plinthMesh.userData = { hexId: hexTag, isHexHit: true }
     agentGroup.add(plinthMesh)
 
-    // Status light ring on top of plinth
     agentGroup.add(
       new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.43, 0.22)),
@@ -277,34 +730,34 @@ function rebuildScene() {
       ),
     )
 
-    // Coordinator outer gold accent ring
     if (agent.is_coordinator) {
       agentGroup.add(
         new THREE.Line(
           new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.62, 0.09)),
-          new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.7 }),
+          new THREE.LineBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.75 }),
         ),
       )
     }
 
-    // Floating geometric core monolith (replaces cartoon robot)
     const coreMat = new THREE.MeshStandardMaterial({
       color: 0x18181b,
       emissive: new THREE.Color(statusColor),
-      emissiveIntensity: active ? 0.85 : 0.38,
+      emissiveIntensity: active ? 0.88 : 0.42,
       metalness: 0.7,
       roughness: 0.22,
     })
     const coreMesh = new THREE.Mesh(corePrismGeo, coreMat)
     coreMesh.position.set(0, 0.46, 0)
-    coreMesh.userData = { hexId: hexTag, isHex: true }
+    coreMesh.userData = { hexId: hexTag, isHexHit: true }
 
     const coreEdges = new THREE.LineSegments(
       new THREE.EdgesGeometry(corePrismGeo),
-      new THREE.LineBasicMaterial({ color: statusColor, transparent: true, opacity: 0.9 }),
+      new THREE.LineBasicMaterial({ color: statusColor, transparent: true, opacity: 0.92 }),
     )
     coreMesh.add(coreEdges)
     agentGroup.add(coreMesh)
+
+    addFullHexHitPlate(agentGroup, hexTag, 0.075)
 
     coreAnims.push({
       agentId: agent.id,
@@ -319,63 +772,212 @@ function rebuildScene() {
       ? `${baseLabel} #${agent.external_session_id.slice(0, 6)}`
       : baseLabel
     agentGroup.add(makeLabel(tagLabel, isSelected ? 0xfbbf24 : 0xe4e4e7, 0.2))
-
-    // Circuit trace to central blackboard
-    const lineGeo = new THREE.BufferGeometry().setFromPoints([
-      new THREE.Vector3(0, 0.08, 0),
-      new THREE.Vector3(x, 0.08, z),
-    ])
-    const lineMat = new THREE.LineBasicMaterial({
-      color: active ? 0xf59e0b : isSelected ? 0xb45309 : 0x2e2e33,
-      transparent: true,
-      opacity: 0.75,
-    })
-    worldGroup.add(new THREE.Line(lineGeo, lineMat))
     worldGroup.add(agentGroup)
   })
 
-  // Empty clickable hex slots (radius 1 and 2)
-  for (let q = -2; q <= 2; q++) {
-    for (let r = -2; r <= 2; r++) {
-      if (Math.abs(q + r) > 2) continue
-      const key = `${q}:${r}`
+  // 4. Direct Tactical Bridges & Stepped Corridor Routes Connecting Every Worker to Blackboard
+  const drawnPlatformBridges = new Set<string>()
+  const drawnGhostSteps = new Set<string>()
+  const drawnGhostWaypoints = new Set<string>()
+
+  // 4a. Spanning catwalk bridges between ALL adjacent non-corridor platforms (Blackboard <-> Agent, Agent <-> Agent)
+  const platformCoords: Array<{ q: number; r: number; id: string; active: boolean; selected: boolean }> = [
+    { q: 0, r: 0, id: '__blackboard__', active: false, selected: false },
+    ...props.agents.map((ag) => {
+      const st = resolveAgentStatus(ag)
+      return {
+        q: ag.hex_q,
+        r: ag.hex_r,
+        id: ag.id,
+        active: st.active,
+        selected: ag.id === props.selectedAgentId,
+      }
+    }),
+  ]
+  const platformByCoord = new Map(platformCoords.map((p) => [coordKey(p.q, p.r), p]))
+
+  for (const p of platformCoords) {
+    const { x: ox, y: oz } = axialToWorld(p.q, p.r)
+    for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
+      const [dq, dr] = AXIAL_DIRS[dirIdx]
+      const nKey = coordKey(p.q + dq, p.r + dr)
+      const neighbor = platformByCoord.get(nKey)
+      if (!neighbor) continue
+      const pairKey = [coordKey(p.q, p.r), nKey].sort().join('<->')
+      if (drawnPlatformBridges.has(pairKey)) continue
+      drawnPlatformBridges.add(pairKey)
+
+      buildDualRailCatwalkSegment(
+        worldGroup,
+        ox,
+        oz,
+        dirIdx,
+        0.56,
+        HEX_CENTER_DIST - 0.56,
+        {
+          y: 0.084,
+          active: p.active || neighbor.active,
+          highlighted: p.selected || neighbor.selected,
+          withDockCollars: true,
+        },
+      )
+    }
+  }
+
+  // 4b. Route every worker back to Blackboard (0,0) for multi-ring transit conduits & animated signal pulses
+  props.agents.forEach((ag, idx) => {
+    const route = findBestHexRouteToBlackboard(ag.hex_q, ag.hex_r, corridorSet, agentSet, maxRing)
+    if (route.length < 2) return
+    const st = resolveAgentStatus(ag)
+    const isSelected = ag.id === props.selectedAgentId
+
+    const worldPts: THREE.Vector3[] = route.map((step) => {
+      const { x, y: z } = axialToWorld(step.q, step.r)
+      return new THREE.Vector3(x, 0.115, z)
+    })
+
+    // Render stepped guide rails across any unbridged empty cells along an isolated outer worker's route
+    for (let s = 0; s < route.length - 1; s++) {
+      const a = route[s]
+      const b = route[s + 1]
+      const aKey = coordKey(a.q, a.r)
+      const bKey = coordKey(b.q, b.r)
+      const aOccupied = occupied.has(aKey)
+      const bOccupied = occupied.has(bKey)
+      if (aOccupied && bOccupied) continue
+
+      const stepKey = [aKey, bKey].sort().join('~')
+      if (!drawnGhostSteps.has(stepKey)) {
+        drawnGhostSteps.add(stepKey)
+        const dirIdx = AXIAL_DIRS.findIndex(([dq, dr]) => a.q + dq === b.q && a.r + dr === b.r)
+        if (dirIdx >= 0) {
+          const { x: ax, y: az } = axialToWorld(a.q, a.r)
+          const startOff = aOccupied ? 0.56 : 0.18
+          const endOff = bOccupied ? HEX_CENTER_DIST - 0.56 : HEX_CENTER_DIST - 0.18
+          buildDualRailCatwalkSegment(worldGroup, ax, az, dirIdx, startOff, endOff, {
+            y: 0.056,
+            active: st.active,
+            highlighted: isSelected,
+            ghostConduit: true,
+          })
+        }
+      }
+
+      for (const mid of [a, b]) {
+        const mKey = coordKey(mid.q, mid.r)
+        if (!occupied.has(mKey) && !drawnGhostWaypoints.has(mKey)) {
+          drawnGhostWaypoints.add(mKey)
+          const { x: mx, y: mz } = axialToWorld(mid.q, mid.r)
+          const wpRing = new THREE.Line(
+            new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.22, 0.068)),
+            new THREE.LineBasicMaterial({
+              color: 0xf59e0b,
+              transparent: true,
+              opacity: 0.72,
+            }),
+          )
+          wpRing.position.set(mx, 0, mz)
+          worldGroup.add(wpRing)
+        }
+      }
+    }
+
+    // Animated signal pulse chevron gliding along the corridor route
+    const showPulse = st.active || isSelected || ag.device_online
+    if (showPulse) {
+      const pMat = new THREE.MeshBasicMaterial({
+        color: st.active ? 0xfef3c7 : isSelected ? 0xfbbf24 : 0xf59e0b,
+        transparent: true,
+        opacity: st.active ? 0.95 : isSelected ? 0.85 : 0.5,
+      })
+      const pMesh = new THREE.Mesh(pulseChevronGeo, pMat)
+      pMesh.position.copy(worldPts[0])
+      pulseGroup.add(pMesh)
+      pulseRoutes.push({
+        points: worldPts,
+        active: st.active,
+        highlighted: isSelected,
+        phase: idx * 0.37,
+        mesh: pMesh,
+        mat: pMat,
+      })
+    }
+  })
+
+  // 5. Empty Interactive Hex Slots (100% full-cell trigger plates + tactical hover/lock-on reticle)
+  for (let q = -maxRing; q <= maxRing; q++) {
+    for (let r = -maxRing; r <= maxRing; r++) {
+      if (hexDistance(q, r, 0, 0) > maxRing) continue
+      const key = coordKey(q, r)
       if (occupied.has(key)) continue
       const hexTag = `empty:${q}:${r}`
       const isHovered = hoveredId.value === hexTag
+      const isSlotSelected = props.selectedSlot?.q === q && props.selectedSlot?.r === r
       const { x, y: z } = axialToWorld(q, r)
 
       const emptyGroup = new THREE.Group()
-      emptyGroup.position.set(x, -0.02, z)
-      emptyGroup.userData = { hexId: hexTag, isHex: true }
+      emptyGroup.position.set(x, 0, z)
 
       const emptyMat = new THREE.MeshStandardMaterial({
-        color: 0x141416,
+        color: isSlotSelected ? 0x292115 : isHovered ? 0x221d15 : 0x121215,
+        emissive: new THREE.Color(isSlotSelected ? 0xb45309 : isHovered ? 0x92400e : 0x09090b),
+        emissiveIntensity: isSlotSelected ? 0.45 : isHovered ? 0.32 : 0.08,
         transparent: true,
-        opacity: isHovered ? 0.7 : 0.35,
-        roughness: 0.85,
+        opacity: isSlotSelected ? 0.88 : isHovered ? 0.82 : 0.52,
+        roughness: 0.82,
       })
-      const emptyHex = new THREE.Mesh(hexGeo, emptyMat)
-      emptyHex.userData = { hexId: hexTag, isHex: true }
+      const emptyHex = new THREE.Mesh(emptyPadGeo, emptyMat)
+      emptyHex.position.set(0, -0.02, 0)
       emptyGroup.add(emptyHex)
 
+      // Crisp hex perimeter outline
       emptyGroup.add(
         new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.9, 0.08)),
+          new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.015)),
           new THREE.LineBasicMaterial({
-            color: isHovered ? 0xf59e0b : 0x27272a,
+            color: isSlotSelected ? 0xfbbf24 : isHovered ? 0xf59e0b : 0x34343d,
             transparent: true,
-            opacity: isHovered ? 0.85 : 0.45,
+            opacity: isSlotSelected ? 1 : isHovered ? 0.95 : 0.65,
           }),
         ),
       )
 
+      // Tactical center '+' reticle on hovered or selected empty hex
+      if (isHovered || isSlotSelected) {
+        const crossPts = [
+          new THREE.Vector3(-0.16, 0.025, 0),
+          new THREE.Vector3(0.16, 0.025, 0),
+          new THREE.Vector3(0, 0.025, -0.16),
+          new THREE.Vector3(0, 0.025, 0.16),
+        ]
+        emptyGroup.add(
+          new THREE.LineSegments(
+            new THREE.BufferGeometry().setFromPoints(crossPts),
+            new THREE.LineBasicMaterial({
+              color: 0xfbbf24,
+              transparent: true,
+              opacity: 0.95,
+            }),
+          ),
+        )
+      }
+
+      // Full-footprint flat hit plate at y=0.075 (zero blind spots!)
+      addFullHexHitPlate(emptyGroup, hexTag, 0.075)
       worldGroup.add(emptyGroup)
     }
   }
 }
 
 watch(
-  () => [props.agents, props.selectedAgentId, hoveredId.value],
+  () => [
+    props.agents,
+    props.corridors,
+    props.selectedAgentId,
+    props.selectedSlot,
+    props.selectedCorridorId,
+    hoveredId.value,
+  ],
   () => rebuildScene(),
   { deep: true, immediate: true },
 )
@@ -387,12 +989,25 @@ watch(selectedId, (id) => {
   } else if (id.startsWith('empty:')) {
     const [, q, r] = id.split(':')
     emit('empty-click', { q: Number(q), r: Number(r) })
+  } else if (id.startsWith('corridor:')) {
+    const cid = id.slice(9)
+    const found = (props.corridors || []).find((c) => c.id === cid)
+    if (found) emit('corridor-click', found)
   } else if (id.startsWith('agent:')) {
     const agentId = id.slice(6)
     const found = props.agents.find((a) => a.id === agentId)
     if (found) emit('agent-click', found)
   }
   selectedId.value = null
+})
+
+watch(dblclickId, (id) => {
+  if (!id) return
+  if (id.startsWith('empty:')) {
+    const [, q, r] = id.split(':')
+    emit('empty-dblclick', { q: Number(q), r: Number(r) })
+  }
+  dblclickId.value = null
 })
 
 watch(hoveredId, (id) => {
@@ -411,8 +1026,10 @@ function disposeObjectTree(root: THREE.Object3D) {
     }
     const mat = (obj as THREE.Mesh).material
     if (Array.isArray(mat)) {
-      mat.forEach((m) => m.dispose?.())
-    } else if (mat) {
+      mat.forEach((m) => {
+        if (m !== hitInvisibleMat) m.dispose?.()
+      })
+    } else if (mat && mat !== hitInvisibleMat) {
       ;(mat as THREE.Material).dispose?.()
     }
   })
@@ -424,7 +1041,6 @@ function triggerSpawnEffect(agentId: string) {
   const { x, y: z } = axialToWorld(agent.hex_q, agent.hex_r)
   spawnStartTimes.set(agentId, elapsed)
 
-  // Tactical camera glide toward newly deployed station
   orbitControls.animateToView(
     [x * 0.45, 6.1, z * 0.45 + 7.6],
     [x * 0.62, 0.25, z * 0.62],
@@ -433,7 +1049,6 @@ function triggerSpawnEffect(agentId: string) {
   const fxRoot = new THREE.Group()
   spawnFxGroup.add(fxRoot)
 
-  // 1. Vertical golden orbital drop pillar
   const beamGeo = new THREE.CylinderGeometry(0.24, 0.48, 5.2, 6, 1, true)
   const beamMat = new THREE.MeshBasicMaterial({
     color: 0xf59e0b,
@@ -447,7 +1062,6 @@ function triggerSpawnEffect(agentId: string) {
   beamMesh.position.set(x, 2.7, z)
   fxRoot.add(beamMesh)
 
-  // 2. Dual staggered hexagonal shockwave rings
   const baseRingPts = makeHexLoopPoints(1.0, 0.11)
   const ring1Mat = new THREE.LineBasicMaterial({
     color: 0xfbbf24,
@@ -467,7 +1081,6 @@ function triggerSpawnEffect(agentId: string) {
   ring2.position.set(x, 0, z)
   fxRoot.add(ring2)
 
-  // 3. Circuit trace link pulse from central blackboard (0,0) -> station (x,z)
   const packetGeo = new THREE.CylinderGeometry(0.09, 0.09, 0.06, 6)
   const packetMat = new THREE.MeshBasicMaterial({
     color: 0xfde68a,
@@ -526,6 +1139,20 @@ addToLoop((delta) => {
     }
   }
 
+  // Corridor signal pulses gliding smoothly along hex routes
+  for (const pr of pulseRoutes) {
+    const segs = pr.points.length - 1
+    if (segs <= 0) continue
+    const speed = pr.active ? 1.35 : pr.highlighted ? 0.72 : 0.32
+    const t = (elapsed * speed + pr.phase) % 1
+    const scaled = t * segs
+    const idx = Math.min(segs - 1, Math.floor(scaled))
+    const frac = scaled - idx
+    pr.mesh.position.lerpVectors(pr.points[idx], pr.points[idx + 1], frac)
+    const edgeFade = Math.sin(t * Math.PI)
+    pr.mat.opacity = (pr.active ? 0.95 : pr.highlighted ? 0.8 : 0.45) * Math.min(1, edgeFade * 1.6)
+  }
+
   for (let i = spawnAnims.length - 1; i >= 0; i--) {
     const fx = spawnAnims[i]
     const p = (elapsed - fx.startTime) / fx.duration
@@ -559,12 +1186,15 @@ addToLoop((delta) => {
 
 onUnmounted(() => {
   clearWorldGroup()
+  honeycombLattice.geometry.dispose()
+  ;(honeycombLattice.material as THREE.Material).dispose()
   while (spawnFxGroup.children.length > 0) {
     const c = spawnFxGroup.children[0]
     spawnFxGroup.remove(c)
     disposeObjectTree(c)
   }
   spawnAnims.length = 0
+  hitInvisibleMat.dispose()
   for (const geo of sharedGeos) {
     geo.dispose()
   }

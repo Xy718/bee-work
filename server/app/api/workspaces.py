@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
@@ -121,6 +122,18 @@ class CreateFromTemplateRequest(BaseModel):
     working_dir: str = ""
 
 
+class CreateCorridorRequest(BaseModel):
+    hex_q: int = Field(ge=-12, le=12)
+    hex_r: int = Field(ge=-12, le=12)
+    label: str = Field(default="", max_length=64)
+
+
+class UpdateCorridorRequest(BaseModel):
+    label: str | None = Field(default=None, max_length=64)
+    hex_q: int | None = Field(default=None, ge=-12, le=12)
+    hex_r: int | None = Field(default=None, ge=-12, le=12)
+
+
 def _serialize_agent(a: AgentProfile) -> dict:
     device_online = bool(a.device_id and bridge_hub.is_online(a.device_id))
     return {
@@ -148,13 +161,16 @@ def _serialize_agent(a: AgentProfile) -> dict:
 
 
 def _serialize_workspace(ws: Workspace, agents: list[AgentProfile] | None = None) -> dict:
+    cfg = ws.layout_config or {}
+    corridors = cfg.get("corridors") if isinstance(cfg.get("corridors"), list) else []
     data = {
         "id": ws.id,
         "slug": ws.slug,
         "name": ws.name,
         "description": ws.description,
         "max_collaboration_depth": ws.max_collaboration_depth,
-        "layout_config": ws.layout_config or {},
+        "layout_config": cfg,
+        "corridors": corridors,
         "created_at": ws.created_at.isoformat() if ws.created_at else None,
     }
     if agents is not None:
@@ -269,6 +285,116 @@ async def delete_workspace(
         a.deleted_at = now
     await db.commit()
     return {"ok": True}
+
+
+async def _load_workspace_and_agents(db: AsyncSession, workspace_id: str) -> tuple[Workspace, list[AgentProfile]]:
+    ws = (
+        await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    agents = list(
+        (
+            await db.execute(
+                select(AgentProfile).where(
+                    AgentProfile.workspace_id == workspace_id,
+                    AgentProfile.deleted_at.is_(None),
+                )
+            )
+        ).scalars().all()
+    )
+    return ws, agents
+
+
+@router.post("/workspaces/{workspace_id}/corridors", status_code=status.HTTP_201_CREATED)
+async def create_workspace_corridor(
+    workspace_id: str,
+    payload: CreateCorridorRequest,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    if payload.hex_q == 0 and payload.hex_r == 0:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="中央黑板位置不可放置过道")
+
+    ws, agents = await _load_workspace_and_agents(db, workspace_id)
+    if any(a.hex_q == payload.hex_q and a.hex_r == payload.hex_r for a in agents):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前工位已被工蜂占用")
+
+    cfg = dict(ws.layout_config or {})
+    corridors = [dict(c) for c in (cfg.get("corridors") or []) if isinstance(c, dict)]
+    if any(int(c.get("hex_q", 0)) == payload.hex_q and int(c.get("hex_r", 0)) == payload.hex_r for c in corridors):
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="当前位置已存在过道")
+
+    new_item = {
+        "id": str(uuid.uuid4()),
+        "hex_q": payload.hex_q,
+        "hex_r": payload.hex_r,
+        "label": payload.label.strip(),
+    }
+    corridors.append(new_item)
+    cfg["corridors"] = corridors
+    ws.layout_config = cfg
+    await db.commit()
+    await event_bus.publish("corridor.updated", {"corridors": corridors}, workspace_id=workspace_id)
+    return {"item": new_item, "corridors": corridors}
+
+
+@router.patch("/workspaces/{workspace_id}/corridors/{corridor_id}")
+async def update_workspace_corridor(
+    workspace_id: str,
+    corridor_id: str,
+    payload: UpdateCorridorRequest,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    ws, agents = await _load_workspace_and_agents(db, workspace_id)
+    cfg = dict(ws.layout_config or {})
+    corridors = [dict(c) for c in (cfg.get("corridors") or []) if isinstance(c, dict)]
+    target = next((c for c in corridors if c.get("id") == corridor_id), None)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="过道节点不存在")
+
+    next_q = payload.hex_q if payload.hex_q is not None else int(target.get("hex_q", 0))
+    next_r = payload.hex_r if payload.hex_r is not None else int(target.get("hex_r", 0))
+    if (next_q, next_r) != (int(target.get("hex_q", 0)), int(target.get("hex_r", 0))):
+        if next_q == 0 and next_r == 0:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="中央黑板位置不可放置过道")
+        if any(a.hex_q == next_q and a.hex_r == next_r for a in agents):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="目标位置已被工蜂占用")
+        if any(
+            c.get("id") != corridor_id and int(c.get("hex_q", 0)) == next_q and int(c.get("hex_r", 0)) == next_r
+            for c in corridors
+        ):
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="目标位置已存在过道")
+        target["hex_q"] = next_q
+        target["hex_r"] = next_r
+
+    if payload.label is not None:
+        target["label"] = payload.label.strip()
+
+    cfg["corridors"] = corridors
+    ws.layout_config = cfg
+    await db.commit()
+    await event_bus.publish("corridor.updated", {"corridors": corridors}, workspace_id=workspace_id)
+    return {"item": target, "corridors": corridors}
+
+
+@router.delete("/workspaces/{workspace_id}/corridors/{corridor_id}")
+async def delete_workspace_corridor(
+    workspace_id: str,
+    corridor_id: str,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    ws, _ = await _load_workspace_and_agents(db, workspace_id)
+    cfg = dict(ws.layout_config or {})
+    old_list = [dict(c) for c in (cfg.get("corridors") or []) if isinstance(c, dict)]
+    corridors = [c for c in old_list if c.get("id") != corridor_id]
+    cfg["corridors"] = corridors
+    ws.layout_config = cfg
+    await db.commit()
+    await event_bus.publish("corridor.updated", {"corridors": corridors}, workspace_id=workspace_id)
+    return {"ok": True, "corridors": corridors}
 
 
 @router.get("/workspaces/{workspace_id}/messages")

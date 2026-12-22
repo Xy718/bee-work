@@ -26,6 +26,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  Route,
   Save,
   Send,
   Square,
@@ -35,7 +36,10 @@ import {
 } from 'lucide-vue-next'
 import { api, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
-import HexWorkspace3D, { type WorkspaceAgentItem } from '@/components/hex3d/HexWorkspace3D.vue'
+import HexWorkspace3D, {
+  type WorkspaceAgentItem,
+  type WorkspaceCorridorItem,
+} from '@/components/hex3d/HexWorkspace3D.vue'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { spiralLayout } from '@/composables/useHexLayout'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
@@ -270,8 +274,17 @@ const renamingSelected = ref(false)
 const renameSelectedDraft = ref('')
 const savingSelectedRename = ref(false)
 
-// 3D Hex ref + Tactical Worker Spawn / Arrival HUD feedback
+// 3D Hex ref + Tactical Worker Spawn / Arrival HUD feedback + Corridor / Empty Slot Action Bar
 const hex3dRef = ref<InstanceType<typeof HexWorkspace3D> | null>(null)
+const corridors = ref<WorkspaceCorridorItem[]>([])
+const activeHexAction = ref<
+  | { kind: 'empty'; q: number; r: number }
+  | { kind: 'corridor'; q: number; r: number; corridor: WorkspaceCorridorItem }
+  | null
+>(null)
+const placingCorridor = ref(false)
+const renamingCorridor = ref(false)
+const corridorLabelDraft = ref('')
 const creatingSeat = ref(false)
 const recentlySpawnedId = ref<string | null>(null)
 const spawnBanner = ref<{
@@ -332,10 +345,151 @@ function pickNextEmptyRoomHex(): { q: number; r: number } {
   for (const ag of agents.value) {
     occupied.add(`${ag.hex_q}:${ag.hex_r}`)
   }
-  for (const c of spiralLayout(24)) {
+  for (const c of corridors.value) {
+    occupied.add(`${c.hex_q}:${c.hex_r}`)
+  }
+  for (const c of spiralLayout(36)) {
     if (!occupied.has(`${c.q}:${c.r}`)) return c
   }
   return { q: 1, r: 0 }
+}
+
+const activeSlotCoord = computed(() =>
+  activeHexAction.value ? { q: activeHexAction.value.q, r: activeHexAction.value.r } : null,
+)
+const activeCorridorId = computed(() =>
+  activeHexAction.value?.kind === 'corridor' ? activeHexAction.value.corridor.id : null,
+)
+
+function onEmptyHexClick(coord: { q: number; r: number }) {
+  renamingCorridor.value = false
+  if (
+    activeHexAction.value?.kind === 'empty' &&
+    activeHexAction.value.q === coord.q &&
+    activeHexAction.value.r === coord.r
+  ) {
+    activeHexAction.value = null
+    return
+  }
+  activeHexAction.value = { kind: 'empty', q: coord.q, r: coord.r }
+}
+
+function onEmptyHexDblClick(coord: { q: number; r: number }) {
+  activeHexAction.value = null
+  openCreateAt(coord)
+}
+
+function onCorridorHexClick(corridor: WorkspaceCorridorItem) {
+  selectedAgentId.value = null
+  renamingCorridor.value = false
+  corridorLabelDraft.value = corridor.label || ''
+  if (
+    activeHexAction.value?.kind === 'corridor' &&
+    activeHexAction.value.corridor.id === corridor.id
+  ) {
+    activeHexAction.value = null
+    return
+  }
+  activeHexAction.value = {
+    kind: 'corridor',
+    q: corridor.hex_q,
+    r: corridor.hex_r,
+    corridor,
+  }
+}
+
+async function placeCorridorAtActiveSlot() {
+  if (!activeHexAction.value || activeHexAction.value.kind !== 'empty' || placingCorridor.value) {
+    return
+  }
+  const { q, r } = activeHexAction.value
+  placingCorridor.value = true
+  try {
+    const { data } = await api.post(`/workspaces/${workspaceId.value}/corridors`, {
+      hex_q: q,
+      hex_r: r,
+      label: '',
+    })
+    corridors.value = data.corridors || []
+    activeHexAction.value = null
+  } finally {
+    placingCorridor.value = false
+  }
+}
+
+function startCorridorRename() {
+  if (activeHexAction.value?.kind !== 'corridor') return
+  corridorLabelDraft.value = activeHexAction.value.corridor.label || ''
+  renamingCorridor.value = true
+}
+
+async function saveCorridorRename() {
+  if (activeHexAction.value?.kind !== 'corridor') return
+  const cid = activeHexAction.value.corridor.id
+  const clean = corridorLabelDraft.value.trim()
+  const { data } = await api.patch(`/workspaces/${workspaceId.value}/corridors/${cid}`, {
+    label: clean,
+  })
+  corridors.value = data.corridors || []
+  const updated = corridors.value.find((c) => c.id === cid)
+  if (updated) {
+    activeHexAction.value = {
+      kind: 'corridor',
+      q: updated.hex_q,
+      r: updated.hex_r,
+      corridor: updated,
+    }
+  }
+  renamingCorridor.value = false
+}
+
+async function removeActiveCorridor() {
+  if (activeHexAction.value?.kind !== 'corridor') return
+  const cid = activeHexAction.value.corridor.id
+  const { data } = await api.delete(`/workspaces/${workspaceId.value}/corridors/${cid}`)
+  corridors.value = data.corridors || []
+  activeHexAction.value = null
+  renamingCorridor.value = false
+}
+
+function onHexActionKeydown(e: KeyboardEvent) {
+  if (!activeHexAction.value || addDialogOpen.value || rebindDialogOpen.value || skillDialogOpen.value) {
+    return
+  }
+  const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
+  if (tag === 'input' || tag === 'textarea' || (e.target as HTMLElement | null)?.isContentEditable) {
+    return
+  }
+  if (e.key === 'Escape') {
+    activeHexAction.value = null
+    renamingCorridor.value = false
+    return
+  }
+  const k = e.key.toLowerCase()
+  if (activeHexAction.value.kind === 'empty') {
+    if (k === 'a') {
+      e.preventDefault()
+      const coord = { q: activeHexAction.value.q, r: activeHexAction.value.r }
+      activeHexAction.value = null
+      openCreateAt(coord)
+    } else if (k === 'c') {
+      e.preventDefault()
+      placeCorridorAtActiveSlot()
+    }
+  } else if (activeHexAction.value.kind === 'corridor') {
+    if (k === 'a') {
+      e.preventDefault()
+      const coord = { q: activeHexAction.value.q, r: activeHexAction.value.r }
+      activeHexAction.value = null
+      openCreateAt(coord)
+    } else if (k === 'r') {
+      e.preventDefault()
+      startCorridorRename()
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      e.preventDefault()
+      removeActiveCorridor()
+    }
+  }
 }
 
 const filteredMountSessions = computed(() => {
@@ -606,6 +760,7 @@ async function loadWorkspace() {
   ])
   workspaceName.value = wsResp.data.name
   agents.value = wsResp.data.agents || []
+  corridors.value = wsResp.data.corridors || wsResp.data.layout_config?.corridors || []
   messages.value = msgResp.data.items || []
   devices.value = devResp.data.items || []
   const rawBb = bbResp.data.content || ''
@@ -703,6 +858,10 @@ async function connectSse() {
     const parsed = JSON.parse((ev as MessageEvent).data)
     blackboardText.value = parsed.data.content
     blackboardVersion.value = parsed.data.version
+  })
+  eventSource.addEventListener('corridor.updated', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    corridors.value = parsed.data?.corridors || []
   })
 }
 
@@ -1012,6 +1171,7 @@ async function syncSharedSkillToSeat(sk: SkillSummary) {
 }
 
 onMounted(async () => {
+  window.addEventListener('keydown', onHexActionKeydown)
   await loadWorkspace()
   await connectSse()
 
@@ -1026,6 +1186,7 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onHexActionKeydown)
   eventSource?.close()
   if (spawnBannerTimer) clearTimeout(spawnBannerTimer)
   if (spawnHighlightTimer) clearTimeout(spawnHighlightTimer)
@@ -1063,6 +1224,12 @@ onUnmounted(() => {
         <span class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || '工作区' }}</span>
         <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ agents.length }} 工蜂
+        </span>
+        <span
+          v-if="corridors.length > 0"
+          class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-amber-500/25 text-amber-400/90"
+        >
+          {{ corridors.length }} 过道
         </span>
       </div>
 
@@ -1416,16 +1583,151 @@ onUnmounted(() => {
         <HexWorkspace3D
           ref="hex3dRef"
           :agents="agents"
+          :corridors="corridors"
           :selected-agent-id="selectedAgent?.id || null"
+          :selected-slot="activeSlotCoord"
+          :selected-corridor-id="activeCorridorId"
           @agent-click="
             (a) => {
               selectedAgentId = a.id;
+              activeHexAction = null;
               renamingSelected = false
             }
           "
-          @empty-click="openCreateAt"
-          @blackboard-click="focusBlackboardSection"
+          @empty-click="onEmptyHexClick"
+          @empty-dblclick="onEmptyHexDblClick"
+          @corridor-click="onCorridorHexClick"
+          @blackboard-click="
+            () => {
+              activeHexAction = null;
+              focusBlackboardSection()
+            }
+          "
         />
+
+        <!-- Division-Style Bottom Tactical Hex Action Bar (Empty Slot / Corridor Node) -->
+        <Transition
+          enter-active-class="transition-all duration-200 ease-out"
+          enter-from-class="opacity-0 translate-y-3"
+          enter-to-class="opacity-100 translate-y-0"
+          leave-active-class="transition-all duration-150 ease-in"
+          leave-from-class="opacity-100 translate-y-0"
+          leave-to-class="opacity-0 translate-y-2"
+        >
+          <div
+            v-if="activeHexAction"
+            class="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 px-3 py-2 rounded-md bg-zinc-950/95 backdrop-blur border border-amber-500/45 border-l-4 border-l-amber-400 shadow-[0_12px_32px_rgba(0,0,0,0.65)] flex items-center gap-2.5 text-xs"
+          >
+            <template v-if="activeHexAction.kind === 'empty'">
+              <div class="flex items-center gap-1.5 pr-1.5 border-r border-zinc-800">
+                <Hexagon class="w-3.5 h-3.5 text-amber-400" />
+                <span class="font-medium text-zinc-200">空工位</span>
+                <span class="text-[11px] font-mono text-zinc-500">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
+              </div>
+
+              <Button
+                size="sm"
+                class="h-7 px-2.5 text-xs gap-1.5"
+                @click="
+                  () => {
+                    const c = { q: activeHexAction!.q, r: activeHexAction!.r };
+                    activeHexAction = null;
+                    openCreateAt(c)
+                  }
+                "
+              >
+                <Plus class="w-3.5 h-3.5" />
+                <span>添加工蜂</span>
+                <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/40">A</kbd>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2.5 text-xs gap-1.5 border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
+                :disabled="placingCorridor"
+                @click="placeCorridorAtActiveSlot"
+              >
+                <Route class="w-3.5 h-3.5" />
+                <span>{{ placingCorridor ? '铺设中...' : '铺设过道' }}</span>
+                <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/60 text-amber-400">C</kbd>
+              </Button>
+            </template>
+
+            <template v-else>
+              <div class="flex items-center gap-1.5 pr-1.5 border-r border-zinc-800">
+                <Route class="w-3.5 h-3.5 text-amber-400" />
+                <template v-if="renamingCorridor">
+                  <Input
+                    v-model="corridorLabelDraft"
+                    placeholder="过道名称（如：研发主干道）"
+                    class="h-6 w-36 text-xs px-2 bg-zinc-900 border-amber-500/50"
+                    @keydown.enter.prevent="saveCorridorRename"
+                    @keydown.esc.prevent="renamingCorridor = false"
+                  />
+                  <button
+                    type="button"
+                    class="p-1 rounded text-emerald-400 hover:bg-zinc-800"
+                    title="保存"
+                    @click="saveCorridorRename"
+                  >
+                    <Check class="w-3.5 h-3.5" />
+                  </button>
+                </template>
+                <template v-else>
+                  <span class="font-medium text-amber-300">{{ activeHexAction.corridor.label || '过道节点' }}</span>
+                  <span class="text-[11px] font-mono text-zinc-500">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
+                  <button
+                    type="button"
+                    title="重命名过道 (R)"
+                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors"
+                    @click="startCorridorRename"
+                  >
+                    <Pencil class="w-3 h-3" />
+                  </button>
+                </template>
+              </div>
+
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2.5 text-xs gap-1"
+                @click="
+                  () => {
+                    const c = { q: activeHexAction!.q, r: activeHexAction!.r };
+                    activeHexAction = null;
+                    openCreateAt(c)
+                  }
+                "
+              >
+                <Plus class="w-3 h-3 text-amber-400" />
+                <span>改建工蜂</span>
+              </Button>
+
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 px-2 text-xs gap-1 text-red-400 border-zinc-800 hover:bg-red-950/30 hover:text-red-300"
+                @click="removeActiveCorridor"
+              >
+                <Trash2 class="w-3 h-3" />
+                <span>移除</span>
+              </Button>
+            </template>
+
+            <button
+              type="button"
+              title="关闭 (Esc)"
+              class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+              @click="
+                activeHexAction = null;
+                renamingCorridor = false
+              "
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </Transition>
       </div>
 
       <!-- RIGHT DEDICATED GROUP CHAT PANEL -->

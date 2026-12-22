@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import AuthContext, require_auth
 from app.core.database import get_db
+from app.core.events import event_bus
 from app.models.agent import AgentProfile, AgentSession
 from app.models.base import utc_now
 from app.models.collaboration import WorkspaceMessage
@@ -134,8 +135,23 @@ async def create_agent(
             )
         )
 
+    # 若该六边形原本放置了过道节点，派驻工蜂时自动替换为工蜂工位
+    cfg = dict(ws.layout_config or {})
+    old_corridors = [dict(c) for c in (cfg.get("corridors") or []) if isinstance(c, dict)]
+    remaining_corridors = [
+        c
+        for c in old_corridors
+        if not (int(c.get("hex_q", 0)) == payload.hex_q and int(c.get("hex_r", 0)) == payload.hex_r)
+    ]
+    corridors_changed = len(remaining_corridors) != len(old_corridors)
+    if corridors_changed:
+        cfg["corridors"] = remaining_corridors
+        ws.layout_config = cfg
+
     await db.commit()
     await db.refresh(agent)
+    if corridors_changed:
+        await event_bus.publish("corridor.updated", {"corridors": remaining_corridors}, workspace_id=workspace_id)
     await sync_device_watched_sessions(db, agent.device_id)
     return {
         "id": agent.id,

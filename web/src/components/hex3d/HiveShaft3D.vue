@@ -35,6 +35,7 @@ export interface HiveWorkspaceFloor {
   slug: string
   name: string
   description: string
+  corridors?: Array<{ id: string; hex_q: number; hex_r: number; label?: string }>
   agents: HiveAgentSummary[]
 }
 
@@ -676,13 +677,33 @@ function buildFloorDeck(ws: HiveWorkspaceFloor, idx: number) {
       new THREE.Line(
         linkGeo,
         new THREE.LineBasicMaterial({
-          color: active ? 0xf59e0b : isSelected ? 0xb45309 : 0x34343a,
+          color: active ? 0xfbbf24 : isSelected ? 0xf59e0b : 0x78350f,
           transparent: true,
-          opacity: 0.85,
+          opacity: active || isSelected ? 0.92 : 0.72,
         }),
       ),
     )
   })
+
+  for (const cor of ws.corridors || []) {
+    const rawPos = axialToWorld(cor.hex_q, cor.hex_r)
+    const cx = rawPos.x * MINI_SCALE
+    const cz = rawPos.y * MINI_SCALE
+    if (Math.hypot(cx, cz) > 3.95) continue
+    const corRing = makeHexLoopPoints(HEX_SIZE * MINI_SCALE * 0.72, 0.15).map(
+      (p) => new THREE.Vector3(p.x + cx, p.y, p.z + cz),
+    )
+    floorGroup.add(
+      new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(corRing),
+        new THREE.LineBasicMaterial({
+          color: isSelected ? 0xfbbf24 : 0xd97706,
+          transparent: true,
+          opacity: isSelected ? 0.9 : 0.65,
+        }),
+      ),
+    )
+  }
 
   // Camera-facing right-side architectural elevation callout (stays screen-right during 360 rotation)
   const calloutPivot = new THREE.Group()

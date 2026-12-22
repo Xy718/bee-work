@@ -88,6 +88,7 @@ interface WorkspaceFloorItem {
   slug: string
   name: string
   created_at?: string | null
+  corridors?: Array<{ id: string; hex_q: number; hex_r: number; label?: string }>
   agents: Array<{
     id: string
     slug: string
@@ -349,7 +350,10 @@ function pickNextEmptyHex(wsId: string): { q: number; r: number } {
   for (const ag of ws?.agents || []) {
     occupied.add(`${ag.hex_q}:${ag.hex_r}`)
   }
-  const spiral = spiralLayout(24)
+  for (const cor of ws?.corridors || []) {
+    occupied.add(`${cor.hex_q}:${cor.hex_r}`)
+  }
+  const spiral = spiralLayout(36)
   for (const c of spiral) {
     if (!occupied.has(`${c.q}:${c.r}`)) return c
   }
