@@ -1494,7 +1494,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div ref="containerRef" class="w-full h-full min-h-[420px] bg-[#0a0a0b] rounded-lg border border-zinc-800/80 overflow-hidden relative select-none">
+  <div ref="containerRef" class="w-full h-full min-h-[420px] bg-[#0a0a0b] overflow-hidden relative select-none">
     <div
       class="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950/85 backdrop-blur p-0.5"
       @pointerdown.stop

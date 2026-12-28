@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowLeft,
@@ -19,8 +19,6 @@ import {
   LayoutGrid,
   MessageSquare,
   Monitor,
-  PanelLeftClose,
-  PanelLeftOpen,
   Pencil,
   Play,
   Plus,
@@ -177,7 +175,6 @@ const devices = ref<DeviceOption[]>([])
 const selectedAgentId = ref<string | null>(null)
 const chatInput = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
-const blackboardInputRef = ref<HTMLElement | null>(null)
 const streamingBuffers = ref<Record<string, { text: string; thoughts: string }>>({})
 const copiedResumeId = ref(false)
 
@@ -185,39 +182,138 @@ const selectedAgent = computed(
   () => agents.value.find((a) => a.id === selectedAgentId.value) ?? null,
 )
 
-// Left merged console state
-const leftConsoleOpen = ref(true)
-const sections = reactive({
-  blackboard: true,
-  tasks: true,
-  files: true,
-  schedules: true,
+const selectedAgentDevice = computed(() => {
+  if (!selectedAgent.value?.device_id) return null
+  return devices.value.find((d) => d.id === selectedAgent.value?.device_id) ?? null
 })
-const showTaskForm = ref(false)
-const showScheduleForm = ref(false)
+
+// On-demand dialogs & worker-bound file drawer (zero permanent left sidebar)
+const blackboardDialogOpen = ref(false)
+const taskDialogOpen = ref(false)
+const scheduleDialogOpen = ref(false)
+const fileDrawerOpen = ref(false)
 
 // Blackboard
 const blackboardText = ref('')
+const blackboardDraft = ref('')
 const blackboardVersion = ref(1)
 const savingBb = ref(false)
+
+const blackboardHudLines = computed(() => {
+  const raw = (blackboardText.value || '').trim()
+  if (!raw) return []
+  return raw
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^#{1,6}\s*/, '').trim())
+    .filter(Boolean)
+    .slice(0, 4)
+})
 
 // Tasks
 const tasks = ref<TaskItem[]>([])
 const newTaskTitle = ref('')
 const newTaskAssignee = ref('')
+const openTaskCount = computed(() => tasks.value.filter((t) => t.status !== 'done').length)
 
-// Files
+// Worker-bound Files Inspector
+const NOISE_ENTRY_NAMES = new Set([
+  '.git',
+  '.venv',
+  'venv',
+  'node_modules',
+  '__pycache__',
+  '.pytest_cache',
+  '.ruff_cache',
+  '.mypy_cache',
+  '.DS_Store',
+  '.idea',
+  '.vscode',
+  '.tox',
+  '.cache',
+  '.next',
+  '.nuxt',
+  'coverage',
+])
 const browseDeviceId = ref('')
+const browseRootPath = ref('')
 const browsePath = ref('')
 const fileEntries = ref<FileEntry[]>([])
+const fileFilterQuery = ref('')
+const hideNoiseFiles = ref(true)
 const previewContent = ref('')
 const previewPath = ref('')
+const loadingPreview = ref(false)
+const copiedFilePath = ref(false)
 const fileError = ref('')
 const loadingFiles = ref(false)
+
+function isNoiseFileEntry(entry: FileEntry): boolean {
+  return NOISE_ENTRY_NAMES.has(entry.name)
+}
+
+const hiddenNoiseCount = computed(
+  () => fileEntries.value.filter((entry) => isNoiseFileEntry(entry)).length,
+)
+
+const visibleFileEntries = computed(() => {
+  const q = fileFilterQuery.value.trim().toLowerCase()
+  return [...fileEntries.value]
+    .filter((entry) => {
+      if (hideNoiseFiles.value && isNoiseFileEntry(entry)) return false
+      if (q && !entry.name.toLowerCase().includes(q)) return false
+      return true
+    })
+    .sort((a, b) => {
+      if (a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1
+      return a.name.localeCompare(b.name)
+    })
+})
+
+const workerDirBreadcrumbs = computed(() => {
+  const root = browseRootPath.value.replace(/\/+$/, '')
+  const cur = browsePath.value.replace(/\/+$/, '')
+  if (!root) {
+    return cur ? [{ label: dirBasename(cur) || cur, path: cur }] : []
+  }
+  const rootLabel = dirBasename(root) || root
+  const crumbs: Array<{ label: string; path: string }> = [{ label: rootLabel, path: root }]
+  if (cur.startsWith(root + '/') && cur.length > root.length) {
+    const rel = cur.slice(root.length + 1)
+    let acc = root
+    for (const seg of rel.split('/').filter(Boolean)) {
+      acc = `${acc}/${seg}`
+      crumbs.push({ label: seg, path: acc })
+    }
+  } else if (cur && cur !== root) {
+    crumbs.push({ label: dirBasename(cur) || cur, path: cur })
+  }
+  return crumbs
+})
+
+function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function relativeToWorkerRoot(fullPath: string): string {
+  const root = browseRootPath.value.replace(/\/+$/, '')
+  const clean = fullPath.replace(/\/+$/, '')
+  if (root && clean.startsWith(root + '/')) {
+    return clean.slice(root.length + 1)
+  }
+  return fullPath
+}
 
 // Schedules
 const schedules = ref<ScheduleItem[]>([])
 const newSched = ref({ name: '', cron_expr: '0 9 * * *', prompt: '', target_agent_id: '' })
+const cronPresets = [
+  { label: '每天 09:00', expr: '0 9 * * *' },
+  { label: '工作日 09:30', expr: '30 9 * * 1-5' },
+  { label: '每小时', expr: '0 * * * *' },
+]
 
 // Skills modal
 const skillDialogOpen = ref(false)
@@ -490,7 +586,15 @@ async function removeActiveCorridor() {
 }
 
 function onHexActionKeydown(e: KeyboardEvent) {
-  if (!activeHexAction.value || addDialogOpen.value || rebindDialogOpen.value || skillDialogOpen.value) {
+  if (
+    !activeHexAction.value ||
+    addDialogOpen.value ||
+    rebindDialogOpen.value ||
+    skillDialogOpen.value ||
+    blackboardDialogOpen.value ||
+    taskDialogOpen.value ||
+    scheduleDialogOpen.value
+  ) {
     return
   }
   const tag = (e.target as HTMLElement | null)?.tagName?.toLowerCase()
@@ -600,7 +704,8 @@ const canBrowseNewParentDir = computed(() => {
 
 const parentBrowsePath = computed(() => {
   const clean = browsePath.value.replace(/\/+$/, '')
-  if (!clean || clean === '/') return ''
+  const root = browseRootPath.value.replace(/\/+$/, '')
+  if (!clean || clean === '/' || (root && clean === root)) return ''
   const idx = clean.lastIndexOf('/')
   return idx <= 0 ? '/' : clean.slice(0, idx)
 })
@@ -807,21 +912,6 @@ async function loadWorkspace() {
   schedules.value = schedResp.data.items || []
   allSkills.value = skillResp.data.items || []
 
-  if (!browseDeviceId.value) {
-    const bound = agents.value.find((a) => a.device_id && a.device_online)
-    const fallbackOnline = devices.value.find((d) => d.status === 'online')
-    if (bound && bound.device_id) {
-      browseDeviceId.value = bound.device_id
-      browsePath.value = bound.working_dir || ''
-    } else if (fallbackOnline) {
-      browseDeviceId.value = fallbackOnline.id
-      browsePath.value = fallbackOnline.allowed_roots?.[0] || ''
-    }
-    if (browseDeviceId.value && browsePath.value) {
-      loadFiles()
-    }
-  }
-
   scrollChatToBottom()
 }
 
@@ -922,12 +1012,66 @@ async function connectSse() {
   })
 }
 
-function focusBlackboardSection() {
-  leftConsoleOpen.value = true
-  sections.blackboard = true
-  nextTick(() => {
-    blackboardInputRef.value?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
-  })
+function openBlackboardDialog() {
+  blackboardDraft.value = blackboardText.value
+  blackboardDialogOpen.value = true
+}
+
+function syncWorkerFileContext(agent: WorkspaceAgentItem | null) {
+  if (!agent || !agent.device_id || !agent.working_dir) {
+    fileDrawerOpen.value = false
+    return
+  }
+  browseDeviceId.value = agent.device_id
+  browseRootPath.value = agent.working_dir
+  browsePath.value = agent.working_dir
+  previewPath.value = ''
+  previewContent.value = ''
+  fileFilterQuery.value = ''
+  loadFiles(agent.working_dir)
+}
+
+function toggleWorkerFiles() {
+  if (fileDrawerOpen.value) {
+    fileDrawerOpen.value = false
+    return
+  }
+  if (!selectedAgent.value?.device_id || !selectedAgent.value?.working_dir) return
+  fileDrawerOpen.value = true
+  syncWorkerFileContext(selectedAgent.value)
+}
+
+watch(
+  () => selectedAgent.value?.id || null,
+  (newId, oldId) => {
+    if (!newId) {
+      fileDrawerOpen.value = false
+      return
+    }
+    if (fileDrawerOpen.value && newId !== oldId) {
+      syncWorkerFileContext(selectedAgent.value)
+    }
+  },
+)
+
+function insertFileRefIntoChat(entryPath: string, isDir = false) {
+  const rel = relativeToWorkerRoot(entryPath)
+  const cleanRef = isDir ? `${rel.replace(/\/+$/, '')}/` : rel
+  const workerLabel = selectedAgent.value?.display_name || selectedAgent.value?.slug || ''
+  let prefix = chatInput.value.trim()
+  if (workerLabel && !prefix.includes(`@${workerLabel}`)) {
+    prefix = prefix ? `${prefix} @${workerLabel}` : `@${workerLabel}`
+  }
+  chatInput.value = `${prefix ? prefix + ' ' : ''}${cleanRef} `
+}
+
+async function copyCurrentWorkerPath(pathStr: string) {
+  if (!pathStr) return
+  await navigator.clipboard.writeText(pathStr)
+  copiedFilePath.value = true
+  setTimeout(() => {
+    copiedFilePath.value = false
+  }, 1400)
 }
 
 async function sendMessage() {
@@ -1117,9 +1261,11 @@ async function saveBlackboard() {
   savingBb.value = true
   try {
     const { data } = await api.put(`/workspaces/${workspaceId.value}/blackboard`, {
-      content: blackboardText.value,
+      content: blackboardDraft.value,
     })
+    blackboardText.value = blackboardDraft.value
     blackboardVersion.value = data.version
+    blackboardDialogOpen.value = false
   } finally {
     savingBb.value = false
   }
@@ -1132,13 +1278,18 @@ async function createTask() {
     assignee_agent_id: newTaskAssignee.value || null,
   })
   newTaskTitle.value = ''
-  showTaskForm.value = false
   const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
   tasks.value = data.items || []
 }
 
 async function setTaskStatus(taskId: string, statusVal: string) {
   await api.patch(`/workspaces/${workspaceId.value}/tasks/${taskId}`, { status: statusVal })
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
+  tasks.value = data.items || []
+}
+
+async function removeTask(taskId: string) {
+  await api.delete(`/workspaces/${workspaceId.value}/tasks/${taskId}`)
   const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
   tasks.value = data.items || []
 }
@@ -1161,30 +1312,33 @@ async function loadFiles(targetPath?: string) {
     fileEntries.value = data.entries || []
   } catch (err: unknown) {
     const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    fileError.value = msg || '读取失败'
+    fileError.value = msg || '读取目录失败，请确认所属设备在线'
   } finally {
     loadingFiles.value = false
   }
 }
 
-function onDeviceChange() {
-  const dev = devices.value.find((d) => d.id === browseDeviceId.value)
-  if (dev?.allowed_roots?.[0]) {
-    browsePath.value = dev.allowed_roots[0]
-    loadFiles(dev.allowed_roots[0])
-  }
-}
-
 async function openEntry(entry: FileEntry) {
   if (entry.is_dir) {
+    previewPath.value = ''
+    previewContent.value = ''
     await loadFiles(entry.path)
     return
   }
-  const { data } = await api.get(`/workspaces/${workspaceId.value}/files/read`, {
-    params: { device_id: browseDeviceId.value, path: entry.path },
-  })
-  previewPath.value = data.path
-  previewContent.value = data.content || ''
+  loadingPreview.value = true
+  fileError.value = ''
+  try {
+    const { data } = await api.get(`/workspaces/${workspaceId.value}/files/read`, {
+      params: { device_id: browseDeviceId.value, path: entry.path },
+    })
+    previewPath.value = data.path
+    previewContent.value = data.content || ''
+  } catch (err: unknown) {
+    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
+    fileError.value = msg || '暂无法预览该文件'
+  } finally {
+    loadingPreview.value = false
+  }
 }
 
 async function createSchedule() {
@@ -1195,7 +1349,6 @@ async function createSchedule() {
   })
   newSched.value.name = ''
   newSched.value.prompt = ''
-  showScheduleForm.value = false
   const { data } = await api.get(`/workspaces/${workspaceId.value}/schedules`)
   schedules.value = data.items || []
 }
@@ -1265,20 +1418,6 @@ onUnmounted(() => {
         >
           <ArrowLeft class="w-4 h-4" />
         </button>
-        <button
-          type="button"
-          class="p-1.5 rounded-md transition-colors"
-          :class="
-            leftConsoleOpen
-              ? 'text-amber-400 bg-amber-500/10 hover:bg-amber-500/20'
-              : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
-          "
-          :title="leftConsoleOpen ? '收起左侧面板' : '展开左侧面板'"
-          @click="leftConsoleOpen = !leftConsoleOpen"
-        >
-          <PanelLeftClose v-if="leftConsoleOpen" class="w-4 h-4" />
-          <PanelLeftOpen v-else class="w-4 h-4" />
-        </button>
         <span class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || '工作区' }}</span>
         <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ agents.length }} 工蜂
@@ -1291,325 +1430,76 @@ onUnmounted(() => {
         </span>
       </div>
 
-      <Button size="sm" class="h-7 text-xs gap-1" @click="openCreateAt(pickNextEmptyRoomHex())">
-        <Plus class="w-3.5 h-3.5" /> 添加工蜂
-      </Button>
+      <div class="flex items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 px-2.5 text-xs gap-1.5 border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
+          @click="taskDialogOpen = true"
+        >
+          <LayoutGrid class="w-3.5 h-3.5 text-amber-400" />
+          <span>任务</span>
+          <span
+            v-if="tasks.length > 0"
+            class="text-[10px] font-mono px-1 rounded bg-amber-500/15 text-amber-300"
+          >
+            {{ openTaskCount }}/{{ tasks.length }}
+          </span>
+        </Button>
+
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 px-2.5 text-xs gap-1.5 border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
+          @click="scheduleDialogOpen = true"
+        >
+          <Clock class="w-3.5 h-3.5 text-amber-400" />
+          <span>定时</span>
+          <span
+            v-if="schedules.length > 0"
+            class="text-[10px] font-mono px-1 rounded bg-amber-500/15 text-amber-300"
+          >
+            {{ schedules.length }}
+          </span>
+        </Button>
+
+        <Button size="sm" class="h-7 px-2.5 text-xs gap-1" @click="openCreateAt(pickNextEmptyRoomHex())">
+          <Plus class="w-3.5 h-3.5" /> 添加工蜂
+        </Button>
+      </div>
     </div>
 
-    <!-- Main Body: [Left Merged Ops] + [Center 3D Hex] | [Right Pure Group Chat] -->
+    <!-- Main Body: [Full-Stage 3D Hex Tactical Map] | [Right Collaboration Chat] -->
     <div class="flex-1 flex min-h-0 overflow-hidden">
-      <!-- LEFT MERGED CONSOLE (Blackboard + Tasks + Files + Schedules) -->
-      <aside
-        v-show="leftConsoleOpen"
-        class="w-80 xl:w-[350px] shrink-0 border-r border-zinc-800/80 bg-zinc-950/90 flex flex-col min-h-0"
-      >
-        <div class="flex-1 overflow-y-auto divide-y divide-zinc-800/80">
-          <!-- 1. Blackboard -->
-          <section ref="blackboardInputRef">
-            <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
-              <button
-                type="button"
-                class="flex items-center gap-1.5 text-xs font-medium text-zinc-200 hover:text-amber-400 transition-colors"
-                @click="sections.blackboard = !sections.blackboard"
-              >
-                <ChevronDown v-if="sections.blackboard" class="w-3.5 h-3.5 text-zinc-500" />
-                <ChevronRight v-else class="w-3.5 h-3.5 text-zinc-500" />
-                <FileText class="w-3.5 h-3.5 text-amber-400" />
-                <span>黑板</span>
-                <span class="text-[10px] font-mono text-zinc-500">v{{ blackboardVersion }}</span>
-              </button>
-
-              <button
-                v-if="sections.blackboard"
-                type="button"
-                :disabled="savingBb"
-                class="px-2 py-0.5 rounded text-[11px] font-medium bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border border-amber-500/30 transition-colors flex items-center gap-1"
-                @click="saveBlackboard"
-              >
-                <Save class="w-3 h-3" />
-                保存
-              </button>
+      <!-- FULL-STAGE 3D HEXAGONAL WORKSPACE -->
+      <div class="flex-1 bg-[#0a0a0b] flex flex-col min-w-0 min-h-0 relative overflow-hidden">
+        <!-- Division-Style Frameless Translucent Top-Left Blackboard HUD -->
+        <button
+          type="button"
+          title="编辑房间黑板"
+          class="absolute top-3.5 left-3.5 z-10 max-w-[260px] sm:max-w-[310px] text-left px-3 py-2 rounded bg-zinc-950/55 hover:bg-zinc-950/85 backdrop-blur-sm transition-colors cursor-pointer group select-none"
+          @click="openBlackboardDialog"
+        >
+          <div class="flex items-center gap-1.5 text-xs">
+            <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+            <span class="font-medium text-zinc-200 group-hover:text-amber-300 transition-colors">黑板</span>
+            <span class="text-[10px] font-mono text-zinc-500">v{{ blackboardVersion }}</span>
+            <Pencil class="w-3 h-3 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
+          </div>
+          <div v-if="blackboardHudLines.length > 0" class="mt-1 space-y-0.5">
+            <div
+              v-for="(line, idx) in blackboardHudLines"
+              :key="idx"
+              class="text-[11px] leading-snug text-zinc-400 group-hover:text-zinc-300 truncate font-mono"
+            >
+              {{ line }}
             </div>
+          </div>
+          <div v-else class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400">
+            点击编辑共享目标
+          </div>
+        </button>
 
-            <div v-show="sections.blackboard" class="p-2.5">
-              <Textarea
-                v-model="blackboardText"
-                rows="6"
-                placeholder="共享上下文与目标记录"
-                class="font-mono text-xs bg-zinc-900/60 border-zinc-800 resize-y min-h-[110px]"
-              />
-            </div>
-          </section>
-
-          <!-- 2. Tasks -->
-          <section>
-            <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
-              <button
-                type="button"
-                class="flex items-center gap-1.5 text-xs font-medium text-zinc-200 hover:text-amber-400 transition-colors"
-                @click="sections.tasks = !sections.tasks"
-              >
-                <ChevronDown v-if="sections.tasks" class="w-3.5 h-3.5 text-zinc-500" />
-                <ChevronRight v-else class="w-3.5 h-3.5 text-zinc-500" />
-                <LayoutGrid class="w-3.5 h-3.5 text-amber-400" />
-                <span>任务</span>
-                <span class="text-[10px] font-mono text-zinc-500">{{ tasks.length }}</span>
-              </button>
-
-              <button
-                type="button"
-                title="新增任务"
-                class="p-1 rounded text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors"
-                @click="
-                  sections.tasks = true;
-                  showTaskForm = !showTaskForm
-                "
-              >
-                <Plus class="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div v-show="sections.tasks" class="p-2.5 space-y-2">
-              <form
-                v-if="showTaskForm"
-                class="space-y-1.5 p-2 rounded-md border border-zinc-800 bg-zinc-900/60"
-                @submit.prevent="createTask"
-              >
-                <Input v-model="newTaskTitle" placeholder="任务标题" class="h-7 text-xs" />
-                <div class="flex items-center gap-1.5">
-                  <select
-                    v-model="newTaskAssignee"
-                    class="flex-1 h-7 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
-                  >
-                    <option value="">未指派</option>
-                    <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
-                  </select>
-                  <Button type="submit" size="sm" class="h-7 px-2.5 text-xs">添加</Button>
-                </div>
-              </form>
-
-              <div v-if="tasks.length === 0 && !showTaskForm" class="text-[11px] text-zinc-500 py-1 px-0.5">
-                暂无任务
-              </div>
-
-              <div class="space-y-1.5">
-                <div
-                  v-for="tk in tasks"
-                  :key="tk.id"
-                  class="border border-zinc-800/90 rounded-md p-2 text-xs space-y-1.5 bg-zinc-900/40"
-                >
-                  <div class="font-medium text-zinc-100 leading-snug">{{ tk.title }}</div>
-                  <div class="flex items-center justify-between gap-1.5">
-                    <span class="text-[11px] font-mono text-zinc-500 truncate">
-                      {{
-                        tk.assignee_agent_id
-                          ? `@${agents.find((a) => a.id === tk.assignee_agent_id)?.slug || '-'}`
-                          : '未指派'
-                      }}
-                    </span>
-                    <div class="flex items-center gap-1 shrink-0">
-                      <select
-                        :value="tk.status"
-                        class="h-6 rounded border border-zinc-800 bg-zinc-950 px-1.5 text-[11px] font-mono text-zinc-300"
-                        @change="setTaskStatus(tk.id, ($event.target as HTMLSelectElement).value)"
-                      >
-                        <option value="todo">todo</option>
-                        <option value="in_progress">doing</option>
-                        <option value="review">review</option>
-                        <option value="done">done</option>
-                      </select>
-                      <button
-                        type="button"
-                        title="派发执行"
-                        class="h-6 px-1.5 rounded bg-zinc-800 hover:bg-amber-500/20 text-zinc-300 hover:text-amber-400 border border-zinc-700/70 transition-colors flex items-center gap-1 text-[11px]"
-                        @click="dispatchTask(tk.id)"
-                      >
-                        <Play class="w-2.5 h-2.5" />
-                        派发
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- 3. Files -->
-          <section>
-            <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
-              <button
-                type="button"
-                class="flex items-center gap-1.5 text-xs font-medium text-zinc-200 hover:text-amber-400 transition-colors"
-                @click="sections.files = !sections.files"
-              >
-                <ChevronDown v-if="sections.files" class="w-3.5 h-3.5 text-zinc-500" />
-                <ChevronRight v-else class="w-3.5 h-3.5 text-zinc-500" />
-                <FolderOpen class="w-3.5 h-3.5 text-amber-400" />
-                <span>文件</span>
-                <span class="text-[10px] font-mono text-zinc-500">{{ fileEntries.length }}</span>
-              </button>
-
-              <button
-                v-if="sections.files"
-                type="button"
-                title="刷新目录"
-                class="p-1 rounded text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors"
-                @click="loadFiles()"
-              >
-                <RefreshCw class="w-3 h-3" :class="{ 'animate-spin': loadingFiles }" />
-              </button>
-            </div>
-
-            <div v-show="sections.files" class="p-2.5 space-y-2">
-              <select
-                v-if="devices.length > 1"
-                v-model="browseDeviceId"
-                class="w-full h-7 rounded border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200"
-                @change="onDeviceChange"
-              >
-                <option v-for="d in devices" :key="d.id" :value="d.id">{{ d.name }} ({{ d.status }})</option>
-              </select>
-
-              <form class="flex gap-1.5" @submit.prevent="loadFiles()">
-                <Input v-model="browsePath" placeholder="目录路径" class="h-7 text-xs font-mono" />
-                <Button type="submit" variant="secondary" size="sm" class="h-7 px-2.5 text-xs shrink-0">
-                  打开
-                </Button>
-              </form>
-
-              <p v-if="fileError" class="text-[11px] text-destructive">{{ fileError }}</p>
-
-              <div
-                v-if="browsePath && fileEntries.length > 0"
-                class="max-h-44 overflow-y-auto border border-zinc-800/80 rounded-md bg-zinc-900/40 divide-y divide-zinc-800/50 text-xs"
-              >
-                <button
-                  v-if="parentBrowsePath"
-                  type="button"
-                  class="w-full text-left px-2 py-1 hover:bg-zinc-800/70 flex items-center gap-1.5 font-mono text-[11px] text-zinc-400"
-                  @click="loadFiles(parentBrowsePath)"
-                >
-                  <ArrowUp class="w-3 h-3" />
-                  <span>..</span>
-                </button>
-                <button
-                  v-for="entry in fileEntries"
-                  :key="entry.path"
-                  type="button"
-                  class="w-full text-left px-2 py-1 hover:bg-zinc-800/70 flex items-center justify-between gap-2 font-mono text-[11px]"
-                  @click="openEntry(entry)"
-                >
-                  <span class="truncate" :class="entry.is_dir ? 'text-amber-300' : 'text-zinc-200'">
-                    {{ entry.is_dir ? `${entry.name}/` : entry.name }}
-                  </span>
-                  <span class="text-zinc-500 text-[10px] shrink-0">
-                    {{ entry.is_dir ? '' : `${entry.size}B` }}
-                  </span>
-                </button>
-              </div>
-
-              <div v-if="previewPath" class="border border-zinc-800 rounded-md p-2 space-y-1.5 bg-zinc-950">
-                <div class="flex items-center justify-between gap-1.5">
-                  <span class="text-[10px] font-mono text-amber-400 truncate">{{ previewPath }}</span>
-                  <button
-                    type="button"
-                    class="p-0.5 rounded text-zinc-500 hover:text-zinc-200"
-                    @click="previewPath = ''"
-                  >
-                    <X class="w-3 h-3" />
-                  </button>
-                </div>
-                <pre class="text-[11px] font-mono overflow-x-auto max-h-48 whitespace-pre-wrap text-zinc-300">{{ previewContent }}</pre>
-              </div>
-            </div>
-          </section>
-
-          <!-- 4. Schedules -->
-          <section>
-            <div class="px-3 py-2 flex items-center justify-between bg-zinc-900/40">
-              <button
-                type="button"
-                class="flex items-center gap-1.5 text-xs font-medium text-zinc-200 hover:text-amber-400 transition-colors"
-                @click="sections.schedules = !sections.schedules"
-              >
-                <ChevronDown v-if="sections.schedules" class="w-3.5 h-3.5 text-zinc-500" />
-                <ChevronRight v-else class="w-3.5 h-3.5 text-zinc-500" />
-                <Clock class="w-3.5 h-3.5 text-amber-400" />
-                <span>定时</span>
-                <span class="text-[10px] font-mono text-zinc-500">{{ schedules.length }}</span>
-              </button>
-
-              <button
-                type="button"
-                title="新增定时"
-                class="p-1 rounded text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors"
-                @click="
-                  sections.schedules = true;
-                  showScheduleForm = !showScheduleForm
-                "
-              >
-                <Plus class="w-3.5 h-3.5" />
-              </button>
-            </div>
-
-            <div v-show="sections.schedules" class="p-2.5 space-y-2">
-              <form
-                v-if="showScheduleForm"
-                class="space-y-1.5 p-2 rounded-md border border-zinc-800 bg-zinc-900/60"
-                @submit.prevent="createSchedule"
-              >
-                <div class="grid grid-cols-2 gap-1.5">
-                  <Input v-model="newSched.name" placeholder="名称" class="h-7 text-xs" />
-                  <Input v-model="newSched.cron_expr" placeholder="0 9 * * *" class="h-7 text-xs font-mono" />
-                </div>
-                <Input v-model="newSched.prompt" placeholder="触发指令" class="h-7 text-xs" />
-                <div class="flex items-center gap-1.5">
-                  <select
-                    v-model="newSched.target_agent_id"
-                    class="flex-1 h-7 rounded border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
-                  >
-                    <option value="">自动路由</option>
-                    <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
-                  </select>
-                  <Button type="submit" size="sm" class="h-7 px-2.5 text-xs">保存</Button>
-                </div>
-              </form>
-
-              <div v-if="schedules.length === 0 && !showScheduleForm" class="text-[11px] text-zinc-500 py-1 px-0.5">
-                暂无定时任务
-              </div>
-
-              <div class="space-y-1.5">
-                <div
-                  v-for="s in schedules"
-                  :key="s.id"
-                  class="border border-zinc-800/90 rounded-md p-2 text-xs flex items-start justify-between gap-2 bg-zinc-900/40"
-                >
-                  <div class="space-y-0.5 min-w-0">
-                    <div class="flex items-center gap-1.5">
-                      <span class="font-medium text-zinc-100 truncate">{{ s.name }}</span>
-                      <span class="font-mono text-[10px] px-1 rounded bg-zinc-950 border border-zinc-800 text-amber-400 shrink-0">
-                        {{ s.cron_expr }}
-                      </span>
-                    </div>
-                    <div class="text-[11px] text-zinc-400 truncate">{{ s.prompt }}</div>
-                  </div>
-                  <button
-                    type="button"
-                    class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors shrink-0"
-                    @click="removeSchedule(s.id)"
-                  >
-                    <Trash2 class="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-            </div>
-          </section>
-        </div>
-      </aside>
-
-      <!-- CENTER 3D HEXAGONAL WORKSPACE -->
-      <div class="flex-1 p-2.5 bg-[#0a0a0b] flex flex-col min-w-0 min-h-0 relative">
         <!-- Tactical HUD Arrival Banner -->
         <Transition
           enter-active-class="transition-all duration-300 ease-out"
@@ -1659,10 +1549,224 @@ onUnmounted(() => {
           @blackboard-click="
             () => {
               activeHexAction = null;
-              focusBlackboardSection()
+              openBlackboardDialog()
             }
           "
         />
+
+        <!-- Worker-Bound Slide-Over File Inspector (Docked Adjacent to Selected Worker Panel) -->
+        <Transition
+          enter-active-class="transition-all duration-200 ease-out"
+          enter-from-class="opacity-0 translate-x-4"
+          enter-to-class="opacity-100 translate-x-0"
+          leave-active-class="transition-all duration-150 ease-in"
+          leave-from-class="opacity-100 translate-x-0"
+          leave-to-class="opacity-0 translate-x-4"
+        >
+          <aside
+            v-if="fileDrawerOpen && selectedAgent"
+            class="absolute top-0 right-0 bottom-0 w-80 sm:w-96 xl:w-[420px] z-20 border-l border-zinc-800 bg-zinc-950/95 backdrop-blur-md shadow-[-16px_0_36px_rgba(0,0,0,0.7)] flex flex-col min-h-0 text-xs"
+          >
+            <!-- Bound Worker & Device Header -->
+            <div class="px-3 py-2.5 border-b border-zinc-800/90 bg-zinc-950 space-y-2 shrink-0">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <FolderOpen class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span class="font-semibold text-zinc-100 truncate">
+                    {{ selectedAgent.display_name || selectedAgent.slug }}
+                  </span>
+                  <span
+                    v-if="selectedAgentDevice"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 font-mono text-[10px] text-zinc-300 shrink-0"
+                  >
+                    <span
+                      class="w-1.5 h-1.5 rounded-full"
+                      :class="selectedAgentDevice.status === 'online' ? 'bg-emerald-500' : 'bg-zinc-600'"
+                    />
+                    <Monitor class="w-2.5 h-2.5 text-zinc-400" />
+                    {{ selectedAgentDevice.name }}
+                  </span>
+                </div>
+
+                <div class="flex items-center gap-1 shrink-0">
+                  <button
+                    type="button"
+                    title="复制当前目录完整路径"
+                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
+                    @click="copyCurrentWorkerPath(browsePath)"
+                  >
+                    <Check v-if="copiedFilePath" class="w-3.5 h-3.5 text-emerald-400" />
+                    <Copy v-else class="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    title="刷新目录"
+                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
+                    @click="loadFiles()"
+                  >
+                    <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loadingFiles }" />
+                  </button>
+                  <button
+                    type="button"
+                    title="关闭文件查看器"
+                    class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition-colors"
+                    @click="fileDrawerOpen = false"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+
+              <!-- Interactive Working-Directory Breadcrumbs -->
+              <div class="flex items-center gap-1 overflow-x-auto font-mono text-[11px] py-0.5">
+                <template v-for="(crumb, idx) in workerDirBreadcrumbs" :key="crumb.path">
+                  <span v-if="idx > 0" class="text-zinc-600 select-none">/</span>
+                  <button
+                    type="button"
+                    class="px-1.5 py-0.5 rounded transition-colors shrink-0"
+                    :class="
+                      idx === workerDirBreadcrumbs.length - 1
+                        ? 'bg-amber-500/15 text-amber-300 font-medium'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
+                    "
+                    @click="
+                      previewPath = '';
+                      loadFiles(crumb.path)
+                    "
+                  >
+                    {{ crumb.label }}
+                  </button>
+                </template>
+              </div>
+
+              <!-- Filter & Cache Noise Toggle -->
+              <div class="flex items-center gap-1.5">
+                <Input
+                  v-model="fileFilterQuery"
+                  placeholder="筛选当前目录文件名"
+                  class="h-7 text-xs font-mono bg-zinc-900/80 border-zinc-800 flex-1"
+                />
+                <button
+                  type="button"
+                  class="h-7 px-2 rounded border text-[11px] transition-colors shrink-0 whitespace-nowrap"
+                  :class="
+                    hideNoiseFiles
+                      ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                  "
+                  @click="hideNoiseFiles = !hideNoiseFiles"
+                >
+                  {{
+                    hideNoiseFiles
+                      ? hiddenNoiseCount > 0
+                        ? `已滤缓存 (${hiddenNoiseCount})`
+                        : '过滤缓存'
+                      : '显示全部'
+                  }}
+                </button>
+              </div>
+            </div>
+
+            <!-- File List or File Content Preview -->
+            <div class="flex-1 overflow-y-auto min-h-0 flex flex-col">
+              <div v-if="fileError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
+                {{ fileError }}
+              </div>
+
+              <!-- Active File Preview -->
+              <div v-if="previewPath" class="flex-1 flex flex-col min-h-0">
+                <div class="px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/60 flex items-center justify-between gap-2 shrink-0">
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-amber-300 shrink-0"
+                    @click="previewPath = ''"
+                  >
+                    <ArrowLeft class="w-3 h-3" />
+                    返回列表
+                  </button>
+                  <span class="font-mono text-[11px] text-amber-300 truncate">
+                    {{ relativeToWorkerRoot(previewPath) }}
+                  </span>
+                  <button
+                    type="button"
+                    class="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[11px] shrink-0"
+                    @click="insertFileRefIntoChat(previewPath, false)"
+                  >
+                    引用到对话
+                  </button>
+                </div>
+                <pre class="flex-1 overflow-auto p-3 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words text-zinc-200 bg-zinc-950">{{ previewContent }}</pre>
+              </div>
+
+              <!-- Directory Entries -->
+              <template v-else>
+                <div v-if="loadingFiles || loadingPreview" class="p-6 text-center text-zinc-500">
+                  读取目录中...
+                </div>
+                <div
+                  v-else-if="visibleFileEntries.length === 0"
+                  class="p-6 text-center text-zinc-500 space-y-2"
+                >
+                  <div>{{ fileFilterQuery.trim() ? '无匹配文件' : '当前目录为空' }}</div>
+                  <button
+                    v-if="hideNoiseFiles && hiddenNoiseCount > 0"
+                    type="button"
+                    class="text-[11px] text-amber-400 hover:text-amber-300"
+                    @click="hideNoiseFiles = false"
+                  >
+                    显示已过滤的 {{ hiddenNoiseCount }} 个隐藏或缓存项
+                  </button>
+                </div>
+                <div v-else class="divide-y divide-zinc-800/50">
+                  <button
+                    v-if="parentBrowsePath"
+                    type="button"
+                    class="w-full text-left px-3 py-1.5 hover:bg-zinc-900/80 flex items-center gap-2 font-mono text-[11px] text-zinc-400"
+                    @click="loadFiles(parentBrowsePath)"
+                  >
+                    <ArrowUp class="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <span>上级目录</span>
+                  </button>
+
+                  <div
+                    v-for="entry in visibleFileEntries"
+                    :key="entry.path"
+                    class="group px-3 py-1.5 hover:bg-zinc-900/75 flex items-center justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      class="flex-1 min-w-0 text-left flex items-center gap-2 font-mono text-[11px]"
+                      @click="openEntry(entry)"
+                    >
+                      <Folder v-if="entry.is_dir" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <FileText v-else class="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                      <span
+                        class="truncate"
+                        :class="entry.is_dir ? 'text-zinc-100 font-medium' : 'text-zinc-300'"
+                      >
+                        {{ entry.is_dir ? `${entry.name}/` : entry.name }}
+                      </span>
+                    </button>
+
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <span v-if="!entry.is_dir" class="text-[10px] font-mono text-zinc-500">
+                        {{ formatFileSize(entry.size) }}
+                      </span>
+                      <button
+                        type="button"
+                        title="将相对路径插入右侧对话框"
+                        class="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-[10px] text-zinc-300 hover:text-amber-300 transition-all"
+                        @click.stop="insertFileRefIntoChat(entry.path, entry.is_dir)"
+                      >
+                        引用
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </template>
+            </div>
+          </aside>
+        </Transition>
 
         <!-- Division-Style Bottom Tactical Hex Action Bar (Empty Slot / Corridor Node) -->
         <Transition
@@ -1807,7 +1911,7 @@ onUnmounted(() => {
           class="px-3.5 py-2.5 border-b space-y-1.5 text-xs shrink-0 transition-all duration-500"
           :class="
             recentlySpawnedId === selectedAgent.id
-              ? 'border-amber-500/60 bg-amber-500/10 shadow-[inset_3px_0_0_0_#f59e0b]'
+              ? 'border-amber-500/60 bg-amber-500/10'
               : 'border-zinc-800/80 bg-zinc-900/60'
           "
         >
@@ -1856,6 +1960,21 @@ onUnmounted(() => {
 
             <div class="flex items-center gap-1 shrink-0">
               <button
+                v-if="selectedAgent.working_dir && selectedAgent.device_id"
+                type="button"
+                title="查看该工蜂工作目录文件"
+                class="px-1.5 py-0.5 rounded border transition-colors flex items-center gap-1 text-[11px]"
+                :class="
+                  fileDrawerOpen
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                    : 'border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-zinc-300 hover:text-amber-300'
+                "
+                @click="toggleWorkerFiles"
+              >
+                <FolderOpen class="w-3 h-3" />
+                文件
+              </button>
+              <button
                 type="button"
                 title="换绑或重开 Session"
                 class="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-zinc-300 hover:text-amber-300 transition-colors flex items-center gap-1 text-[11px]"
@@ -1901,20 +2020,28 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Native Session Identity & One-Click Copy Resume -->
+          <!-- Native Session Identity, Bound Device + Working Dir & One-Click Copy Resume -->
           <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
-            <div class="flex items-center gap-2 min-w-0">
+            <div class="flex items-center gap-1.5 min-w-0">
               <span class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0">
                 <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5 shrink-0" />
                 {{ selectedAgent.provider_id }}
               </span>
-              <span v-if="selectedAgent.external_session_id" class="text-zinc-300 truncate">
-                #{{ selectedAgent.external_session_id.slice(0, 12) }}
+              <span v-if="selectedAgent.external_session_id" class="text-zinc-300 shrink-0">
+                #{{ selectedAgent.external_session_id.slice(0, 8) }}
               </span>
-              <span v-else class="text-zinc-500">新会话 (首轮激活)</span>
-              <span v-if="selectedAgent.working_dir" class="text-zinc-500 truncate">
-                {{ selectedAgent.working_dir }}
-              </span>
+              <span v-else class="text-zinc-500 shrink-0">待激活</span>
+              <button
+                v-if="selectedAgent.working_dir"
+                type="button"
+                :title="`${selectedAgentDevice ? selectedAgentDevice.name + ': ' : ''}${selectedAgent.working_dir}`"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800/90 bg-zinc-950/70 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors min-w-0"
+                @click="toggleWorkerFiles"
+              >
+                <Folder class="w-3 h-3 text-amber-400/80 shrink-0" />
+                <span v-if="selectedAgentDevice" class="text-zinc-500 shrink-0">{{ selectedAgentDevice.name }}:</span>
+                <span class="truncate">{{ selectedAgent.working_dir }}</span>
+              </button>
             </div>
 
             <button
@@ -2686,6 +2813,207 @@ onUnmounted(() => {
                     : '同步到目录'
               }}
             </Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Blackboard Editor Dialog -->
+    <Dialog v-model:open="blackboardDialogOpen">
+      <DialogContent class="sm:max-w-lg">
+        <DialogHeader>
+          <DialogTitle class="flex items-center gap-2 text-sm">
+            <FileText class="w-4 h-4 text-amber-400" />
+            <span>黑板</span>
+            <span class="text-xs font-mono font-normal text-zinc-500">v{{ blackboardVersion }}</span>
+          </DialogTitle>
+        </DialogHeader>
+        <div class="py-1">
+          <Textarea
+            v-model="blackboardDraft"
+            rows="10"
+            placeholder="# 当前协作目标"
+            class="font-mono text-xs bg-zinc-900/70 border-zinc-800 min-h-[200px]"
+            @keydown.meta.enter.prevent="saveBlackboard"
+            @keydown.ctrl.enter.prevent="saveBlackboard"
+          />
+        </div>
+        <DialogFooter>
+          <Button variant="outline" size="sm" class="text-xs" @click="blackboardDialogOpen = false">
+            取消
+          </Button>
+          <Button size="sm" class="text-xs gap-1.5" :disabled="savingBb" @click="saveBlackboard">
+            <Save class="w-3.5 h-3.5" />
+            {{ savingBb ? '保存中...' : '保存' }}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Room Tasks Dialog -->
+    <Dialog v-model:open="taskDialogOpen">
+      <DialogContent class="sm:max-w-lg max-h-[82vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle class="flex items-center gap-2 text-sm">
+            <LayoutGrid class="w-4 h-4 text-amber-400" />
+            <span>任务</span>
+            <span v-if="tasks.length > 0" class="text-xs font-mono font-normal text-zinc-500">
+              {{ openTaskCount }} 进行 / 共 {{ tasks.length }}
+            </span>
+          </DialogTitle>
+        </DialogHeader>
+
+        <form class="flex items-center gap-2 pt-1 shrink-0" @submit.prevent="createTask">
+          <Input v-model="newTaskTitle" placeholder="新增任务标题" class="h-8 text-xs flex-1" />
+          <select
+            v-model="newTaskAssignee"
+            class="h-8 w-32 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200 shrink-0"
+          >
+            <option value="">未指派</option>
+            <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
+          </select>
+          <Button type="submit" size="sm" class="h-8 px-3 text-xs shrink-0" :disabled="!newTaskTitle.trim()">
+            添加
+          </Button>
+        </form>
+
+        <div class="flex-1 overflow-y-auto space-y-2 py-2 min-h-[120px]">
+          <div v-if="tasks.length === 0" class="text-xs text-zinc-500 text-center py-8">
+            暂无任务
+          </div>
+          <div
+            v-for="tk in tasks"
+            :key="tk.id"
+            class="border border-zinc-800 rounded-md p-2.5 text-xs space-y-2 bg-zinc-900/40"
+          >
+            <div class="flex items-start justify-between gap-2">
+              <span
+                class="font-medium leading-snug"
+                :class="tk.status === 'done' ? 'text-zinc-500 line-through' : 'text-zinc-100'"
+              >
+                {{ tk.title }}
+              </span>
+              <button
+                type="button"
+                title="删除任务"
+                class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors shrink-0"
+                @click="removeTask(tk.id)"
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </button>
+            </div>
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-[11px] font-mono text-zinc-400 truncate">
+                {{
+                  tk.assignee_agent_id
+                    ? `@${agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || agents.find((a) => a.id === tk.assignee_agent_id)?.slug || '-'}`
+                    : '未指派'
+                }}
+              </span>
+              <div class="flex items-center gap-1.5 shrink-0">
+                <select
+                  :value="tk.status"
+                  class="h-6 rounded border border-zinc-800 bg-zinc-950 px-1.5 text-[11px] text-zinc-300"
+                  @change="setTaskStatus(tk.id, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="todo">待办</option>
+                  <option value="in_progress">进行中</option>
+                  <option value="review">待审</option>
+                  <option value="done">已完成</option>
+                </select>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-6 px-2 text-[11px] gap-1"
+                  @click="dispatchTask(tk.id)"
+                >
+                  <Play class="w-2.5 h-2.5 text-amber-400" />
+                  派发
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
+
+    <!-- Room Schedules Dialog -->
+    <Dialog v-model:open="scheduleDialogOpen">
+      <DialogContent class="sm:max-w-lg max-h-[82vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle class="flex items-center gap-2 text-sm">
+            <Clock class="w-4 h-4 text-amber-400" />
+            <span>定时</span>
+          </DialogTitle>
+        </DialogHeader>
+
+        <form class="space-y-2 rounded-md border border-zinc-800 bg-zinc-900/50 p-2.5 text-xs shrink-0" @submit.prevent="createSchedule">
+          <div class="grid grid-cols-2 gap-2">
+            <Input v-model="newSched.name" placeholder="定时名称" class="h-8 text-xs" />
+            <Input v-model="newSched.cron_expr" placeholder="0 9 * * *" class="h-8 text-xs font-mono" />
+          </div>
+          <div class="flex items-center gap-1.5 flex-wrap">
+            <button
+              v-for="preset in cronPresets"
+              :key="preset.expr"
+              type="button"
+              class="text-[11px] px-2 py-0.5 rounded border transition-colors"
+              :class="
+                newSched.cron_expr === preset.expr
+                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+              "
+              @click="newSched.cron_expr = preset.expr"
+            >
+              {{ preset.label }}
+            </button>
+          </div>
+          <Input v-model="newSched.prompt" placeholder="触发时发送的指令内容" class="h-8 text-xs" />
+          <div class="flex items-center gap-2">
+            <select
+              v-model="newSched.target_agent_id"
+              class="flex-1 h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
+            >
+              <option value="">房间自动路由</option>
+              <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
+            </select>
+            <Button
+              type="submit"
+              size="sm"
+              class="h-8 px-3 text-xs shrink-0"
+              :disabled="!newSched.name.trim() || !newSched.prompt.trim()"
+            >
+              添加
+            </Button>
+          </div>
+        </form>
+
+        <div class="flex-1 overflow-y-auto space-y-2 py-2 min-h-[100px]">
+          <div v-if="schedules.length === 0" class="text-xs text-zinc-500 text-center py-6">
+            暂无定时
+          </div>
+          <div
+            v-for="s in schedules"
+            :key="s.id"
+            class="border border-zinc-800 rounded-md p-2.5 text-xs flex items-start justify-between gap-2 bg-zinc-900/40"
+          >
+            <div class="space-y-1 min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="font-medium text-zinc-100 truncate">{{ s.name }}</span>
+                <span class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-amber-400 shrink-0">
+                  {{ s.cron_expr }}
+                </span>
+              </div>
+              <div class="text-[11px] text-zinc-400 truncate">{{ s.prompt }}</div>
+            </div>
+            <button
+              type="button"
+              title="删除定时"
+              class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors shrink-0"
+              @click="removeSchedule(s.id)"
+            >
+              <Trash2 class="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
       </DialogContent>
