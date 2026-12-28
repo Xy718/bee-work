@@ -36,3 +36,38 @@ api.interceptors.response.use(
     return Promise.reject(err)
   },
 )
+
+export function extractApiError(err: unknown, fallback = '请求失败，请检查输入后重试'): string {
+  const respData = (err as { response?: { data?: unknown } })?.response?.data
+  if (respData && typeof respData === 'object') {
+    const detail = (respData as { detail?: unknown; message?: unknown }).detail
+    if (typeof detail === 'string' && detail.trim()) {
+      return detail.trim()
+    }
+    if (Array.isArray(detail) && detail.length > 0) {
+      const msgs = detail
+        .map((item) => {
+          if (typeof item === 'string') return item
+          if (item && typeof item === 'object') {
+            const msg = (item as { msg?: string }).msg || ''
+            const loc = Array.isArray((item as { loc?: unknown[] }).loc)
+              ? (item as { loc: unknown[] }).loc.filter((x) => x !== 'body').join('.')
+              : ''
+            return loc && msg ? `${loc}: ${msg}` : msg
+          }
+          return ''
+        })
+        .filter(Boolean)
+      if (msgs.length > 0) return msgs.join('; ')
+    }
+    const message = (respData as { message?: unknown }).message
+    if (typeof message === 'string' && message.trim()) {
+      return message.trim()
+    }
+  }
+  const rawMsg = (err as { message?: unknown })?.message
+  if (typeof rawMsg === 'string' && rawMsg.trim()) {
+    return rawMsg.trim()
+  }
+  return fallback
+}
