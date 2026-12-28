@@ -1563,7 +1563,7 @@ onUnmounted(() => {
         >
           <div
             v-if="spawnBanner"
-            class="absolute top-5 left-1/2 -translate-x-1/2 z-20 max-w-md w-max px-3.5 py-2 rounded-md bg-zinc-950/92 backdrop-blur border border-amber-500/45 border-l-4 border-l-amber-400 shadow-[0_8px_28px_rgba(245,158,11,0.18)] flex items-center gap-3 cursor-pointer"
+            class="absolute top-4 left-1/2 -translate-x-1/2 z-20 w-max max-w-[calc(100%-24px)] whitespace-nowrap px-3.5 py-2 rounded bg-zinc-950/92 backdrop-blur-md border border-amber-500/40 shadow-[0_8px_28px_rgba(0,0,0,0.65)] flex items-center gap-3 cursor-pointer"
             @click="spawnBanner = null"
           >
             <ProviderGlyph :provider-id="spawnBanner.providerId" class="w-4 h-4 shrink-0" />
@@ -1616,18 +1616,18 @@ onUnmounted(() => {
         >
           <div
             v-if="activeHexAction"
-            class="absolute bottom-5 left-1/2 -translate-x-1/2 z-20 px-3 py-2 rounded-md bg-zinc-950/95 backdrop-blur border border-amber-500/45 border-l-4 border-l-amber-400 shadow-[0_12px_32px_rgba(0,0,0,0.65)] flex items-center gap-2.5 text-xs"
+            class="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 w-max max-w-[calc(100%-24px)] whitespace-nowrap px-3 py-1.5 rounded bg-zinc-950/92 backdrop-blur-md border border-zinc-800 shadow-[0_12px_32px_rgba(0,0,0,0.72)] flex items-center gap-2 text-xs"
           >
             <template v-if="activeHexAction.kind === 'empty'">
-              <div class="flex items-center gap-1.5 pr-1.5 border-r border-zinc-800">
-                <Hexagon class="w-3.5 h-3.5 text-amber-400" />
-                <span class="font-medium text-zinc-200">空工位</span>
-                <span class="text-[11px] font-mono text-zinc-500">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
+              <div class="flex items-center gap-1.5 pr-2 border-r border-zinc-800 shrink-0">
+                <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span class="font-medium text-zinc-200 shrink-0">空工位</span>
+                <span class="text-[11px] font-mono text-zinc-500 shrink-0">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
               </div>
 
               <Button
                 size="sm"
-                class="h-7 px-2.5 text-xs gap-1.5"
+                class="h-7 px-2.5 text-xs gap-1.5 shrink-0"
                 @click="
                   () => {
                     const c = { q: activeHexAction!.q, r: activeHexAction!.r };
@@ -1636,7 +1636,7 @@ onUnmounted(() => {
                   }
                 "
               >
-                <Plus class="w-3.5 h-3.5" />
+                <Plus class="w-3.5 h-3.5 shrink-0" />
                 <span>添加工蜂</span>
                 <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/40">A</kbd>
               </Button>
@@ -1644,30 +1644,30 @@ onUnmounted(() => {
               <Button
                 variant="outline"
                 size="sm"
-                class="h-7 px-2.5 text-xs gap-1.5 border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
+                class="h-7 px-2.5 text-xs gap-1.5 shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
                 :disabled="placingCorridor"
                 @click="placeCorridorAtActiveSlot"
               >
-                <Route class="w-3.5 h-3.5" />
+                <Route class="w-3.5 h-3.5 shrink-0" />
                 <span>{{ placingCorridor ? '铺设中...' : '铺设过道' }}</span>
                 <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/60 text-amber-400">C</kbd>
               </Button>
             </template>
 
             <template v-else>
-              <div class="flex items-center gap-1.5 pr-1.5 border-r border-zinc-800">
-                <Route class="w-3.5 h-3.5 text-amber-400" />
+              <div class="flex items-center gap-1.5 pr-2 border-r border-zinc-800 shrink-0">
+                <Route class="w-3.5 h-3.5 text-amber-400 shrink-0" />
                 <template v-if="renamingCorridor">
                   <Input
                     v-model="corridorLabelDraft"
                     placeholder="过道名称（如：研发主干道）"
-                    class="h-6 w-36 text-xs px-2 bg-zinc-900 border-amber-500/50"
+                    class="h-6 w-36 text-xs px-2 bg-zinc-900 border-amber-500/50 shrink-0"
                     @keydown.enter.prevent="saveCorridorRename"
                     @keydown.esc.prevent="renamingCorridor = false"
                   />
                   <button
                     type="button"
-                    class="p-1 rounded text-emerald-400 hover:bg-zinc-800"
+                    class="p-1 rounded text-emerald-400 hover:bg-zinc-800 shrink-0"
                     title="保存"
                     @click="saveCorridorRename"
                   >
@@ -1675,12 +1675,12 @@ onUnmounted(() => {
                   </button>
                 </template>
                 <template v-else>
-                  <span class="font-medium text-amber-300">{{ activeHexAction.corridor.label || '过道节点' }}</span>
-                  <span class="text-[11px] font-mono text-zinc-500">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
+                  <span class="font-medium text-amber-300 max-w-36 truncate shrink-0">{{ activeHexAction.corridor.label || '过道节点' }}</span>
+                  <span class="text-[11px] font-mono text-zinc-500 shrink-0">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
                   <button
                     type="button"
                     title="重命名过道 (R)"
-                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors"
+                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors shrink-0"
                     @click="startCorridorRename"
                   >
                     <Pencil class="w-3 h-3" />
@@ -1691,7 +1691,7 @@ onUnmounted(() => {
               <Button
                 variant="outline"
                 size="sm"
-                class="h-7 px-2.5 text-xs gap-1"
+                class="h-7 px-2.5 text-xs gap-1 shrink-0"
                 @click="
                   () => {
                     const c = { q: activeHexAction!.q, r: activeHexAction!.r };
@@ -1700,17 +1700,17 @@ onUnmounted(() => {
                   }
                 "
               >
-                <Plus class="w-3 h-3 text-amber-400" />
+                <Plus class="w-3 h-3 text-amber-400 shrink-0" />
                 <span>改建工蜂</span>
               </Button>
 
               <Button
                 variant="outline"
                 size="sm"
-                class="h-7 px-2 text-xs gap-1 text-red-400 border-zinc-800 hover:bg-red-950/30 hover:text-red-300"
+                class="h-7 px-2 text-xs gap-1 shrink-0 text-red-400 border-zinc-800 hover:bg-red-950/30 hover:text-red-300"
                 @click="removeActiveCorridor"
               >
-                <Trash2 class="w-3 h-3" />
+                <Trash2 class="w-3 h-3 shrink-0" />
                 <span>移除</span>
               </Button>
             </template>
@@ -1718,7 +1718,7 @@ onUnmounted(() => {
             <button
               type="button"
               title="关闭 (Esc)"
-              class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors"
+              class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors shrink-0"
               @click="
                 activeHexAction = null;
                 renamingCorridor = false

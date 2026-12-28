@@ -148,20 +148,21 @@ scene.add(pulseGroup)
 const spawnFxGroup = new THREE.Group()
 scene.add(spawnFxGroup)
 
-// Shared geometries
-const hexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.9, HEX_SIZE * 0.9, 0.14, 6)
-const emptyPadGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.92, HEX_SIZE * 0.92, 0.05, 6)
-const corridorDeckGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.88, HEX_SIZE * 0.9, 0.07, 6)
-const corridorHubGeo = new THREE.CylinderGeometry(0.27, 0.31, 0.06, 6)
-const corridorBeaconGeo = new THREE.CylinderGeometry(0.08, 0.08, 0.07, 6)
+// Shared geometries (0.84 platform footprint creates crisp Division-style inter-hex bridge channels while hit plates stay 0.98)
+const PLATFORM_RIM_OFFSET = 0.84
+const hexGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.84, HEX_SIZE * 0.84, 0.13, 6)
+const emptyPadGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.88, HEX_SIZE * 0.88, 0.04, 6)
+const corridorDeckGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.84, HEX_SIZE * 0.86, 0.06, 6)
+const corridorHubGeo = new THREE.CylinderGeometry(0.25, 0.29, 0.06, 6)
+const corridorBeaconGeo = new THREE.CylinderGeometry(0.075, 0.075, 0.065, 6)
 // Full-cell flat hit plate covering 98% of the true hexagon right up to the honeycomb border
 const fullHexHitGeo = new THREE.CylinderGeometry(HEX_SIZE * 0.98, HEX_SIZE * 0.98, 0.03, 6)
-const plinthGeo = new THREE.CylinderGeometry(0.42, 0.52, 0.14, 6)
+const plinthGeo = new THREE.CylinderGeometry(0.4, 0.5, 0.13, 6)
 const corePrismGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.34, 6)
-const bbConsoleGeo = new THREE.CylinderGeometry(0.48, 0.56, 0.2, 6)
+const bbConsoleGeo = new THREE.CylinderGeometry(0.46, 0.54, 0.19, 6)
 const pulseChevronGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.04, 6)
 const tieBarGeo = new THREE.BoxGeometry(0.26, 0.024, 0.036)
-const dockingCollarGeo = new THREE.BoxGeometry(0.36, 0.032, 0.055)
+const dockingCollarGeo = new THREE.BoxGeometry(0.35, 0.034, 0.056)
 const hitInvisibleMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
 
 const sharedGeos = new Set<THREE.BufferGeometry>([
@@ -216,7 +217,8 @@ const coreAnims: CoreAnimItem[] = []
 const pulseRoutes: CorridorPulseRoute[] = []
 const spawnAnims: SpawnFxAnim[] = []
 const spawnStartTimes = new Map<string, number>()
-const textEntries: Text[] = []
+const labelCache = new Map<string, Text>()
+const activeLabels: Text[] = []
 
 function makeHexLoopPoints(radius: number, y = 0): THREE.Vector3[] {
   const pts: THREE.Vector3[] = []
@@ -239,6 +241,9 @@ function disposeGroupChildren(group: THREE.Group) {
     const child = group.children[0]
     group.remove(child)
     child.traverse((obj) => {
+      if ('isTroikaText' in obj || typeof (obj as { sync?: unknown }).sync === 'function') {
+        return
+      }
       const geo = (obj as THREE.Mesh).geometry
       if (geo && !sharedGeos.has(geo)) {
         geo.dispose?.()
@@ -258,27 +263,65 @@ function disposeGroupChildren(group: THREE.Group) {
 function clearWorldGroup() {
   coreAnims.length = 0
   pulseRoutes.length = 0
-  for (const t of textEntries) {
-    t.removeFromParent()
-    t.dispose()
+  for (const lbl of activeLabels) {
+    lbl.removeFromParent()
   }
-  textEntries.length = 0
+  activeLabels.length = 0
   disposeGroupChildren(worldGroup)
   disposeGroupChildren(pulseGroup)
 }
 
-function makeLabel(text: string, color: number, y: number, zOffset = 0.86, fontSize = 0.19): Text {
-  const label = new Text()
-  label.text = text
-  label.fontSize = fontSize
-  label.color = color
-  label.anchorX = 'center'
-  label.anchorY = 'middle'
-  label.position.set(0, y, zOffset)
-  label.rotation.x = -Math.PI / 5
-  label.sync()
-  textEntries.push(label)
+function acquireBillboardLabel(
+  cacheKey: string,
+  usedKeys: Set<string>,
+  text: string,
+  color: number,
+  y: number,
+  fontSize = 0.17,
+): Text {
+  usedKeys.add(cacheKey)
+  let label = labelCache.get(cacheKey)
+  let needsSync = false
+  if (!label) {
+    label = new Text()
+    label.anchorX = 'center'
+    label.anchorY = 'middle'
+    const styled = label as Text & { outlineWidth?: number; outlineColor?: number }
+    styled.outlineWidth = 0.014
+    styled.outlineColor = 0x09090b
+    label.renderOrder = 12
+    label.raycast = () => {}
+    labelCache.set(cacheKey, label)
+    needsSync = true
+  }
+  if (label.text !== text) {
+    label.text = text
+    needsSync = true
+  }
+  if (label.fontSize !== fontSize) {
+    label.fontSize = fontSize
+    needsSync = true
+  }
+  if (label.color !== color) {
+    label.color = color
+  }
+  label.position.set(0, y, 0)
+  label.quaternion.copy(camera.quaternion)
+  if (needsSync) {
+    label.sync()
+  }
+  activeLabels.push(label)
   return label
+}
+
+function pruneUnusedLabels(usedKeys: Set<string>) {
+  for (const [k, lbl] of labelCache.entries()) {
+    if (!usedKeys.has(k)) {
+      lbl.removeFromParent()
+      lbl.dispose()
+      labelCache.delete(k)
+    }
+  }
 }
 
 function resolveAgentStatus(agent: WorkspaceAgentItem): { color: number; active: boolean } {
@@ -489,6 +532,7 @@ function findBestHexRouteToBlackboard(
 
 function rebuildScene() {
   clearWorldGroup()
+  const usedLabelKeys = new Set<string>()
 
   const corridors = props.corridors || []
   const corridorMap = new Map<string, WorkspaceCorridorItem>()
@@ -544,7 +588,7 @@ function rebuildScene() {
 
   bbGroup.add(
     new THREE.Line(
-      new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.078)),
+      new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.85, 0.068)),
       new THREE.LineBasicMaterial({
         color: bbHovered ? 0xfbbf24 : 0xf59e0b,
         transparent: true,
@@ -552,7 +596,9 @@ function rebuildScene() {
       }),
     ),
   )
-  bbGroup.add(makeLabel('黑板', 0xfbbf24, 0.21))
+  bbGroup.add(
+    acquireBillboardLabel('__blackboard__', usedLabelKeys, '黑板', 0xfbbf24, 0.42, 0.185),
+  )
   worldGroup.add(bbGroup)
 
   // 2. Explicit Corridor Hex Nodes (过道节点)
@@ -584,7 +630,7 @@ function rebuildScene() {
     // Outer & inner hexagonal tactical rims
     cGroup.add(
       new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.89, 0.055)),
+        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.85, 0.048)),
         new THREE.LineBasicMaterial({
           color: isSelected || isHovered ? 0xfbbf24 : 0xd97706,
           transparent: true,
@@ -602,12 +648,12 @@ function rebuildScene() {
       roughness: 0.32,
     })
     const hubMesh = new THREE.Mesh(corridorHubGeo, hubMat)
-    hubMesh.position.set(0, 0.068, 0)
+    hubMesh.position.set(0, 0.056, 0)
     cGroup.add(hubMesh)
 
     cGroup.add(
       new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.29, 0.102)),
+        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.27, 0.09)),
         new THREE.LineBasicMaterial({
           color: isSelected || isHovered ? 0xfde68a : 0xf59e0b,
           transparent: true,
@@ -620,7 +666,7 @@ function rebuildScene() {
       color: isSelected || isHovered ? 0xfef3c7 : 0xfbbf24,
     })
     const beacon = new THREE.Mesh(corridorBeaconGeo, beaconMat)
-    beacon.position.set(0, 0.088, 0)
+    beacon.position.set(0, 0.078, 0)
     cGroup.add(beacon)
 
     // Radiate dual-rail illuminated catwalk arms to every adjacent occupied hex
@@ -630,8 +676,7 @@ function rebuildScene() {
       const nKey = coordKey(corridor.hex_q + dq, corridor.hex_r + dr)
       if (!occupied.has(nKey)) continue
       connectedArms++
-      // If neighbor is blackboard or agent, extend right onto their platform edge (1.52);
-      // if neighbor is another corridor, meet seamlessly at the shared hex border (HALF_CENTER_DIST)
+      // Dock cleanly onto neighbor platform's outer rim (HEX_CENTER_DIST - PLATFORM_RIM_OFFSET) without invading its deck
       const neighborIsPlatform = nKey === '0:0' || agentSet.has(nKey)
       const neighborAg = agentMap.get(nKey)
       const armActive = Boolean(
@@ -647,10 +692,10 @@ function rebuildScene() {
         0,
         0,
         dirIdx,
-        0.24,
-        neighborIsPlatform ? HEX_CENTER_DIST - 0.56 : HALF_CENTER_DIST,
+        0.23,
+        neighborIsPlatform ? HEX_CENTER_DIST - PLATFORM_RIM_OFFSET : HALF_CENTER_DIST,
         {
-          y: 0.078,
+          y: 0.068,
           highlighted: armHighlighted,
           active: armActive,
           withDockCollars: neighborIsPlatform,
@@ -658,11 +703,11 @@ function rebuildScene() {
       )
     }
 
-    // If isolated corridor (no adjacent occupied hex yet), show 6 compact docking stubs so it's unmistakable
+    // If isolated corridor (no adjacent occupied hex yet), show sleek perimeter edge-docking ports
     if (connectedArms === 0) {
       for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
-        buildDualRailCatwalkSegment(cGroup, 0, 0, dirIdx, 0.25, 0.58, {
-          y: 0.074,
+        buildDualRailCatwalkSegment(cGroup, 0, 0, dirIdx, 0.66, 0.84, {
+          y: 0.056,
           highlighted: isSelected || isHovered,
         })
       }
@@ -670,11 +715,12 @@ function rebuildScene() {
 
     addFullHexHitPlate(cGroup, hexTag, 0.075)
     cGroup.add(
-      makeLabel(
+      acquireBillboardLabel(
+        hexTag,
+        usedLabelKeys,
         corridor.label || '过道',
-        isSelected || isHovered ? 0xfef3c7 : 0xf59e0b,
-        0.16,
-        0.72,
+        isSelected || isHovered ? 0xfef3c7 : 0xfbbf24,
+        0.28,
         0.15,
       ),
     )
@@ -704,7 +750,7 @@ function rebuildScene() {
 
     agentGroup.add(
       new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.078)),
+        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.85, 0.068)),
         new THREE.LineBasicMaterial({
           color: isSelected ? 0xf59e0b : isHovered ? 0xe4e4e7 : 0x4b4b55,
           transparent: true,
@@ -740,19 +786,19 @@ function rebuildScene() {
     }
 
     const coreMat = new THREE.MeshStandardMaterial({
-      color: 0x18181b,
+      color: statusColor,
       emissive: new THREE.Color(statusColor),
-      emissiveIntensity: active ? 0.88 : 0.42,
-      metalness: 0.7,
-      roughness: 0.22,
+      emissiveIntensity: active ? 0.68 : 0.3,
+      metalness: 0.22,
+      roughness: 0.36,
     })
     const coreMesh = new THREE.Mesh(corePrismGeo, coreMat)
-    coreMesh.position.set(0, 0.46, 0)
+    coreMesh.position.set(0, 0.45, 0)
     coreMesh.userData = { hexId: hexTag, isHexHit: true }
 
     const coreEdges = new THREE.LineSegments(
       new THREE.EdgesGeometry(corePrismGeo),
-      new THREE.LineBasicMaterial({ color: statusColor, transparent: true, opacity: 0.92 }),
+      new THREE.LineBasicMaterial({ color: 0xfef3c7, transparent: true, opacity: 0.35 }),
     )
     coreMesh.add(coreEdges)
     agentGroup.add(coreMesh)
@@ -762,7 +808,7 @@ function rebuildScene() {
     coreAnims.push({
       agentId: agent.id,
       mesh: coreMesh,
-      baseY: 0.46,
+      baseY: 0.45,
       active,
       phase: idx * 1.3,
     })
@@ -771,7 +817,16 @@ function rebuildScene() {
     const tagLabel = agent.external_session_id
       ? `${baseLabel} #${agent.external_session_id.slice(0, 6)}`
       : baseLabel
-    agentGroup.add(makeLabel(tagLabel, isSelected ? 0xfbbf24 : 0xe4e4e7, 0.2))
+    agentGroup.add(
+      acquireBillboardLabel(
+        hexTag,
+        usedLabelKeys,
+        tagLabel,
+        isSelected ? 0xfbbf24 : 0xf4f4f5,
+        0.78,
+        0.165,
+      ),
+    )
     worldGroup.add(agentGroup)
   })
 
@@ -812,10 +867,10 @@ function rebuildScene() {
         ox,
         oz,
         dirIdx,
-        0.56,
-        HEX_CENTER_DIST - 0.56,
+        PLATFORM_RIM_OFFSET,
+        HEX_CENTER_DIST - PLATFORM_RIM_OFFSET,
         {
-          y: 0.084,
+          y: 0.07,
           active: p.active || neighbor.active,
           highlighted: p.selected || neighbor.selected,
           withDockCollars: true,
@@ -852,13 +907,14 @@ function rebuildScene() {
         const dirIdx = AXIAL_DIRS.findIndex(([dq, dr]) => a.q + dq === b.q && a.r + dr === b.r)
         if (dirIdx >= 0) {
           const { x: ax, y: az } = axialToWorld(a.q, a.r)
-          const startOff = aOccupied ? 0.56 : 0.18
-          const endOff = bOccupied ? HEX_CENTER_DIST - 0.56 : HEX_CENTER_DIST - 0.18
+          const startOff = aOccupied ? PLATFORM_RIM_OFFSET : 0.2
+          const endOff = bOccupied ? HEX_CENTER_DIST - PLATFORM_RIM_OFFSET : HEX_CENTER_DIST - 0.2
           buildDualRailCatwalkSegment(worldGroup, ax, az, dirIdx, startOff, endOff, {
-            y: 0.056,
+            y: 0.068,
             active: st.active,
             highlighted: isSelected,
             ghostConduit: true,
+            withDockCollars: aOccupied && bOccupied,
           })
         }
       }
@@ -933,7 +989,7 @@ function rebuildScene() {
       // Crisp hex perimeter outline
       emptyGroup.add(
         new THREE.Line(
-          new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.91, 0.015)),
+          new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.87, 0.015)),
           new THREE.LineBasicMaterial({
             color: isSlotSelected ? 0xfbbf24 : isHovered ? 0xf59e0b : 0x34343d,
             transparent: true,
@@ -967,6 +1023,8 @@ function rebuildScene() {
       worldGroup.add(emptyGroup)
     }
   }
+
+  pruneUnusedLabels(usedLabelKeys)
 }
 
 watch(
@@ -1116,6 +1174,9 @@ defineExpose({
 
 addToLoop((delta) => {
   elapsed += delta
+  for (const lbl of activeLabels) {
+    lbl.quaternion.copy(camera.quaternion)
+  }
   for (const item of coreAnims) {
     const spawnAt = spawnStartTimes.get(item.agentId)
     if (spawnAt !== undefined) {
@@ -1186,6 +1247,11 @@ addToLoop((delta) => {
 
 onUnmounted(() => {
   clearWorldGroup()
+  for (const lbl of labelCache.values()) {
+    lbl.removeFromParent()
+    lbl.dispose()
+  }
+  labelCache.clear()
   honeycombLattice.geometry.dispose()
   ;(honeycombLattice.material as THREE.Material).dispose()
   while (spawnFxGroup.children.length > 0) {
@@ -1205,6 +1271,10 @@ onUnmounted(() => {
   <div ref="containerRef" class="w-full h-full min-h-[420px] bg-[#0a0a0b] rounded-lg border border-zinc-800/80 overflow-hidden relative select-none">
     <div
       class="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950/85 backdrop-blur p-0.5"
+      @pointerdown.stop
+      @pointermove.stop
+      @click.stop
+      @dblclick.stop
     >
       <button
         type="button"
