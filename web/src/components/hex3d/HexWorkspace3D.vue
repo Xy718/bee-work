@@ -161,7 +161,6 @@ const plinthGeo = new THREE.CylinderGeometry(0.4, 0.5, 0.13, 6)
 const corePrismGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.34, 6)
 const bbConsoleGeo = new THREE.CylinderGeometry(0.46, 0.54, 0.19, 6)
 const pulseChevronGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.04, 6)
-const ghostJointGeo = new THREE.CylinderGeometry(0.14, 0.15, 0.028, 6)
 const tieBarGeo = new THREE.BoxGeometry(0.26, 0.024, 0.036)
 const dockingCollarGeo = new THREE.BoxGeometry(0.35, 0.034, 0.056)
 const hitInvisibleMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
@@ -177,7 +176,6 @@ const sharedGeos = new Set<THREE.BufferGeometry>([
   corePrismGeo,
   bbConsoleGeo,
   pulseChevronGeo,
-  ghostJointGeo,
   tieBarGeo,
   dockingCollarGeo,
 ])
@@ -472,7 +470,9 @@ function buildDualRailCatwalkSegment(
       metalness: 0.65,
       roughness: 0.3,
     })
-    for (const d of [startOffset + 0.03, endOffset - 0.03]) {
+    const collarOffsets =
+      startOffset > 0.1 ? [startOffset + 0.03, endOffset - 0.03] : [endOffset - 0.03]
+    for (const d of collarOffsets) {
       const collar = new THREE.Mesh(dockingCollarGeo, collarMat)
       collar.position.set(originX + dx * d, y + 0.01, originZ + dz * d)
       collar.rotation.y = angle
@@ -569,6 +569,20 @@ function rebuildScene() {
     maxRing = Math.max(maxRing, hexDistance(c.hex_q, c.hex_r, 0, 0) + 1)
   }
   maxRing = Math.min(maxRing, 6)
+
+  // Precompute worker transit routes & unoccupied cells acting as auto-transit corridor junctions
+  const agentRoutes = new Map<string, Array<{ q: number; r: number }>>()
+  const autoTransitCells = new Map<string, { q: number; r: number }>()
+  for (const ag of props.agents) {
+    const route = findBestHexRouteToBlackboard(ag.hex_q, ag.hex_r, corridorSet, agentSet, maxRing)
+    agentRoutes.set(ag.id, route)
+    for (const step of route) {
+      const sKey = coordKey(step.q, step.r)
+      if (!occupied.has(sKey)) {
+        autoTransitCells.set(sKey, { q: step.q, r: step.r })
+      }
+    }
+  }
 
   // 1. Center (0, 0): Shared Blackboard Command Core
   const bbHovered = hoveredId.value === '__blackboard__'
@@ -687,7 +701,7 @@ function rebuildScene() {
     for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
       const [dq, dr] = AXIAL_DIRS[dirIdx]
       const nKey = coordKey(corridor.hex_q + dq, corridor.hex_r + dr)
-      if (!occupied.has(nKey)) continue
+      if (!occupied.has(nKey) && !autoTransitCells.has(nKey)) continue
       connectedArms++
       // Dock cleanly onto neighbor platform's outer rim (HEX_CENTER_DIST - PLATFORM_RIM_OFFSET) without invading its deck
       const neighborIsPlatform = nKey === '0:0' || agentSet.has(nKey)
@@ -843,10 +857,8 @@ function rebuildScene() {
     worldGroup.add(agentGroup)
   })
 
-  // 4. Direct Tactical Bridges & Stepped Corridor Routes Connecting Every Worker to Blackboard
+  // 4. Direct Tactical Bridges & Multi-Way Auto-Transit Corridor Junctions
   const drawnPlatformBridges = new Set<string>()
-  const drawnGhostSteps = new Set<string>()
-  const drawnGhostWaypoints = new Set<string>()
 
   // 4a. Spanning catwalk bridges between ALL adjacent non-corridor platforms (Blackboard <-> Agent, Agent <-> Agent)
   const platformCoords: Array<{ q: number; r: number; id: string; active: boolean; selected: boolean }> = [
@@ -892,103 +904,105 @@ function rebuildScene() {
     }
   }
 
-  // 4b. Route every worker back to Blackboard (0,0) for multi-ring transit conduits & animated signal pulses
+  // 4b. Auto-transit corridor cells: connect into ALL adjacent occupied stations & neighboring transit/corridor cells
+  for (const [, tCell] of autoTransitCells) {
+    const { x: tx, y: tz } = axialToWorld(tCell.q, tCell.r)
+    const connectedNeighbors: Array<{
+      dirIdx: number
+      nKey: string
+      isPlatform: boolean
+      active: boolean
+      highlighted: boolean
+    }> = []
+
+    for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
+      const [dq, dr] = AXIAL_DIRS[dirIdx]
+      const nKey = coordKey(tCell.q + dq, tCell.r + dr)
+      if (!occupied.has(nKey) && !autoTransitCells.has(nKey)) continue
+      const neighborPlat = platformByCoord.get(nKey)
+      connectedNeighbors.push({
+        dirIdx,
+        nKey,
+        isPlatform: Boolean(neighborPlat),
+        active: Boolean(neighborPlat?.active),
+        highlighted: Boolean(neighborPlat?.selected),
+      })
+    }
+
+    if (connectedNeighbors.length === 0) continue
+
+    const isStraightPassThrough =
+      connectedNeighbors.length === 2 &&
+      Math.abs(connectedNeighbors[0].dirIdx - connectedNeighbors[1].dirIdx) === 3
+    const needsJunctionHub = !isStraightPassThrough
+
+    if (needsJunctionHub) {
+      const anyActive = connectedNeighbors.some((n) => n.active)
+      const anyHi = connectedNeighbors.some((n) => n.highlighted)
+      const hubMat = new THREE.MeshStandardMaterial({
+        color: 0x262017,
+        emissive: new THREE.Color(anyActive ? 0xf59e0b : anyHi ? 0xd97706 : 0x92400e),
+        emissiveIntensity: anyActive ? 0.65 : anyHi ? 0.5 : 0.36,
+        metalness: 0.58,
+        roughness: 0.34,
+      })
+      const hubMesh = new THREE.Mesh(corridorHubGeo, hubMat)
+      hubMesh.position.set(tx, 0.056, tz)
+      worldGroup.add(hubMesh)
+
+      const hubRim = new THREE.Line(
+        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.265, 0.089)),
+        new THREE.LineBasicMaterial({
+          color: anyActive || anyHi ? 0xfde68a : 0xf59e0b,
+          transparent: true,
+          opacity: 0.92,
+        }),
+      )
+      hubRim.position.set(tx, 0, tz)
+      worldGroup.add(hubRim)
+    }
+
+    for (const nb of connectedNeighbors) {
+      const startOff = needsJunctionHub ? 0.23 : 0
+      const endOff = nb.isPlatform ? HEX_CENTER_DIST - PLATFORM_RIM_OFFSET : HALF_CENTER_DIST
+      buildDualRailCatwalkSegment(worldGroup, tx, tz, nb.dirIdx, startOff, endOff, {
+        y: 0.07,
+        active: nb.active,
+        highlighted: nb.highlighted,
+        withDockCollars: nb.isPlatform,
+      })
+    }
+  }
+
+  // 4c. Animated signal pulse chevrons gliding along each worker's corridor route
   props.agents.forEach((ag, idx) => {
-    const route = findBestHexRouteToBlackboard(ag.hex_q, ag.hex_r, corridorSet, agentSet, maxRing)
+    const route = agentRoutes.get(ag.id) || []
     if (route.length < 2) return
     const st = resolveAgentStatus(ag)
     const isSelected = ag.id === props.selectedAgentId
+    const showPulse = st.active || isSelected || ag.device_online
+    if (!showPulse) return
 
     const worldPts: THREE.Vector3[] = route.map((step) => {
       const { x, y: z } = axialToWorld(step.q, step.r)
       return new THREE.Vector3(x, 0.115, z)
     })
-
-    // Precompute which empty waypoints along this route are collinear straight-through vs 60-deg turns
-    const bendEmptyWaypoints = new Set<string>()
-    for (let k = 1; k < route.length - 1; k++) {
-      const prev = route[k - 1]
-      const cur = route[k]
-      const next = route[k + 1]
-      const curKey = coordKey(cur.q, cur.r)
-      if (occupied.has(curKey)) continue
-      const isCollinear = cur.q - prev.q === next.q - cur.q && cur.r - prev.r === next.r - cur.r
-      if (!isCollinear) {
-        bendEmptyWaypoints.add(curKey)
-      }
-    }
-
-    // Render continuous guide rails across any unbridged empty cells along an outer worker's route
-    for (let s = 0; s < route.length - 1; s++) {
-      const a = route[s]
-      const b = route[s + 1]
-      const aKey = coordKey(a.q, a.r)
-      const bKey = coordKey(b.q, b.r)
-      const aOccupied = occupied.has(aKey)
-      const bOccupied = occupied.has(bKey)
-      if (aOccupied && bOccupied) continue
-
-      const stepKey = [aKey, bKey].sort().join('~')
-      if (!drawnGhostSteps.has(stepKey)) {
-        drawnGhostSteps.add(stepKey)
-        const dirIdx = AXIAL_DIRS.findIndex(([dq, dr]) => a.q + dq === b.q && a.r + dr === b.r)
-        if (dirIdx >= 0) {
-          const { x: ax, y: az } = axialToWorld(a.q, a.r)
-          const startOff = aOccupied ? PLATFORM_RIM_OFFSET : bendEmptyWaypoints.has(aKey) ? 0.11 : 0
-          const endOff = bOccupied
-            ? HEX_CENTER_DIST - PLATFORM_RIM_OFFSET
-            : bendEmptyWaypoints.has(bKey)
-              ? HEX_CENTER_DIST - 0.11
-              : HEX_CENTER_DIST
-          buildDualRailCatwalkSegment(worldGroup, ax, az, dirIdx, startOff, endOff, {
-            y: 0.068,
-            active: st.active,
-            highlighted: isSelected,
-            ghostConduit: true,
-            withDockCollars: aOccupied && bOccupied,
-          })
-        }
-      }
-
-      for (const mid of [a, b]) {
-        const mKey = coordKey(mid.q, mid.r)
-        if (bendEmptyWaypoints.has(mKey) && !drawnGhostWaypoints.has(mKey)) {
-          drawnGhostWaypoints.add(mKey)
-          const { x: mx, y: mz } = axialToWorld(mid.q, mid.r)
-          const jointMat = new THREE.MeshStandardMaterial({
-            color: 0x241e16,
-            emissive: new THREE.Color(0xb45309),
-            emissiveIntensity: 0.42,
-            metalness: 0.5,
-            roughness: 0.35,
-          })
-          const jointMesh = new THREE.Mesh(ghostJointGeo, jointMat)
-          jointMesh.position.set(mx, 0.068, mz)
-          worldGroup.add(jointMesh)
-        }
-      }
-    }
-
-    // Animated signal pulse chevron gliding along the corridor route
-    const showPulse = st.active || isSelected || ag.device_online
-    if (showPulse) {
-      const pMat = new THREE.MeshBasicMaterial({
-        color: st.active ? 0xfef3c7 : isSelected ? 0xfbbf24 : 0xf59e0b,
-        transparent: true,
-        opacity: st.active ? 0.95 : isSelected ? 0.85 : 0.5,
-      })
-      const pMesh = new THREE.Mesh(pulseChevronGeo, pMat)
-      pMesh.position.copy(worldPts[0])
-      pulseGroup.add(pMesh)
-      pulseRoutes.push({
-        points: worldPts,
-        active: st.active,
-        highlighted: isSelected,
-        phase: idx * 0.37,
-        mesh: pMesh,
-        mat: pMat,
-      })
-    }
+    const pMat = new THREE.MeshBasicMaterial({
+      color: st.active ? 0xfef3c7 : isSelected ? 0xfbbf24 : 0xf59e0b,
+      transparent: true,
+      opacity: st.active ? 0.95 : isSelected ? 0.85 : 0.5,
+    })
+    const pMesh = new THREE.Mesh(pulseChevronGeo, pMat)
+    pMesh.position.copy(worldPts[0])
+    pulseGroup.add(pMesh)
+    pulseRoutes.push({
+      points: worldPts,
+      active: st.active,
+      highlighted: isSelected,
+      phase: idx * 0.37,
+      mesh: pMesh,
+      mat: pMat,
+    })
   })
 
   // 5. Empty Interactive Hex Slots (100% full-cell trigger plates + tactical hover/lock-on reticle)
