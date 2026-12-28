@@ -286,11 +286,22 @@ function acquireBillboardLabel(
     label = new Text()
     label.anchorX = 'center'
     label.anchorY = 'middle'
-    const styled = label as Text & { outlineWidth?: number; outlineColor?: number }
-    styled.outlineWidth = 0.014
+    const styled = label as Text & {
+      outlineWidth?: number
+      outlineColor?: number
+      material?: THREE.Material | THREE.Material[]
+    }
+    styled.outlineWidth = 0.018
     styled.outlineColor = 0x09090b
     label.renderOrder = 12
     label.raycast = () => {}
+    if (styled.material) {
+      const mats = Array.isArray(styled.material) ? styled.material : [styled.material]
+      for (const m of mats) {
+        m.depthTest = false
+        m.depthWrite = false
+      }
+    }
     labelCache.set(cacheKey, label)
     needsSync = true
   }
@@ -597,7 +608,7 @@ function rebuildScene() {
     ),
   )
   bbGroup.add(
-    acquireBillboardLabel('__blackboard__', usedLabelKeys, '黑板', 0xfbbf24, 0.42, 0.185),
+    acquireBillboardLabel('__blackboard__', usedLabelKeys, '黑板', 0xfbbf24, 0.46, 0.185),
   )
   worldGroup.add(bbGroup)
 
@@ -720,7 +731,7 @@ function rebuildScene() {
         usedLabelKeys,
         corridor.label || '过道',
         isSelected || isHovered ? 0xfef3c7 : 0xfbbf24,
-        0.28,
+        0.34,
         0.15,
       ),
     )
@@ -823,7 +834,7 @@ function rebuildScene() {
         usedLabelKeys,
         tagLabel,
         isSelected ? 0xfbbf24 : 0xf4f4f5,
-        0.78,
+        0.86,
         0.165,
       ),
     )
