@@ -161,6 +161,7 @@ const plinthGeo = new THREE.CylinderGeometry(0.4, 0.5, 0.13, 6)
 const corePrismGeo = new THREE.CylinderGeometry(0.2, 0.2, 0.34, 6)
 const bbConsoleGeo = new THREE.CylinderGeometry(0.46, 0.54, 0.19, 6)
 const pulseChevronGeo = new THREE.CylinderGeometry(0.065, 0.065, 0.04, 6)
+const ghostJointGeo = new THREE.CylinderGeometry(0.14, 0.15, 0.028, 6)
 const tieBarGeo = new THREE.BoxGeometry(0.26, 0.024, 0.036)
 const dockingCollarGeo = new THREE.BoxGeometry(0.35, 0.034, 0.056)
 const hitInvisibleMat = new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide })
@@ -176,6 +177,7 @@ const sharedGeos = new Set<THREE.BufferGeometry>([
   corePrismGeo,
   bbConsoleGeo,
   pulseChevronGeo,
+  ghostJointGeo,
   tieBarGeo,
   dockingCollarGeo,
 ])
@@ -902,7 +904,21 @@ function rebuildScene() {
       return new THREE.Vector3(x, 0.115, z)
     })
 
-    // Render stepped guide rails across any unbridged empty cells along an isolated outer worker's route
+    // Precompute which empty waypoints along this route are collinear straight-through vs 60-deg turns
+    const bendEmptyWaypoints = new Set<string>()
+    for (let k = 1; k < route.length - 1; k++) {
+      const prev = route[k - 1]
+      const cur = route[k]
+      const next = route[k + 1]
+      const curKey = coordKey(cur.q, cur.r)
+      if (occupied.has(curKey)) continue
+      const isCollinear = cur.q - prev.q === next.q - cur.q && cur.r - prev.r === next.r - cur.r
+      if (!isCollinear) {
+        bendEmptyWaypoints.add(curKey)
+      }
+    }
+
+    // Render continuous guide rails across any unbridged empty cells along an outer worker's route
     for (let s = 0; s < route.length - 1; s++) {
       const a = route[s]
       const b = route[s + 1]
@@ -918,8 +934,12 @@ function rebuildScene() {
         const dirIdx = AXIAL_DIRS.findIndex(([dq, dr]) => a.q + dq === b.q && a.r + dr === b.r)
         if (dirIdx >= 0) {
           const { x: ax, y: az } = axialToWorld(a.q, a.r)
-          const startOff = aOccupied ? PLATFORM_RIM_OFFSET : 0.2
-          const endOff = bOccupied ? HEX_CENTER_DIST - PLATFORM_RIM_OFFSET : HEX_CENTER_DIST - 0.2
+          const startOff = aOccupied ? PLATFORM_RIM_OFFSET : bendEmptyWaypoints.has(aKey) ? 0.11 : 0
+          const endOff = bOccupied
+            ? HEX_CENTER_DIST - PLATFORM_RIM_OFFSET
+            : bendEmptyWaypoints.has(bKey)
+              ? HEX_CENTER_DIST - 0.11
+              : HEX_CENTER_DIST
           buildDualRailCatwalkSegment(worldGroup, ax, az, dirIdx, startOff, endOff, {
             y: 0.068,
             active: st.active,
@@ -932,19 +952,19 @@ function rebuildScene() {
 
       for (const mid of [a, b]) {
         const mKey = coordKey(mid.q, mid.r)
-        if (!occupied.has(mKey) && !drawnGhostWaypoints.has(mKey)) {
+        if (bendEmptyWaypoints.has(mKey) && !drawnGhostWaypoints.has(mKey)) {
           drawnGhostWaypoints.add(mKey)
           const { x: mx, y: mz } = axialToWorld(mid.q, mid.r)
-          const wpRing = new THREE.Line(
-            new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.22, 0.068)),
-            new THREE.LineBasicMaterial({
-              color: 0xf59e0b,
-              transparent: true,
-              opacity: 0.72,
-            }),
-          )
-          wpRing.position.set(mx, 0, mz)
-          worldGroup.add(wpRing)
+          const jointMat = new THREE.MeshStandardMaterial({
+            color: 0x241e16,
+            emissive: new THREE.Color(0xb45309),
+            emissiveIntensity: 0.42,
+            metalness: 0.5,
+            roughness: 0.35,
+          })
+          const jointMesh = new THREE.Mesh(ghostJointGeo, jointMat)
+          jointMesh.position.set(mx, 0.068, mz)
+          worldGroup.add(jointMesh)
         }
       }
     }
@@ -1008,26 +1028,6 @@ function rebuildScene() {
           }),
         ),
       )
-
-      // Tactical center '+' reticle on hovered or selected empty hex
-      if (isHovered || isSlotSelected) {
-        const crossPts = [
-          new THREE.Vector3(-0.16, 0.025, 0),
-          new THREE.Vector3(0.16, 0.025, 0),
-          new THREE.Vector3(0, 0.025, -0.16),
-          new THREE.Vector3(0, 0.025, 0.16),
-        ]
-        emptyGroup.add(
-          new THREE.LineSegments(
-            new THREE.BufferGeometry().setFromPoints(crossPts),
-            new THREE.LineBasicMaterial({
-              color: 0xfbbf24,
-              transparent: true,
-              opacity: 0.95,
-            }),
-          ),
-        )
-      }
 
       // Full-footprint flat hit plate at y=0.075 (zero blind spots!)
       addFullHexHitPlate(emptyGroup, hexTag, 0.075)
