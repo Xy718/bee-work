@@ -285,6 +285,43 @@ const activeHexAction = ref<
 const placingCorridor = ref(false)
 const renamingCorridor = ref(false)
 const corridorLabelDraft = ref('')
+const activeDelegations = ref<Array<{ fromAgentId: string; toAgentId: string; expiresAt: number }>>([])
+let delegationSweepTimer: ReturnType<typeof setTimeout> | null = null
+
+function recordPeerCommunication(fromAgentId: string, toAgentId: string, ttlMs = 6500) {
+  if (!fromAgentId || !toAgentId || fromAgentId === toAgentId) return
+  const expiresAt = Date.now() + ttlMs
+  const existing = activeDelegations.value.find(
+    (d) => d.fromAgentId === fromAgentId && d.toAgentId === toAgentId,
+  )
+  if (existing) {
+    existing.expiresAt = Math.max(existing.expiresAt, expiresAt)
+  } else {
+    activeDelegations.value = [...activeDelegations.value, { fromAgentId, toAgentId, expiresAt }]
+  }
+  scheduleDelegationSweep()
+}
+
+function scheduleDelegationSweep() {
+  if (delegationSweepTimer) clearTimeout(delegationSweepTimer)
+  if (activeDelegations.value.length === 0) return
+  delegationSweepTimer = setTimeout(() => {
+    const now = Date.now()
+    activeDelegations.value = activeDelegations.value.filter((d) => {
+      if (d.expiresAt > now) return true
+      const target = agents.value.find((a) => a.id === d.toAgentId)
+      return Boolean(
+        target &&
+          (target.runtime_state === 'thinking' ||
+            target.runtime_state === 'tool_running' ||
+            target.runtime_state === 'replying'),
+      )
+    })
+    if (activeDelegations.value.length > 0) {
+      scheduleDelegationSweep()
+    }
+  }, 1000)
+}
 const creatingSeat = ref(false)
 const recentlySpawnedId = ref<string | null>(null)
 const spawnBanner = ref<{
@@ -806,6 +843,16 @@ async function connectSse() {
     if (item.sender_id && streamingBuffers.value[item.sender_id]) {
       delete streamingBuffers.value[item.sender_id]
     }
+    if (item.sender_type === 'agent' && item.sender_id && item.content) {
+      for (const peer of agents.value) {
+        if (peer.id === item.sender_id) continue
+        const hitSlug = peer.slug && item.content.toLowerCase().includes(`@${peer.slug.toLowerCase()}`)
+        const hitName = peer.display_name && item.content.includes(`@${peer.display_name}`)
+        if (hitSlug || hitName) {
+          recordPeerCommunication(item.sender_id, peer.id, 6500)
+        }
+      }
+    }
     scrollChatToBottom()
   })
   eventSource.addEventListener('agent.state', (ev) => {
@@ -831,6 +878,16 @@ async function connectSse() {
     target.last_error = d.error || ''
     if (d.state === 'idle' || d.state === 'error') {
       delete streamingBuffers.value[d.agent_id]
+      scheduleDelegationSweep()
+    }
+  })
+  eventSource.addEventListener('agent.delegated', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    const d = parsed.data || {}
+    const fromAg = agents.value.find((a) => a.slug.toLowerCase() === String(d.from_slug || '').toLowerCase())
+    const toAg = agents.value.find((a) => a.slug.toLowerCase() === String(d.to_slug || '').toLowerCase())
+    if (fromAg && toAg) {
+      recordPeerCommunication(fromAg.id, toAg.id, 8000)
     }
   })
   eventSource.addEventListener('agent.updated', (ev) => {
@@ -1190,6 +1247,7 @@ onUnmounted(() => {
   eventSource?.close()
   if (spawnBannerTimer) clearTimeout(spawnBannerTimer)
   if (spawnHighlightTimer) clearTimeout(spawnHighlightTimer)
+  if (delegationSweepTimer) clearTimeout(delegationSweepTimer)
   for (const timer of Object.values(passTimers)) clearTimeout(timer)
 })
 </script>
@@ -1584,6 +1642,7 @@ onUnmounted(() => {
           ref="hex3dRef"
           :agents="agents"
           :corridors="corridors"
+          :delegations="activeDelegations"
           :selected-agent-id="selectedAgent?.id || null"
           :selected-slot="activeSlotCoord"
           :selected-corridor-id="activeCorridorId"

@@ -35,9 +35,15 @@ export interface WorkspaceCorridorItem {
   label?: string
 }
 
+export interface WorkspaceDelegationLink {
+  fromAgentId: string
+  toAgentId: string
+}
+
 const props = defineProps<{
   agents: WorkspaceAgentItem[]
   corridors?: WorkspaceCorridorItem[]
+  delegations?: WorkspaceDelegationLink[]
   selectedAgentId: string | null
   selectedSlot?: { q: number; r: number } | null
   selectedCorridorId?: string | null
@@ -190,9 +196,12 @@ interface CoreAnimItem {
 
 interface CorridorPulseRoute {
   points: THREE.Vector3[]
-  active: boolean
-  highlighted: boolean
-  phase: number
+  cumLengths: number[]
+  totalLength: number
+  cycleLength: number
+  speed: number
+  peakOpacity: number
+  offsetDist: number
   mesh: THREE.Mesh
   mat: THREE.MeshBasicMaterial
 }
@@ -482,6 +491,152 @@ function buildDualRailCatwalkSegment(
 }
 
 /**
+ * 在已铺设/自动连通的真实栈桥无向图上求两点间最短节点序列
+ */
+function findShortestCatwalkPath(
+  startKey: string,
+  goalKey: string,
+  graph: Map<string, Set<string>>,
+): string[] {
+  if (startKey === goalKey) return [startKey]
+  if (!graph.has(startKey) || !graph.has(goalKey)) return []
+  const prev = new Map<string, string>()
+  const visited = new Set<string>([startKey])
+  const queue: string[] = [startKey]
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    if (cur === goalKey) break
+    for (const nxt of graph.get(cur) || []) {
+      if (visited.has(nxt)) continue
+      visited.add(nxt)
+      prev.set(nxt, cur)
+      queue.push(nxt)
+    }
+  }
+
+  if (!prev.has(goalKey)) return []
+  const path: string[] = []
+  let cursor: string | undefined = goalKey
+  while (cursor) {
+    path.unshift(cursor)
+    cursor = prev.get(cursor)
+  }
+  return path
+}
+
+/**
+ * 求选中工蜂通过直接连桥或中转过道直达的所有关联台面路径（不穿过其他工蜂台面中转）
+ */
+function findDirectCatwalkNeighborPaths(
+  sourceKey: string,
+  graph: Map<string, Set<string>>,
+  platformKeys: Set<string>,
+): string[][] {
+  if (!graph.has(sourceKey)) return []
+  const prev = new Map<string, string>()
+  const visited = new Set<string>([sourceKey])
+  const queue: string[] = [sourceKey]
+  const reachedPlatforms: string[] = []
+
+  while (queue.length > 0) {
+    const cur = queue.shift()!
+    // Reached another station platform: record it and do not expand through its deck
+    if (cur !== sourceKey && platformKeys.has(cur)) {
+      reachedPlatforms.push(cur)
+      continue
+    }
+    for (const nxt of graph.get(cur) || []) {
+      if (visited.has(nxt)) continue
+      visited.add(nxt)
+      prev.set(nxt, cur)
+      queue.push(nxt)
+    }
+  }
+
+  return reachedPlatforms.map((targetKey) => {
+    const path: string[] = []
+    let cursor: string | undefined = targetKey
+    while (cursor) {
+      path.unshift(cursor)
+      cursor = prev.get(cursor)
+    }
+    return path
+  })
+}
+
+function keyToWorldXZ(key: string): { x: number; z: number } {
+  const [qStr, rStr] = key.split(':')
+  const { x, y: z } = axialToWorld(Number(qStr), Number(rStr))
+  return { x, z }
+}
+
+/**
+ * 将节点路径裁剪到工位外缘锁扣处（避免信号小球钻进黑板或工蜂中心实心底座里隐身）
+ */
+function buildRimClippedPolyline(pathKeys: string[], platformKeys: Set<string>): THREE.Vector3[] {
+  if (pathKeys.length < 2) return []
+  const raw = pathKeys.map((k) => keyToWorldXZ(k))
+  const y = 0.108
+  const pts = raw.map((p) => new THREE.Vector3(p.x, y, p.z))
+
+  if (platformKeys.has(pathKeys[0])) {
+    const dir = new THREE.Vector3().subVectors(pts[1], pts[0])
+    const len = dir.length()
+    if (len > PLATFORM_RIM_OFFSET + 0.05) {
+      pts[0].addScaledVector(dir.normalize(), PLATFORM_RIM_OFFSET)
+    }
+  }
+
+  const lastIdx = pathKeys.length - 1
+  if (platformKeys.has(pathKeys[lastIdx])) {
+    const dir = new THREE.Vector3().subVectors(pts[lastIdx - 1], pts[lastIdx])
+    const len = dir.length()
+    if (len > PLATFORM_RIM_OFFSET + 0.05) {
+      pts[lastIdx].addScaledVector(dir.normalize(), PLATFORM_RIM_OFFSET)
+    }
+  }
+
+  return pts
+}
+
+function registerPulsePolyline(
+  pts: THREE.Vector3[],
+  opts: { color: number; speed: number; peakOpacity: number; phaseIndex: number },
+) {
+  if (pts.length < 2) return
+  const cumLengths: number[] = [0]
+  let total = 0
+  for (let i = 0; i < pts.length - 1; i++) {
+    total += pts[i].distanceTo(pts[i + 1])
+    cumLengths.push(total)
+  }
+  if (total < 0.12) return
+
+  const cycleLength = Math.max(total + 0.72, 1.35)
+  const pMat = new THREE.MeshBasicMaterial({
+    color: opts.color,
+    transparent: true,
+    opacity: 0,
+  })
+  const pMesh = new THREE.Mesh(pulseChevronGeo, pMat)
+  pMesh.position.copy(pts[0])
+  pMesh.visible = false
+  pulseGroup.add(pMesh)
+
+  pulseRoutes.push({
+    points: pts,
+    cumLengths,
+    totalLength: total,
+    cycleLength,
+    speed: opts.speed,
+    peakOpacity: opts.peakOpacity,
+    offsetDist: (opts.phaseIndex * 0.43) % cycleLength,
+    mesh: pMesh,
+    mat: pMat,
+  })
+}
+/**
  * 计算工蜂回到中央黑板 (0, 0) 的最优六边形路径（优先走显式过道与相邻已占用节点）
  */
 function findBestHexRouteToBlackboard(
@@ -570,12 +725,18 @@ function rebuildScene() {
   }
   maxRing = Math.min(maxRing, 6)
 
-  // Precompute worker transit routes & unoccupied cells acting as auto-transit corridor junctions
-  const agentRoutes = new Map<string, Array<{ q: number; r: number }>>()
+  // Record every rendered catwalk edge into a unified graph for demand-driven signal pulse routing
+  const catwalkGraph = new Map<string, Set<string>>()
+  function linkCatwalkNodes(aKey: string, bKey: string) {
+    if (!catwalkGraph.has(aKey)) catwalkGraph.set(aKey, new Set())
+    if (!catwalkGraph.has(bKey)) catwalkGraph.set(bKey, new Set())
+    catwalkGraph.get(aKey)!.add(bKey)
+    catwalkGraph.get(bKey)!.add(aKey)
+  }
+  // Precompute unoccupied cells acting as auto-transit corridor junctions
   const autoTransitCells = new Map<string, { q: number; r: number }>()
   for (const ag of props.agents) {
     const route = findBestHexRouteToBlackboard(ag.hex_q, ag.hex_r, corridorSet, agentSet, maxRing)
-    agentRoutes.set(ag.id, route)
     for (const step of route) {
       const sKey = coordKey(step.q, step.r)
       if (!occupied.has(sKey)) {
@@ -703,6 +864,7 @@ function rebuildScene() {
       const nKey = coordKey(corridor.hex_q + dq, corridor.hex_r + dr)
       if (!occupied.has(nKey) && !autoTransitCells.has(nKey)) continue
       connectedArms++
+      linkCatwalkNodes(cKey, nKey)
       // Dock cleanly onto neighbor platform's outer rim (HEX_CENTER_DIST - PLATFORM_RIM_OFFSET) without invading its deck
       const neighborIsPlatform = nKey === '0:0' || agentSet.has(nKey)
       const neighborAg = agentMap.get(nKey)
@@ -886,6 +1048,7 @@ function rebuildScene() {
       const pairKey = [coordKey(p.q, p.r), nKey].sort().join('<->')
       if (drawnPlatformBridges.has(pairKey)) continue
       drawnPlatformBridges.add(pairKey)
+      linkCatwalkNodes(coordKey(p.q, p.r), nKey)
 
       buildDualRailCatwalkSegment(
         worldGroup,
@@ -919,6 +1082,7 @@ function rebuildScene() {
       const [dq, dr] = AXIAL_DIRS[dirIdx]
       const nKey = coordKey(tCell.q + dq, tCell.r + dr)
       if (!occupied.has(nKey) && !autoTransitCells.has(nKey)) continue
+      linkCatwalkNodes(coordKey(tCell.q, tCell.r), nKey)
       const neighborPlat = platformByCoord.get(nKey)
       connectedNeighbors.push({
         dirIdx,
@@ -974,36 +1138,64 @@ function rebuildScene() {
     }
   }
 
-  // 4c. Animated signal pulse chevrons gliding along each worker's corridor route
-  props.agents.forEach((ag, idx) => {
-    const route = agentRoutes.get(ag.id) || []
-    if (route.length < 2) return
-    const st = resolveAgentStatus(ag)
-    const isSelected = ag.id === props.selectedAgentId
-    const showPulse = st.active || isSelected || ag.device_online
-    if (!showPulse) return
+  // 4c. Demand-driven signal pulses: silent when idle; active only on thinking/replying, peer delegation, or selected worker
+  const platformKeySet = new Set<string>(platformByCoord.keys())
+  const emittedRouteKeys = new Set<string>()
+  let pulsePhaseIdx = 0
 
-    const worldPts: THREE.Vector3[] = route.map((step) => {
-      const { x, y: z } = axialToWorld(step.q, step.r)
-      return new THREE.Vector3(x, 0.115, z)
-    })
-    const pMat = new THREE.MeshBasicMaterial({
-      color: st.active ? 0xfef3c7 : isSelected ? 0xfbbf24 : 0xf59e0b,
-      transparent: true,
-      opacity: st.active ? 0.95 : isSelected ? 0.85 : 0.5,
-    })
-    const pMesh = new THREE.Mesh(pulseChevronGeo, pMat)
-    pMesh.position.copy(worldPts[0])
-    pulseGroup.add(pMesh)
-    pulseRoutes.push({
-      points: worldPts,
-      active: st.active,
-      highlighted: isSelected,
-      phase: idx * 0.37,
-      mesh: pMesh,
-      mat: pMat,
-    })
-  })
+  function emitGraphPulse(
+    pathKeys: string[],
+    opts: { color: number; speed: number; peakOpacity: number },
+  ) {
+    if (pathKeys.length < 2) return
+    const sig = pathKeys.join('->')
+    if (emittedRouteKeys.has(sig)) return
+    emittedRouteKeys.add(sig)
+    const pts = buildRimClippedPolyline(pathKeys, platformKeySet)
+    registerPulsePolyline(pts, { ...opts, phaseIndex: pulsePhaseIdx++ })
+  }
+
+  // (i) Peer-to-peer delegation links (fromAgent -> toAgent)
+  const delegatedTargetIds = new Set<string>()
+  for (const d of props.delegations || []) {
+    const fromAg = props.agents.find((a) => a.id === d.fromAgentId)
+    const toAg = props.agents.find((a) => a.id === d.toAgentId)
+    if (!fromAg || !toAg) continue
+    const fromKey = coordKey(fromAg.hex_q, fromAg.hex_r)
+    const toKey = coordKey(toAg.hex_q, toAg.hex_r)
+    const path = findShortestCatwalkPath(fromKey, toKey, catwalkGraph)
+    if (path.length >= 2) {
+      delegatedTargetIds.add(toAg.id)
+      emitGraphPulse(path, { color: 0xfef3c7, speed: 1.9, peakOpacity: 0.96 })
+    }
+  }
+
+  // (ii) Currently active workers (thinking / tool_running / replying): Blackboard -> Worker (if not already driven by peer delegation)
+  for (const ag of props.agents) {
+    const st = resolveAgentStatus(ag)
+    if (!st.active || delegatedTargetIds.has(ag.id)) continue
+    const agKey = coordKey(ag.hex_q, ag.hex_r)
+    const path = findShortestCatwalkPath('0:0', agKey, catwalkGraph)
+    emitGraphPulse(path, { color: 0xfef3c7, speed: 1.85, peakOpacity: 0.95 })
+  }
+
+  // (iii) Currently selected worker: radiate gentle tactical pulses from selected worker across all its connected catwalk branches
+  if (props.selectedAgentId) {
+    const selAg = props.agents.find((a) => a.id === props.selectedAgentId)
+    if (selAg) {
+      const selKey = coordKey(selAg.hex_q, selAg.hex_r)
+      const branchPaths = findDirectCatwalkNeighborPaths(selKey, catwalkGraph, platformKeySet)
+      let reachedBlackboard = false
+      for (const bp of branchPaths) {
+        if (bp[bp.length - 1] === '0:0') reachedBlackboard = true
+        emitGraphPulse(bp, { color: 0xfbbf24, speed: 1.25, peakOpacity: 0.88 })
+      }
+      if (!reachedBlackboard) {
+        const toBb = findShortestCatwalkPath(selKey, '0:0', catwalkGraph)
+        emitGraphPulse(toBb, { color: 0xfbbf24, speed: 1.25, peakOpacity: 0.88 })
+      }
+    }
+  }
 
   // 5. Empty Interactive Hex Slots (100% full-cell trigger plates + tactical hover/lock-on reticle)
   for (let q = -maxRing; q <= maxRing; q++) {
@@ -1056,6 +1248,7 @@ watch(
   () => [
     props.agents,
     props.corridors,
+    props.delegations,
     props.selectedAgentId,
     props.selectedSlot,
     props.selectedCorridorId,
@@ -1225,18 +1418,26 @@ addToLoop((delta) => {
     }
   }
 
-  // Corridor signal pulses gliding smoothly along hex routes
+  // Corridor signal pulses gliding at uniform world speed along exposed catwalk segments
   for (const pr of pulseRoutes) {
-    const segs = pr.points.length - 1
-    if (segs <= 0) continue
-    const speed = pr.active ? 1.35 : pr.highlighted ? 0.72 : 0.32
-    const t = (elapsed * speed + pr.phase) % 1
-    const scaled = t * segs
-    const idx = Math.min(segs - 1, Math.floor(scaled))
-    const frac = scaled - idx
-    pr.mesh.position.lerpVectors(pr.points[idx], pr.points[idx + 1], frac)
-    const edgeFade = Math.sin(t * Math.PI)
-    pr.mat.opacity = (pr.active ? 0.95 : pr.highlighted ? 0.8 : 0.45) * Math.min(1, edgeFade * 1.6)
+    const dist = (elapsed * pr.speed + pr.offsetDist) % pr.cycleLength
+    if (dist > pr.totalLength) {
+      pr.mesh.visible = false
+      continue
+    }
+    pr.mesh.visible = true
+    let segIdx = 0
+    while (segIdx < pr.cumLengths.length - 2 && pr.cumLengths[segIdx + 1] < dist) {
+      segIdx++
+    }
+    const segStart = pr.cumLengths[segIdx]
+    const segLen = Math.max(0.0001, pr.cumLengths[segIdx + 1] - segStart)
+    const localT = (dist - segStart) / segLen
+    pr.mesh.position.lerpVectors(pr.points[segIdx], pr.points[segIdx + 1], localT)
+
+    const normProgress = dist / pr.totalLength
+    const edgeFade = Math.sin(normProgress * Math.PI)
+    pr.mat.opacity = pr.peakOpacity * Math.min(1, edgeFade * 2.2)
   }
 
   for (let i = spawnAnims.length - 1; i >= 0; i--) {
