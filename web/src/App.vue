@@ -129,7 +129,7 @@ async function createBridgePair() {
     await loadBridgeNodes()
   } catch (err: unknown) {
     const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    pairError.value = msg || '生成失败'
+    pairError.value = msg || t('bridge.generateFailed')
   }
 }
 
@@ -237,7 +237,7 @@ onUnmounted(() => {
             class="w-1.5 h-1.5 rounded-full"
             :class="onlineCount > 0 ? 'bg-emerald-500' : 'bg-amber-400 animate-pulse'"
           />
-          <span>{{ onlineCount > 0 ? `Bridge ${onlineCount}` : '接入 Bridge' }}</span>
+          <span>{{ onlineCount > 0 ? t('nav.bridgeOnline', { count: onlineCount }) : t('nav.connectBridge') }}</span>
         </button>
 
         <span
@@ -251,7 +251,7 @@ onUnmounted(() => {
           class="px-2 py-1 rounded-md text-xs font-mono text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
           @click="toggleLocale"
         >
-          {{ locale === 'zh-CN' ? 'EN' : '中文' }}
+          {{ t('nav.switchLocale') }}
         </button>
         <button
           v-if="auth.authRequired && auth.authenticated"
@@ -272,7 +272,7 @@ onUnmounted(() => {
         class="flex-1 flex flex-col items-center justify-center gap-3 bg-[#0a0a0b] text-zinc-400"
       >
         <Hexagon class="w-7 h-7 text-amber-500 animate-pulse stroke-[1.75]" />
-        <span class="text-xs font-mono tracking-wide">正在连接蜂巢服务端...</span>
+        <span class="text-xs font-mono tracking-wide">{{ t('app.connectingServer') }}</span>
       </div>
 
       <div
@@ -284,12 +284,12 @@ onUnmounted(() => {
             <Hexagon class="w-5 h-5 stroke-[2]" />
           </div>
           <div class="space-y-1">
-            <div class="text-sm font-medium text-zinc-100">无法连接服务端</div>
+            <div class="text-sm font-medium text-zinc-100">{{ t('app.cannotConnectServer') }}</div>
             <div class="text-xs text-zinc-400 font-mono">{{ auth.sessionError }}</div>
           </div>
           <Button size="sm" class="h-8 text-xs gap-1.5" @click="retryConnectServer">
             <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': auth.loading }" />
-            重试连接
+            {{ t('app.retryConnect') }}
           </Button>
         </div>
       </div>
@@ -304,12 +304,12 @@ onUnmounted(() => {
           <div class="flex items-center justify-between pr-6">
             <DialogTitle class="flex items-center gap-2 text-sm">
               <Radio class="w-4 h-4 text-amber-400" />
-              Bridge 连接
+              {{ t('bridge.title') }}
             </DialogTitle>
             <div class="flex items-center gap-1">
               <button
                 type="button"
-                title="刷新"
+                :title="t('common.refresh')"
                 class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
                 @click="loadBridgeNodes"
               >
@@ -324,7 +324,7 @@ onUnmounted(() => {
                 "
               >
                 <Plus class="w-3 h-3" />
-                接入新终端
+                {{ t('bridge.addTerminal') }}
               </button>
             </div>
           </div>
@@ -334,9 +334,9 @@ onUnmounted(() => {
           <!-- Inline Pair Command Generator -->
           <div v-if="showAddForm || pairCommand" class="rounded-md border border-zinc-800 bg-zinc-900/60 p-3 space-y-2.5">
             <form v-if="!pairCommand" class="flex gap-2" @submit.prevent="createBridgePair">
-              <Input v-model="newNodeName" placeholder="终端标识，如 macbook" class="h-8 text-xs" />
+              <Input v-model="newNodeName" :placeholder="t('bridge.nodePlaceholder')" class="h-8 text-xs" />
               <Button type="submit" size="sm" class="h-8 text-xs shrink-0" :disabled="!newNodeName.trim()">
-                生成命令
+                {{ t('bridge.generateCmd') }}
               </Button>
             </form>
             <div v-else class="space-y-2">
@@ -345,7 +345,7 @@ onUnmounted(() => {
                 <Button variant="secondary" size="sm" class="h-7 text-xs gap-1" @click="copyPairCommand">
                   <Check v-if="copiedPair" class="w-3 h-3 text-emerald-400" />
                   <Copy v-else class="w-3 h-3" />
-                  {{ copiedPair ? '已复制' : '复制配对命令' }}
+                  {{ copiedPair ? t('bridge.copied') : t('bridge.copyPairCmd') }}
                 </Button>
                 <button
                   type="button"
@@ -355,7 +355,7 @@ onUnmounted(() => {
                     showAddForm = false
                   "
                 >
-                  收起
+                  {{ t('bridge.collapse') }}
                 </button>
               </div>
             </div>
@@ -364,7 +364,7 @@ onUnmounted(() => {
 
           <!-- Connected Bridge Nodes (Clean 1-row cards, zero driver clutter) -->
           <div v-if="nodes.length === 0" class="py-6 text-center text-zinc-500">
-            暂无已配对 Bridge 节点
+            {{ t('bridge.emptyNodes') }}
           </div>
 
           <div v-else class="space-y-2 max-h-64 overflow-y-auto">
@@ -400,7 +400,7 @@ onUnmounted(() => {
                 <button
                   v-if="node.status === 'online'"
                   type="button"
-                  title="重扫 Agent"
+                  :title="t('bridge.rescanAgents')"
                   class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
                   @click="refreshNodeProbe(node.id)"
                 >
@@ -408,7 +408,7 @@ onUnmounted(() => {
                 </button>
                 <button
                   type="button"
-                  title="解绑"
+                  :title="t('bridge.unbind')"
                   class="p-1.5 rounded text-zinc-500 hover:text-red-400 hover:bg-red-950/30 transition-colors"
                   @click="removeNode(node.id)"
                 >

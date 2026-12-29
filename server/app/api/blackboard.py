@@ -52,6 +52,29 @@ class UpdateTaskRequest(BaseModel):
     assignee_agent_id: str | None = None
 
 
+class UploadAttachmentRequest(BaseModel):
+    device_id: str = Field(min_length=1, max_length=64)
+    working_dir: str = Field(min_length=1, max_length=512)
+    filename: str = Field(default="clipboard.png", max_length=256)
+    content_base64: str = Field(min_length=1, max_length=16_000_000)
+
+
+async def _ensure_workspace_device_bound(db: AsyncSession, workspace_id: str, device_id: str) -> None:
+    agent = (
+        await db.execute(
+            select(AgentProfile)
+            .where(
+                AgentProfile.workspace_id == workspace_id,
+                AgentProfile.device_id == device_id,
+                AgentProfile.deleted_at.is_(None),
+            )
+            .limit(1)
+        )
+    ).scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Device is not bound to this workspace")
+
+
 @router.get("/workspaces/{workspace_id}/blackboard")
 async def get_blackboard(
     workspace_id: str,
@@ -339,17 +362,7 @@ async def browse_device_files(
     _ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = (
-        await db.execute(
-            select(AgentProfile).where(
-                AgentProfile.workspace_id == workspace_id,
-                AgentProfile.device_id == device_id,
-                AgentProfile.deleted_at.is_(None),
-            ).limit(1)
-        )
-    ).scalar_one_or_none()
-    if not agent:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Device is not bound to this workspace")
+    await _ensure_workspace_device_bound(db, workspace_id, device_id)
     try:
         res = await bridge_hub.call_rpc(device_id, "fs.list", {"path": path})
     except RuntimeError as exc:
@@ -367,21 +380,74 @@ async def read_device_file(
     _ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    agent = (
-        await db.execute(
-            select(AgentProfile).where(
-                AgentProfile.workspace_id == workspace_id,
-                AgentProfile.device_id == device_id,
-                AgentProfile.deleted_at.is_(None),
-            ).limit(1)
-        )
-    ).scalar_one_or_none()
-    if not agent:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Device is not bound to this workspace")
+    await _ensure_workspace_device_bound(db, workspace_id, device_id)
     try:
         res = await bridge_hub.call_rpc(device_id, "fs.read", {"path": path})
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     if not res.get("ok"):
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error") or "Failed to read file")
+    return res["result"]
+
+
+@router.post("/workspaces/{workspace_id}/attachments", status_code=status.HTTP_201_CREATED)
+async def upload_workspace_attachment(
+    workspace_id: str,
+    payload: UploadAttachmentRequest,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    await _ensure_workspace_device_bound(db, workspace_id, payload.device_id)
+    try:
+        res = await bridge_hub.call_rpc(
+            payload.device_id,
+            "fs.write_attachment",
+            {
+                "working_dir": payload.working_dir,
+                "filename": payload.filename,
+                "content_base64": payload.content_base64,
+            },
+            timeout=15.0,
+        )
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if not res.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error") or "Failed to upload attachment")
+    return res["result"]
+
+
+@router.get("/workspaces/{workspace_id}/git-status")
+async def get_device_git_status(
+    workspace_id: str,
+    device_id: str = Query(...),
+    path: str = Query(...),
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    await _ensure_workspace_device_bound(db, workspace_id, device_id)
+    try:
+        res = await bridge_hub.call_rpc(device_id, "fs.git_status", {"path": path}, timeout=10.0)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if not res.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error") or "Failed to read git status")
+    return res["result"]
+
+
+@router.get("/workspaces/{workspace_id}/git-diff")
+async def get_device_git_diff(
+    workspace_id: str,
+    device_id: str = Query(...),
+    path: str = Query(...),
+    file: str = Query(default=""),
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    await _ensure_workspace_device_bound(db, workspace_id, device_id)
+    try:
+        res = await bridge_hub.call_rpc(device_id, "fs.git_diff", {"path": path, "file": file}, timeout=12.0)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    if not res.get("ok"):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=res.get("error") or "Failed to read git diff")
     return res["result"]

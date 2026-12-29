@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import * as THREE from 'three'
 import { Text } from 'troika-three-text'
 import { Minus, Plus, RotateCcw } from 'lucide-vue-next'
@@ -17,6 +18,7 @@ export interface WorkspaceAgentItem {
   driver_id: string | null
   model: string
   working_dir: string
+  permission_mode?: string
   device_id: string | null
   device_online: boolean
   is_coordinator: boolean
@@ -56,6 +58,8 @@ const emit = defineEmits<{
   (e: 'corridor-click', corridor: WorkspaceCorridorItem): void
   (e: 'blackboard-click'): void
 }>()
+
+const { t, locale } = useI18n()
 
 const AXIAL_DIRS: [number, number][] = [
   [1, 0],
@@ -785,7 +789,14 @@ function rebuildScene() {
     ),
   )
   bbGroup.add(
-    acquireBillboardLabel('__blackboard__', usedLabelKeys, '黑板', 0xfbbf24, 0.46, 0.185),
+    acquireBillboardLabel(
+      '__blackboard__',
+      usedLabelKeys,
+      t('workspace.blackboard'),
+      0xfbbf24,
+      0.46,
+      0.185,
+    ),
   )
   worldGroup.add(bbGroup)
 
@@ -907,7 +918,7 @@ function rebuildScene() {
       acquireBillboardLabel(
         hexTag,
         usedLabelKeys,
-        corridor.label || '过道',
+        corridor.label || t('workspace.corridor'),
         isSelected || isHovered ? 0xfef3c7 : 0xfbbf24,
         0.34,
         0.15,
@@ -1253,6 +1264,7 @@ watch(
     props.selectedSlot,
     props.selectedCorridorId,
     hoveredId.value,
+    locale.value,
   ],
   () => rebuildScene(),
   { deep: true, immediate: true },
@@ -1317,9 +1329,21 @@ function triggerSpawnEffect(agentId: string) {
   const { x, y: z } = axialToWorld(agent.hex_q, agent.hex_r)
   spawnStartTimes.set(agentId, elapsed)
 
+  // Dynamically frame camera height & pull-back so foreground hex labels never clip
+  let maxRadius = Math.hypot(x, z)
+  for (const ag of props.agents) {
+    const pos = axialToWorld(ag.hex_q, ag.hex_r)
+    maxRadius = Math.max(maxRadius, Math.hypot(pos.x, pos.y))
+  }
+  for (const c of props.corridors || []) {
+    const pos = axialToWorld(c.hex_q, c.hex_r)
+    maxRadius = Math.max(maxRadius, Math.hypot(pos.x, pos.y))
+  }
+  const camY = Math.min(11.5, Math.max(7.2, 5.2 + maxRadius * 0.72))
+  const pullZ = Math.min(14.5, Math.max(9.2, 6.4 + maxRadius * 1.05))
   orbitControls.animateToView(
-    [x * 0.45, 6.1, z * 0.45 + 7.6],
-    [x * 0.62, 0.25, z * 0.62],
+    [x * 0.36, camY, z * 0.36 + pullZ],
+    [x * 0.38, 0.15, z * 0.38 + 0.35],
   )
 
   const fxRoot = new THREE.Group()
@@ -1496,7 +1520,7 @@ onUnmounted(() => {
 <template>
   <div ref="containerRef" class="w-full h-full min-h-[420px] bg-[#0a0a0b] overflow-hidden relative select-none">
     <div
-      class="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950/85 backdrop-blur p-0.5"
+      class="absolute top-3.5 right-3.5 z-10 flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950/85 backdrop-blur p-0.5"
       @pointerdown.stop
       @pointermove.stop
       @click.stop
@@ -1504,7 +1528,7 @@ onUnmounted(() => {
     >
       <button
         type="button"
-        title="放大"
+        :title="t('workspace.zoomIn')"
         class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
         @click="orbitControls.zoomIn()"
       >
@@ -1512,7 +1536,7 @@ onUnmounted(() => {
       </button>
       <button
         type="button"
-        title="缩小"
+        :title="t('workspace.zoomOut')"
         class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
         @click="orbitControls.zoomOut()"
       >
@@ -1520,7 +1544,7 @@ onUnmounted(() => {
       </button>
       <button
         type="button"
-        title="视角复位"
+        :title="t('workspace.resetView')"
         class="p-1.5 rounded text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors"
         @click="orbitControls.resetView()"
       >

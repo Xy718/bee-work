@@ -5,8 +5,6 @@ import json
 from bee_bridge.config import BridgeConfig
 from bee_bridge.drivers.base import CapabilityDescriptor, TurnRequest, TurnStreamEvent
 from bee_bridge.drivers.cli_stream import CliDriverSpec, CliStreamDriver
-from bee_bridge.drivers.external_worker import ExternalWorkerDriver
-from bee_bridge.drivers.local_rpc import LocalRpcDriver
 from bee_bridge.providers.base import ProviderProfile
 from bee_bridge.session_store import CodexJsonlSessionAdapter
 
@@ -26,6 +24,12 @@ def _build_codex_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]
 
     if req.external_session_id:
         args = [exe, "exec", "resume", req.external_session_id, "--json", "--skip-git-repo-check"]
+        if req.permission_mode == "bypassPermissions":
+            args.append("--dangerously-bypass-approvals-and-sandbox")
+        elif req.permission_mode == "plan":
+            args.extend(["-c", 'sandbox_mode="read-only"'])
+        elif req.permission_mode == "acceptEdits":
+            args.extend(["-c", 'sandbox_mode="workspace-write"'])
         if req.model:
             args.extend(["-m", req.model])
         args.append("-")
@@ -34,6 +38,10 @@ def _build_codex_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]
     args = [exe, "exec", "--json", "--skip-git-repo-check"]
     if req.permission_mode == "bypassPermissions":
         args.append("--dangerously-bypass-approvals-and-sandbox")
+    elif req.permission_mode == "plan":
+        args.extend(["-s", "read-only"])
+    elif req.permission_mode == "acceptEdits":
+        args.extend(["-s", "workspace-write", "--approve-for-me"])
     if req.model:
         args.extend(["-m", req.model])
     args.append("-")
@@ -136,18 +144,10 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         config,
     )
-    rpc_driver = LocalRpcDriver(
-        driver_id="codex.local_rpc",
-        config_endpoint_key="codex",
-        desktop_app_paths=["/Applications/Codex.app"],
-        models=CODEX_MODELS,
-        config=config,
-    )
-    ext_driver = ExternalWorkerDriver(driver_id="codex.external", provider_id="codex")
     return ProviderProfile(
         provider_id="codex",
         display_name="Codex",
-        description="OpenAI Codex CLI / App",
+        description="OpenAI Codex CLI",
         skill_dir_rel=".agents/skills",
         global_skill_dirs=["~/.codex/skills", "~/.agents/skills"],
         resume_cmd_template="codex resume {session_id}",
@@ -171,5 +171,5 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         cli_auth_cmd="codex",
         session_adapter=CodexJsonlSessionAdapter(),
-        drivers=[cli_driver, rpc_driver, ext_driver],
+        drivers=[cli_driver],
     )

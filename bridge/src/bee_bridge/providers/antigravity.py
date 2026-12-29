@@ -5,9 +5,6 @@ import json
 from bee_bridge.config import BridgeConfig
 from bee_bridge.drivers.base import CapabilityDescriptor, TurnRequest, TurnStreamEvent
 from bee_bridge.drivers.cli_stream import CliDriverSpec, CliStreamDriver
-from bee_bridge.drivers.external_worker import ExternalWorkerDriver
-from bee_bridge.drivers.local_rpc import LocalRpcDriver
-from bee_bridge.drivers.sdk_host import SdkHostDriver
 from bee_bridge.providers.base import ProviderProfile
 from bee_bridge.session_store import AntigravityBrainSessionAdapter
 
@@ -20,11 +17,16 @@ ANTIGRAVITY_MODELS = [
 
 def _build_agy_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]:
     prompt_text = req.prompt
+    if req.permission_mode == "plan":
+        prompt_text = (
+            "[Execution Mode: Read-Only Plan. Analyze, inspect, and output a concrete plan without modifying files or running destructive commands.]\n\n"
+            + prompt_text
+        )
     if req.system_prompt and not req.external_session_id:
-        prompt_text = f"[System Instructions]\n{req.system_prompt}\n\n[User Request]\n{req.prompt}"
+        prompt_text = f"[System Instructions]\n{req.system_prompt}\n\n[User Request]\n{prompt_text}"
 
     args = [exe, "-p", prompt_text, "--output-format", "stream-json"]
-    if req.permission_mode == "bypassPermissions":
+    if req.permission_mode in ("bypassPermissions", "acceptEdits"):
         args.append("--dangerously-skip-permissions")
     if req.external_session_id:
         args.extend(["--conversation", req.external_session_id])
@@ -150,24 +152,10 @@ def build_antigravity_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         config,
     )
-    sdk_driver = SdkHostDriver(
-        driver_id="antigravity.sdk",
-        module_name="google.antigravity",
-        models=ANTIGRAVITY_MODELS,
-    )
-    rpc_driver = LocalRpcDriver(
-        driver_id="antigravity.local_rpc",
-        endpoint_env_var="ANTIGRAVITY_LS_ADDRESS",
-        config_endpoint_key="antigravity",
-        desktop_app_paths=["/Applications/Antigravity.app"],
-        models=ANTIGRAVITY_MODELS,
-        config=config,
-    )
-    ext_driver = ExternalWorkerDriver(driver_id="antigravity.external", provider_id="antigravity")
     return ProviderProfile(
         provider_id="antigravity",
         display_name="Antigravity",
-        description="Google Antigravity (CLI / SDK / Local App / External)",
+        description="Google Antigravity CLI",
         skill_dir_rel=".agents/skills",
         global_skill_dirs=[
             "~/.gemini/config/skills",
@@ -185,5 +173,5 @@ def build_antigravity_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         cli_auth_cmd="agy",
         session_adapter=AntigravityBrainSessionAdapter(),
-        drivers=[cli_driver, sdk_driver, rpc_driver, ext_driver],
+        drivers=[cli_driver],
     )

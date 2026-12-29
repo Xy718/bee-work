@@ -5,14 +5,16 @@ import { useI18n } from 'vue-i18n'
 import {
   ArrowRight,
   Crosshair,
+  FolderPlus,
   Hexagon,
   Layers,
   LayoutList,
   Maximize2,
+  Monitor,
   Plus,
   Trash2,
 } from 'lucide-vue-next'
-import { api } from '@/services/api'
+import { api, extractApiError } from '@/services/api'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
 import HiveShaft3D, {
@@ -30,6 +32,12 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+} from '@/components/ui/select'
 
 interface WorkspaceSummary extends HiveWorkspaceFloor {
   created_at?: string | null
@@ -42,12 +50,21 @@ interface TemplateItem {
   name: string
   description: string
   category: string
+  agents_spec?: Array<{ slug: string; display_name: string; provider_id: string }>
 }
 
-const { t } = useI18n()
+interface BridgeDeviceOption {
+  id: string
+  name: string
+  status: string
+  allowed_roots: string[]
+}
+
+const { t, te } = useI18n()
 const router = useRouter()
 const workspaces = ref<WorkspaceSummary[]>([])
 const templates = ref<TemplateItem[]>([])
+const devices = ref<BridgeDeviceOption[]>([])
 const selectedWorkspaceId = ref<string | null>(null)
 const viewMode = ref<'3d' | 'list'>('3d')
 const cameraMode = ref<'overview' | 'floor'>('overview')
@@ -60,8 +77,15 @@ const newSlugSuffix = ref(generateSafeSuffix(6))
 const newSlugManual = ref(false)
 const newDesc = ref('')
 const selectedTemplate = ref('')
+const selectedTemplateDeviceId = ref('')
 const errorMsg = ref('')
 const confirmDeleteId = ref<string | null>(null)
+
+const onlineDevices = computed(() => devices.value.filter((d) => d.status === 'online'))
+
+const selectedTemplateDevice = computed(
+  () => onlineDevices.value.find((d) => d.id === selectedTemplateDeviceId.value) || onlineDevices.value[0] || null,
+)
 
 const selectedIndex = computed(() => {
   if (!selectedWorkspaceId.value) return -1
@@ -79,10 +103,28 @@ const totalStations = computed(() =>
 
 const nextFloorCode = computed(() => floorCode(workspaces.value.length))
 
+function templateTitle(tpl: TemplateItem): string {
+  const key = `templates.${tpl.slug}.name`
+  return te(key) ? t(key) : tpl.name
+}
+
+function templateDescription(tpl: TemplateItem): string {
+  const key = `templates.${tpl.slug}.description`
+  return te(key) ? t(key) : tpl.description
+}
+
+function selectTemplateOption(tplSlug: string, tpl?: TemplateItem) {
+  selectedTemplate.value = tplSlug
+  if (tpl && !newName.value.trim()) {
+    newName.value = templateTitle(tpl)
+  }
+}
+
 async function loadData() {
-  const [wsResp, tplResp] = await Promise.all([
+  const [wsResp, tplResp, devResp] = await Promise.all([
     api.get('/workspaces'),
     api.get('/workspace-templates').catch(() => ({ data: { items: [] } })),
+    api.get('/devices').catch(() => ({ data: { items: [] } })),
   ])
   const rawItems: WorkspaceSummary[] = wsResp.data.items || []
   rawItems.sort((a, b) => {
@@ -92,6 +134,11 @@ async function loadData() {
   })
   workspaces.value = rawItems
   templates.value = tplResp.data.items || []
+  devices.value = devResp.data.items || []
+
+  if (!selectedTemplateDeviceId.value && onlineDevices.value.length > 0) {
+    selectedTemplateDeviceId.value = onlineDevices.value[0].id
+  }
 
   if (rawItems.length === 0) {
     selectedWorkspaceId.value = null
@@ -128,6 +175,12 @@ const fullNewWorkspaceSlug = computed(() =>
   newSlugBase.value ? `${newSlugBase.value}-${newSlugSuffix.value}` : '',
 )
 
+const templatePreviewRoot = computed(() => {
+  const dev = selectedTemplateDevice.value
+  const root = dev?.allowed_roots?.[0] || ''
+  return root.replace(/\/+$/, '')
+})
+
 watch(newName, (val) => {
   if (!newSlugManual.value) {
     newSlugBase.value = toDnsSlug(val, 24)
@@ -141,6 +194,8 @@ watch(createOpen, (open) => {
     newSlugSuffix.value = generateSafeSuffix(6)
     newSlugManual.value = false
     newDesc.value = ''
+    selectedTemplate.value = ''
+    selectedTemplateDeviceId.value = onlineDevices.value[0]?.id || ''
     errorMsg.value = ''
   }
 })
@@ -153,10 +208,14 @@ async function createWorkspace() {
   try {
     let createdId = ''
     if (selectedTemplate.value) {
+      const dev = selectedTemplateDevice.value
       const { data } = await api.post('/workspaces/from-template', {
         template_slug: selectedTemplate.value,
         name: newName.value,
         slug,
+        device_id: dev?.id || null,
+        working_dir: dev?.allowed_roots?.[0] || '',
+        auto_create_subdirs: true,
       })
       createdId = data.id
     } else {
@@ -171,8 +230,7 @@ async function createWorkspace() {
     selectedTemplate.value = ''
     await router.push(`/workspaces/${createdId}`)
   } catch (err: unknown) {
-    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    errorMsg.value = msg || '创建失败'
+    errorMsg.value = extractApiError(err, t('home.createFailed'))
   }
 }
 
@@ -238,18 +296,18 @@ onUnmounted(() => {
       class="w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-950/95 flex flex-col z-20"
     >
       <!-- Compact Header -->
-      <div class="h-11 px-3.5 border-b border-zinc-800/80 flex items-center justify-between">
-        <div class="flex items-center gap-2">
-          <span class="text-xs font-semibold tracking-wide text-zinc-100">地下蜂巢</span>
+      <div class="h-11 px-3.5 border-b border-zinc-800/80 flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 min-w-0 whitespace-nowrap">
+          <span class="text-xs font-semibold tracking-wide text-zinc-100">{{ t('home.undergroundHive') }}</span>
           <span class="text-[11px] font-mono text-zinc-500">
-            {{ workspaces.length }}层 / {{ totalStations }}工位
+            {{ t('home.floorStationSummary', { floors: workspaces.length, stations: totalStations }) }}
           </span>
         </div>
 
         <div class="flex items-center gap-1">
           <button
             type="button"
-            title="全景纵剖"
+            :title="t('home.overviewCutaway')"
             class="p-1.5 rounded transition-colors"
             :class="
               viewMode === '3d' && cameraMode === 'overview'
@@ -265,7 +323,7 @@ onUnmounted(() => {
           </button>
           <button
             type="button"
-            :title="viewMode === '3d' ? '列表视图' : '3D 竖井'"
+            :title="viewMode === '3d' ? t('home.listView') : t('home.shaftView')"
             class="p-1.5 rounded transition-colors"
             :class="
               viewMode === 'list'
@@ -291,7 +349,7 @@ onUnmounted(() => {
             switchToOverview()
           "
         >
-          <span class="text-zinc-300">地表井口</span>
+          <span class="text-zinc-300">{{ t('home.surfacePortal') }}</span>
           <span class="text-[10px] font-mono text-zinc-500">00M</span>
         </button>
 
@@ -337,7 +395,7 @@ onUnmounted(() => {
                 <span class="text-[10px] font-mono text-zinc-500">{{ ws.agents.length }}</span>
                 <button
                   type="button"
-                  title="进入"
+                  :title="t('home.enter')"
                   class="p-1 rounded text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors"
                   @click.stop="enterWorkspace(ws.id)"
                 >
@@ -357,7 +415,7 @@ onUnmounted(() => {
           @click="createOpen = true"
         >
           <Plus class="w-3.5 h-3.5" />
-          新建楼层 ({{ nextFloorCode }})
+          {{ t('home.newFloor', { code: nextFloorCode }) }}
         </Button>
       </div>
     </aside>
@@ -384,10 +442,10 @@ onUnmounted(() => {
             class="pointer-events-auto rounded-lg border border-zinc-800 bg-zinc-950/90 backdrop-blur p-6 text-center space-y-3"
           >
             <Hexagon class="w-8 h-8 text-amber-500 mx-auto stroke-[1.5]" />
-            <div class="text-sm font-medium text-zinc-200">暂无地下工作层</div>
+            <div class="text-sm font-medium text-zinc-200">{{ t('home.emptyFloors') }}</div>
             <Button size="sm" class="h-8 text-xs gap-1.5" @click="createOpen = true">
               <Plus class="w-3.5 h-3.5" />
-              新建 B1 楼层
+              {{ t('home.newB1Floor') }}
             </Button>
           </div>
         </div>
@@ -417,7 +475,7 @@ onUnmounted(() => {
 
             <button
               type="button"
-              title="聚焦该层"
+              :title="t('home.focusFloor')"
               class="p-1.5 rounded border border-zinc-800 bg-zinc-900 hover:border-zinc-700 text-zinc-400 hover:text-amber-400 transition-colors shrink-0"
               @click="selectAndFocusFloor(selectedWorkspace.id, selectedIndex)"
             >
@@ -432,7 +490,7 @@ onUnmounted(() => {
           <!-- Compact Agent List -->
           <div class="space-y-1.5 pt-1 border-t border-zinc-800/80">
             <div class="flex items-center justify-between text-[11px] text-zinc-500">
-              <span>工位</span>
+              <span>{{ t('home.stations') }}</span>
               <span class="font-mono">{{ selectedWorkspace.agents.length }}</span>
             </div>
 
@@ -440,7 +498,7 @@ onUnmounted(() => {
               v-if="selectedWorkspace.agents.length === 0"
               class="text-xs text-zinc-500 py-1"
             >
-              暂无工位
+              {{ t('home.noStations') }}
             </div>
 
             <div v-else class="max-h-40 overflow-y-auto space-y-1">
@@ -473,7 +531,7 @@ onUnmounted(() => {
                   class="h-7 px-2 text-xs"
                   @click="removeWorkspace(selectedWorkspace.id)"
                 >
-                  确认
+                  {{ t('common.confirm') }}
                 </Button>
                 <Button
                   variant="ghost"
@@ -481,14 +539,14 @@ onUnmounted(() => {
                   class="h-7 px-2 text-xs text-zinc-400"
                   @click="confirmDeleteId = null"
                 >
-                  取消
+                  {{ t('common.cancel') }}
                 </Button>
               </div>
             </template>
             <button
               v-else
               type="button"
-              title="删除楼层"
+              :title="t('home.deleteFloor')"
               class="p-1.5 rounded text-zinc-500 hover:text-red-400 hover:bg-red-950/30 transition-colors"
               @click="confirmDeleteId = selectedWorkspace.id"
             >
@@ -500,7 +558,7 @@ onUnmounted(() => {
               class="h-7 px-3 text-xs gap-1.5"
               @click="enterWorkspace(selectedWorkspace.id)"
             >
-              进入 {{ floorCode(selectedIndex) }}
+              {{ t('home.enterFloor', { code: floorCode(selectedIndex) }) }}
               <ArrowRight class="w-3.5 h-3.5" />
             </Button>
           </div>
@@ -543,7 +601,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                title="删除"
+                :title="t('common.delete')"
                 class="p-2 rounded text-zinc-500 hover:text-red-400 hover:bg-red-950/30 transition-colors"
                 @click="removeWorkspace(ws.id)"
               >
@@ -554,7 +612,7 @@ onUnmounted(() => {
                 class="h-8 text-xs gap-1.5"
                 @click="enterWorkspace(ws.id)"
               >
-                进入
+                {{ t('home.enter') }}
                 <ArrowRight class="w-3.5 h-3.5" />
               </Button>
             </div>
@@ -565,24 +623,24 @@ onUnmounted(() => {
 
     <!-- Create Floor Dialog -->
     <Dialog v-model:open="createOpen">
-      <DialogContent class="sm:max-w-md">
+      <DialogContent class="sm:max-w-lg max-h-[88vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>新建楼层 ({{ nextFloorCode }})</DialogTitle>
+          <DialogTitle>{{ t('home.newFloor', { code: nextFloorCode }) }}</DialogTitle>
         </DialogHeader>
-        <div class="space-y-3.5 py-1">
+        <div class="space-y-3.5 py-1 overflow-y-auto pr-1">
           <div class="space-y-1.5">
-            <Label class="text-xs">名称</Label>
-            <Input v-model="newName" placeholder="核心研发室" />
+            <Label class="text-xs">{{ t('home.floorName') }}</Label>
+            <Input v-model="newName" :placeholder="t('home.floorNamePlaceholder')" />
           </div>
           <div class="space-y-1.5">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <Label class="text-xs">标识 (Slug)</Label>
+                <Label class="text-xs">{{ t('home.slugLabel') }}</Label>
                 <span
                   v-if="newSlugBase && !newSlugManual"
                   class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
                 >
-                  自动生成
+                  {{ t('common.autoGenerated') }}
                 </span>
               </div>
               <button
@@ -594,13 +652,13 @@ onUnmounted(() => {
                   newSlugBase = toDnsSlug(newName, 24)
                 "
               >
-                恢复自动生成
+                {{ t('common.restoreAuto') }}
               </button>
             </div>
             <div class="flex items-center">
               <Input
                 v-model="newSlugBase"
-                placeholder="he-xin-yan-fa-shi"
+                :placeholder="t('home.slugPlaceholder')"
                 class="font-mono text-xs rounded-r-none flex-1"
                 :class="newSlugBase && !newSlugValid ? 'border-destructive' : ''"
                 @input="newSlugManual = true"
@@ -610,43 +668,107 @@ onUnmounted(() => {
               </span>
             </div>
             <p v-if="newSlugBase && !newSlugValid" class="text-[11px] text-destructive">
-              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+              {{ t('common.slugRuleError') }}
             </p>
           </div>
           <div v-if="templates.length" class="space-y-1.5">
-            <Label class="text-xs">模板</Label>
+            <Label class="text-xs">{{ t('home.templateLabel') }}</Label>
             <div class="grid gap-1.5">
               <button
                 type="button"
-                class="text-left px-3 py-2 rounded-md border text-xs transition-colors"
+                class="text-left px-3 py-2 rounded-md border text-xs transition-colors space-y-0.5"
                 :class="
                   selectedTemplate === ''
-                    ? 'border-amber-500/60 bg-amber-500/10 text-amber-300'
+                    ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
                     : 'border-zinc-800 hover:bg-zinc-900 text-zinc-300'
                 "
-                @click="selectedTemplate = ''"
+                @click="selectTemplateOption('')"
               >
-                空白楼层
+                <div class="font-medium">{{ t('templates.blank.name') }}</div>
+                <div class="text-[11px] text-zinc-500">{{ t('templates.blank.description') }}</div>
               </button>
               <button
                 v-for="tpl in templates"
                 :key="tpl.id"
                 type="button"
-                class="text-left px-3 py-2 rounded-md border text-xs transition-colors"
+                class="text-left px-3 py-2 rounded-md border text-xs transition-colors space-y-1"
                 :class="
                   selectedTemplate === tpl.slug
                     ? 'border-amber-500/60 bg-amber-500/10 text-amber-200'
                     : 'border-zinc-800 hover:bg-zinc-900 text-zinc-300'
                 "
-                @click="selectedTemplate = tpl.slug"
+                @click="selectTemplateOption(tpl.slug, tpl)"
               >
-                <div class="font-medium">{{ tpl.name }}</div>
+                <div class="flex items-center justify-between gap-2">
+                  <span class="font-medium">{{ templateTitle(tpl) }}</span>
+                  <div v-if="tpl.agents_spec?.length" class="flex items-center gap-1 shrink-0">
+                    <span
+                      v-for="sp in tpl.agents_spec"
+                      :key="sp.slug"
+                      class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300"
+                    >
+                      <ProviderGlyph :provider-id="sp.provider_id" class="w-2.5 h-2.5" />
+                      {{ sp.slug }}
+                    </span>
+                  </div>
+                </div>
+                <div class="text-[11px] text-zinc-400 leading-snug">
+                  {{ templateDescription(tpl) }}
+                </div>
               </button>
             </div>
           </div>
+
+          <!-- Template Live Device & Auto-Subdirectory Provisioning Preview -->
+          <div v-if="selectedTemplate" class="space-y-1.5 rounded-md border border-zinc-800 bg-zinc-900/50 p-2.5">
+            <Label class="text-xs text-zinc-300">{{ t('home.templateDeviceLabel') }}</Label>
+            <template v-if="onlineDevices.length > 0">
+              <Select v-model="selectedTemplateDeviceId">
+                <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-950 border-zinc-800 px-2.5">
+                  <div v-if="selectedTemplateDevice" class="flex items-center gap-2 min-w-0">
+                    <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                    <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <span class="truncate font-mono text-zinc-100">{{ selectedTemplateDevice.name }}</span>
+                  </div>
+                </SelectTrigger>
+                <SelectContent class="bg-zinc-950 border-zinc-800">
+                  <SelectItem
+                    v-for="dev in onlineDevices"
+                    :key="dev.id"
+                    :value="dev.id"
+                    class="text-xs"
+                  >
+                    <span class="inline-flex items-center gap-2">
+                      <span class="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                      <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      <span class="font-mono">{{ dev.name }}</span>
+                    </span>
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+              <div
+                v-if="templatePreviewRoot"
+                class="flex items-center gap-1.5 text-[11px] font-mono text-amber-300/90 pt-0.5 truncate"
+              >
+                <FolderPlus class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span class="truncate">
+                  {{
+                    t('home.templateSubdirPreview', {
+                      root: templatePreviewRoot,
+                      slug: fullNewWorkspaceSlug || `sector-${newSlugSuffix}`,
+                    })
+                  }}
+                </span>
+              </div>
+            </template>
+            <div v-else class="text-[11px] text-zinc-500">
+              {{ t('home.templateNoOnlineDevice') }}
+            </div>
+          </div>
+
           <div v-if="!selectedTemplate" class="space-y-1.5">
-            <Label class="text-xs">备注（可选）</Label>
-            <Input v-model="newDesc" placeholder="楼层职责简述" />
+            <Label class="text-xs">{{ t('home.notesLabel') }}</Label>
+            <Input v-model="newDesc" :placeholder="t('home.notesPlaceholder')" />
           </div>
           <p v-if="errorMsg" class="text-xs text-destructive">{{ errorMsg }}</p>
         </div>

@@ -5,8 +5,6 @@ import json
 from bee_bridge.config import BridgeConfig
 from bee_bridge.drivers.base import CapabilityDescriptor, TurnRequest, TurnStreamEvent
 from bee_bridge.drivers.cli_stream import CliDriverSpec, CliStreamDriver
-from bee_bridge.drivers.external_worker import ExternalWorkerDriver
-from bee_bridge.drivers.local_rpc import LocalRpcDriver
 from bee_bridge.providers.base import ProviderProfile
 from bee_bridge.session_store import ClaudeJsonlSessionAdapter
 
@@ -160,18 +158,10 @@ def build_claude_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         config,
     )
-    rpc_driver = LocalRpcDriver(
-        driver_id="claude.local_rpc",
-        config_endpoint_key="claude",
-        desktop_app_paths=["/Applications/Claude.app"],
-        models=CLAUDE_MODELS,
-        config=config,
-    )
-    ext_driver = ExternalWorkerDriver(driver_id="claude.external", provider_id="claude")
     return ProviderProfile(
         provider_id="claude",
         display_name="Claude",
-        description="Anthropic Claude Code / Desktop",
+        description="Anthropic Claude Code CLI",
         skill_dir_rel=".claude/skills",
         global_skill_dirs=["~/.claude/skills"],
         resume_cmd_template="claude --resume {session_id}",
@@ -188,5 +178,5 @@ def build_claude_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         cli_auth_cmd="claude",
         session_adapter=ClaudeJsonlSessionAdapter(),
-        drivers=[cli_driver, rpc_driver, ext_driver],
+        drivers=[cli_driver],
     )

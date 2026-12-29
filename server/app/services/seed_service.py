@@ -7,31 +7,71 @@ from app.models.base import utc_now
 from app.models.skill import Skill
 from app.models.workspace import WorkspaceTemplate
 
-BUILTIN_SKILLS = [
-    {
-        "slug": "code-review",
-        "name": "代码审查规范",
-        "description": "针对变更 Diff 进行安全性、边界条件与可维护性审查",
-        "category": "engineering",
-        "content_md": "---\nname: code-review\ndescription: Review diffs for correctness, security, and maintainability\n---\n\n# Code Review Guidelines\n- Check edge cases, error handling, and input validation.\n- Verify tests cover new behavior.\n- Report concrete file paths and line numbers.\n",
-    },
-    {
-        "slug": "test-driven-fix",
-        "name": "测试驱动修复",
-        "description": "先复现问题并补齐回归测试，再修复根因并验证全量通过",
-        "category": "engineering",
-        "content_md": "---\nname: test-driven-fix\ndescription: Reproduce bugs with a failing test before fixing\n---\n\n# Test-Driven Fix\n1. Write or run a minimal test reproducing the bug.\n2. Fix the root cause cleanly.\n3. Re-run the full relevant test suite.\n",
-    },
-    {
-        "slug": "daily-digest",
-        "name": "工作区巡检摘要",
-        "description": "汇总工作区当前黑板目标、任务进度与阻塞项",
-        "category": "operations",
-        "content_md": "---\nname: daily-digest\ndescription: Summarize workspace objectives, tasks, and blockers\n---\n\n# Daily Digest\nSummarize completed tasks, active risks, and next concrete actions.\n",
-    },
-]
-
 BUILTIN_TEMPLATES = [
+    {
+        "slug": "foreign-trade-b2b",
+        "name": "海外小B外贸业务组",
+        "description": "面向跨境小B批发与定制订单：询盘分级、FOB/CIF/DDP 阶梯核价、PI 单据审查与多触点海外买家跟进",
+        "category": "commerce",
+        "blackboard_seed": (
+            "# 海外小B外贸协同台\n\n"
+            "## 报价与条款红线\n"
+            "- 贸易术语：默认报 FOB 港口价；买家要求到门时同步核算 CIF 与 DDP 含税专线方案\n"
+            "- 付款条件：常规批发单 30% T/T 预付 + 70% 发货前付清；首单样品单 100% 前 T/T\n"
+            "- 锁价周期：报价默认有效期 15 个自然日，汇率波动超 2% 重新核价\n\n"
+            "## 询盘推进 SOP\n"
+            "- [ ] 买家画像核验：官网与社媒域名、目标市场渠道（独立站 / Amazon / 线下批发商）、预估年采购规模\n"
+            "- [ ] 阶梯报价核算：按 MOQ / 500 pcs / 2000 pcs 输出阶梯单价、外箱材积（CBM）、毛净重与生产交期\n"
+            "- [ ] 合规与单据：核对目标市场认证（CE / FCC / RoHS / REACH）、HS Code 与形式发票（PI）条款\n"
+            "- [ ] 多触点跟进：报价后 24h 确认收悉、72h 同步实拍与测试参数、7d 跟进寄样与试单意向\n"
+        ),
+        "agents_spec": [
+            {
+                "slug": "trade-lead",
+                "display_name": "外贸业务主管",
+                "role_title": "B2B Sales Lead",
+                "provider_id": "claude",
+                "is_coordinator": True,
+                "hex_q": 1,
+                "hex_r": 0,
+                "system_prompt": (
+                    "你担任海外小B外贸业务主管，统筹跨境询盘（RFQ）分级、买家背景研判、谈判策略与付款条款把关。"
+                    "收到买家询盘或业务诉求时：先拆解目标国家、渠道形态与核心痛点（交期、MOQ、OEM 贴牌或合规认证）；"
+                    "涉及 BOM 成本、外箱材积与阶梯报价核算时使用 delegate:sourcing-quoter 委派；"
+                    "涉及英文开发信、专业报价回复或 WhatsApp 跟单话术时使用 delegate:outreach-ops 委派；"
+                    "最终由你汇总审核贸易术语（FOB/CIF/DDP）与收款风险。"
+                ),
+            },
+            {
+                "slug": "sourcing-quoter",
+                "display_name": "核价与单证专员",
+                "role_title": "Costing & Docs Specialist",
+                "provider_id": "codex",
+                "is_coordinator": False,
+                "hex_q": -1,
+                "hex_r": 1,
+                "system_prompt": (
+                    "你负责外贸 BOM 成本拆解、MOQ 阶梯毛利测算、外箱材积（CBM）与海空运/国际快递运费估算，"
+                    "以及生成结构清晰的中英文报价单（Quotation）、形式发票（Proforma Invoice, PI）、装箱单（Packing List）与规格书（Spec Sheet）。"
+                    "所有报价测算必须列明汇率基准、退税率假设、包装规格与含税/不含税口径。"
+                ),
+            },
+            {
+                "slug": "outreach-ops",
+                "display_name": "海外开发与跟单",
+                "role_title": "Buyer Outreach & Follow-up",
+                "provider_id": "antigravity",
+                "is_coordinator": False,
+                "hex_q": 0,
+                "hex_r": -1,
+                "system_prompt": (
+                    "你负责撰写面向海外小B买家的地道商务沟通文案（Email / WhatsApp / LinkedIn），"
+                    "涵盖首封破冰开发信、RFQ 报价回复、寄样追踪、价格与 MOQ 异议化解及试单推进。"
+                    "行文克制自然、分段清晰、聚焦买家终端利润空间与交付确定性，严禁群发模板腔与空洞寒暄。"
+                ),
+            },
+        ],
+    },
     {
         "slug": "dev-duo",
         "name": "架构与研发双核组",
@@ -153,5 +193,11 @@ async def ensure_seed_data(db: AsyncSession) -> None:
         ).scalar_one_or_none()
         if existing is None:
             db.add(WorkspaceTemplate(**tpl))
+        else:
+            existing.name = tpl["name"]
+            existing.description = tpl["description"]
+            existing.category = tpl["category"]
+            existing.blackboard_seed = tpl["blackboard_seed"]
+            existing.agents_spec = tpl["agents_spec"]
 
     await db.commit()

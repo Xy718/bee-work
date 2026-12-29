@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
+import { i18n } from '@/i18n'
 import { api, setStoredToken } from '@/services/api'
 
 export interface UserInfo {
@@ -33,8 +34,8 @@ export const useAuthStore = defineStore('auth', () => {
     } catch (err: unknown) {
       const status = (err as { response?: { status?: number } })?.response?.status
       sessionError.value = status
-        ? `服务端暂不可用 (HTTP ${status})`
-        : '服务端连接超时，请检查主机或网关状态'
+        ? i18n.global.t('auth.serverHttpError', { status })
+        : i18n.global.t('auth.serverTimeout')
       throw err
     } finally {
       loading.value = false

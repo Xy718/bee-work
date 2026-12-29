@@ -15,7 +15,14 @@ import websockets
 from bee_bridge import __version__
 from bee_bridge.config import BridgeConfig
 from bee_bridge.drivers.base import TurnRequest
-from bee_bridge.fs_tools import list_directory, make_directory, read_text_file
+from bee_bridge.fs_tools import (
+    git_diff,
+    git_status,
+    list_directory,
+    make_directory,
+    read_text_file,
+    write_attachment,
+)
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
 from bee_bridge.session_watcher import SessionWatchManager
@@ -354,6 +361,36 @@ class BridgeClient:
             req_id = str(msg.get("request_id") or "")
             try:
                 res = read_text_file(self._config, str(msg.get("path") or ""))
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": True, "result": res})
+            except Exception as exc:
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": False, "error": str(exc)})
+        elif msg_type == "fs.write_attachment":
+            req_id = str(msg.get("request_id") or "")
+            try:
+                res = write_attachment(
+                    self._config,
+                    str(msg.get("working_dir") or ""),
+                    str(msg.get("filename") or "clipboard.png"),
+                    str(msg.get("content_base64") or ""),
+                )
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": True, "result": res})
+            except Exception as exc:
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": False, "error": str(exc)})
+        elif msg_type == "fs.git_status":
+            req_id = str(msg.get("request_id") or "")
+            try:
+                res = git_status(self._config, str(msg.get("path") or ""))
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": True, "result": res})
+            except Exception as exc:
+                await self._send_json({"type": "fs.response", "request_id": req_id, "ok": False, "error": str(exc)})
+        elif msg_type == "fs.git_diff":
+            req_id = str(msg.get("request_id") or "")
+            try:
+                res = git_diff(
+                    self._config,
+                    str(msg.get("path") or ""),
+                    str(msg.get("file_path") or ""),
+                )
                 await self._send_json({"type": "fs.response", "request_id": req_id, "ok": True, "result": res})
             except Exception as exc:
                 await self._send_json({"type": "fs.response", "request_id": req_id, "ok": False, "error": str(exc)})

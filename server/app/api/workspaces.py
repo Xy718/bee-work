@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -17,6 +18,7 @@ from app.core.events import event_bus
 from app.models.agent import AgentProfile
 from app.models.base import utc_now
 from app.models.collaboration import Blackboard, WorkspaceMessage
+from app.models.device import BridgeDevice
 from app.models.workspace import Workspace, WorkspaceTemplate
 from app.services.orchestrator import orchestrator
 
@@ -46,6 +48,19 @@ async def list_workspace_templates(
     }
 
 
+def _pick_device_provider(device: BridgeDevice | None, preferred: str) -> str:
+    if not device or not isinstance(device.providers_report, list) or not device.providers_report:
+        return preferred
+    ready_ids = [
+        str(p.get("provider_id") or "")
+        for p in device.providers_report
+        if isinstance(p, dict) and p.get("available") and p.get("provider_id")
+    ]
+    if not ready_ids or preferred in ready_ids:
+        return preferred
+    return ready_ids[0]
+
+
 @router.post("/workspaces/from-template", status_code=status.HTTP_201_CREATED)
 async def create_workspace_from_template(
     payload: CreateFromTemplateRequest,
@@ -69,21 +84,75 @@ async def create_workspace_from_template(
     if dup:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Workspace slug already exists")
 
+    target_device: BridgeDevice | None = None
+    if payload.device_id:
+        target_device = (
+            await db.execute(
+                select(BridgeDevice).where(BridgeDevice.id == payload.device_id, BridgeDevice.deleted_at.is_(None))
+            )
+        ).scalar_one_or_none()
+        if not target_device:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Bridge device not found")
+    else:
+        devices = (
+            await db.execute(
+                select(BridgeDevice)
+                .where(BridgeDevice.deleted_at.is_(None))
+                .order_by(BridgeDevice.created_at.asc())
+            )
+        ).scalars().all()
+        target_device = next((d for d in devices if bridge_hub.is_online(d.id)), None)
+
+    base_dir = payload.working_dir.strip()
+    if not base_dir and target_device and isinstance(target_device.allowed_roots, list) and target_device.allowed_roots:
+        base_dir = str(target_device.allowed_roots[0] or "").strip()
+
     ws = Workspace(slug=payload.slug, name=payload.name.strip(), description=tpl.description)
     db.add(ws)
     await db.flush()
     db.add(Blackboard(workspace_id=ws.id, content=tpl.blackboard_seed or f"# {ws.name}", version=1))
 
+    device_is_online = bool(target_device and bridge_hub.is_online(target_device.id))
     created_agents: list[AgentProfile] = []
     for spec in tpl.agents_spec or []:
+        raw_role_slug = str(spec.get("slug") or "agent")
+        safe_role_slug = re.sub(r"[^a-z0-9_-]+", "-", raw_role_slug.lower()).strip("-") or "agent"
+        preferred_provider = str(spec.get("provider_id") or "claude")
+        resolved_provider = _pick_device_provider(target_device, preferred_provider)
+        seat_dir = base_dir
+        if base_dir and payload.auto_create_subdirs:
+            candidate_dir = f"{base_dir.rstrip('/')}/{ws.slug}/{safe_role_slug}"
+            if device_is_online and target_device:
+                try:
+                    mk_res = await bridge_hub.call_rpc(
+                        target_device.id,
+                        "fs.mkdir",
+                        {"path": candidate_dir},
+                        timeout=8.0,
+                    )
+                    if mk_res.get("ok"):
+                        seat_dir = str((mk_res.get("result") or {}).get("path") or candidate_dir)
+                    elif payload.device_id:
+                        raise HTTPException(
+                            status_code=status.HTTP_400_BAD_REQUEST,
+                            detail=str(mk_res.get("error") or f"Failed to create directory: {candidate_dir}"),
+                        )
+                except HTTPException:
+                    raise
+                except Exception:
+                    seat_dir = candidate_dir
+            else:
+                seat_dir = candidate_dir
+
         ag = AgentProfile(
             workspace_id=ws.id,
-            device_id=payload.device_id,
-            slug=str(spec.get("slug") or "agent"),
+            device_id=target_device.id if target_device else None,
+            slug=raw_role_slug,
             display_name=str(spec.get("display_name") or "Agent"),
             role_title=str(spec.get("role_title") or "AI Partner"),
-            provider_id=str(spec.get("provider_id") or "claude"),
-            working_dir=payload.working_dir.strip(),
+            provider_id=resolved_provider,
+            working_dir=seat_dir,
+            permission_mode=payload.permission_mode or str(spec.get("permission_mode") or "acceptEdits"),
             is_coordinator=bool(spec.get("is_coordinator", False)),
             hex_q=int(spec.get("hex_q", 0)),
             hex_r=int(spec.get("hex_r", 0)),
@@ -120,6 +189,8 @@ class CreateFromTemplateRequest(BaseModel):
     name: str = Field(min_length=1, max_length=128)
     device_id: str | None = None
     working_dir: str = ""
+    permission_mode: str = Field(default="acceptEdits", max_length=32)
+    auto_create_subdirs: bool = True
 
 
 class CreateCorridorRequest(BaseModel):

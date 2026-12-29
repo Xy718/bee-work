@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import {
   ArrowLeft,
   ArrowLeftRight,
@@ -11,14 +12,17 @@ import {
   ChevronRight,
   Clock,
   Copy,
+  FileCode2,
   FileText,
   Folder,
   FolderOpen,
   FolderPlus,
+  GitBranch,
   Hexagon,
   LayoutGrid,
   MessageSquare,
   Monitor,
+  Paperclip,
   Pencil,
   Play,
   Plus,
@@ -27,13 +31,16 @@ import {
   Route,
   Save,
   Send,
+  Shield,
   Square,
   Terminal,
   Trash2,
+  Wrench,
   X,
 } from 'lucide-vue-next'
 import { api, extractApiError, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
+import ChatMarkdown from '@/components/ChatMarkdown.vue'
 import HexWorkspace3D, {
   type WorkspaceAgentItem,
   type WorkspaceCorridorItem,
@@ -62,6 +69,14 @@ import {
   SelectTrigger,
 } from '@/components/ui/select'
 
+interface ToolCallEntry {
+  name?: string
+  data?: Record<string, unknown>
+  input?: Record<string, unknown>
+  command?: string
+  tool?: string
+}
+
 interface ChatMessage {
   id: string
   sender_type: string
@@ -72,7 +87,7 @@ interface ChatMessage {
     source?: string
     terminal_role?: string
     thoughts?: string
-    tool_calls?: Array<{ name: string }>
+    tool_calls?: ToolCallEntry[]
     provider_id?: string
     driver_id?: string
     external_session_id?: string
@@ -164,6 +179,29 @@ interface FileEntry {
   size: number
 }
 
+interface GitChangedFile {
+  status: string
+  path: string
+}
+
+interface WorkerGitStatus {
+  is_git: boolean
+  branch: string
+  repo_root: string
+  changed_count: number
+  files: GitChangedFile[]
+}
+
+interface PendingAttachment {
+  id: string
+  name: string
+  path: string
+  relPath: string
+  size: number
+  previewUrl?: string
+}
+
+const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
@@ -175,9 +213,74 @@ const messages = ref<ChatMessage[]>([])
 const devices = ref<DeviceOption[]>([])
 const selectedAgentId = ref<string | null>(null)
 const chatInput = ref('')
+const chatInputWrapRef = ref<HTMLElement | null>(null)
+const attachmentInputRef = ref<HTMLInputElement | null>(null)
+const pendingAttachments = ref<PendingAttachment[]>([])
+const uploadingAttachment = ref(false)
+const composerError = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
-const streamingBuffers = ref<Record<string, { text: string; thoughts: string }>>({})
+const streamingBuffers = ref<
+  Record<string, { text: string; thoughts: string; tools: Array<{ name: string; detail: string }> }>
+>({})
 const copiedResumeId = ref(false)
+
+// @ keyboard autocomplete state
+const mentionOpen = ref(false)
+const mentionQuery = ref('')
+const mentionAnchorStart = ref(-1)
+const mentionAnchorEnd = ref(-1)
+const mentionHighlightIdx = ref(0)
+
+const mentionCandidates = computed(() => {
+  if (!mentionOpen.value) return []
+  const q = mentionQuery.value.trim().toLowerCase()
+  return agents.value.filter((a) => {
+    if (!q) return true
+    return (
+      (a.display_name || '').toLowerCase().includes(q) ||
+      a.slug.toLowerCase().includes(q)
+    )
+  })
+})
+
+const permissionOptions = computed(() => [
+  { value: 'plan', label: t('permission.plan'), desc: t('permission.planDesc') },
+  { value: 'acceptEdits', label: t('permission.acceptEdits'), desc: t('permission.acceptEditsDesc') },
+  { value: 'bypassPermissions', label: t('permission.bypassPermissions'), desc: t('permission.bypassPermissionsDesc') },
+  { value: 'default', label: t('permission.default'), desc: t('permission.defaultDesc') },
+])
+
+const createPermissionOptions = computed(() => permissionOptions.value.slice(0, 3))
+
+function formatAgentRuntimeState(state: string): string {
+  if (state === 'passed') return t('workspace.statePassed')
+  if (state === 'thinking') return t('workspace.stateThinking')
+  if (state === 'tool_running') return t('workspace.stateToolRunning')
+  if (state === 'replying') return t('workspace.stateReplying')
+  if (state === 'idle') return t('common.idle')
+  if (state === 'offline') return t('common.offline')
+  if (state === 'error') return t('common.error')
+  return state
+}
+
+function summarizeToolCall(raw: ToolCallEntry | Record<string, unknown>): { name: string; detail: string } {
+  const rec = raw as Record<string, unknown>
+  const inner = (rec.data && typeof rec.data === 'object' ? rec.data : rec) as Record<string, unknown>
+  const input = (inner.input && typeof inner.input === 'object' ? inner.input : {}) as Record<string, unknown>
+  const name = String(rec.name || inner.name || inner.tool || 'tool').trim()
+  const rawDetail = String(
+    input.file_path ||
+      input.path ||
+      input.command ||
+      input.pattern ||
+      input.query ||
+      inner.command ||
+      '',
+  ).trim()
+  const compact = rawDetail.replace(/\s+/g, ' ')
+  const detail = compact.length > 44 ? `${compact.slice(0, 44)}...` : compact
+  return { name, detail }
+}
 
 const selectedAgent = computed(
   () => agents.value.find((a) => a.id === selectedAgentId.value) ?? null,
@@ -241,15 +344,27 @@ const NOISE_ENTRY_NAMES = new Set([
 const browseDeviceId = ref('')
 const browseRootPath = ref('')
 const browsePath = ref('')
+const inspectorTab = ref<'files' | 'changes'>('files')
 const fileEntries = ref<FileEntry[]>([])
 const fileFilterQuery = ref('')
 const hideNoiseFiles = ref(true)
 const previewContent = ref('')
 const previewPath = ref('')
+const previewIsBinary = ref(false)
+const previewSize = ref(0)
 const loadingPreview = ref(false)
 const copiedFilePath = ref(false)
 const fileError = ref('')
 const loadingFiles = ref(false)
+
+// Worker Git Status & Unified Diff state
+const workerGitStatus = ref<WorkerGitStatus | null>(null)
+const loadingGitStatus = ref(false)
+const selectedDiffFile = ref('')
+const gitDiffText = ref('')
+const gitDiffTruncated = ref(false)
+const loadingGitDiff = ref(false)
+const gitError = ref('')
 
 function isNoiseFileEntry(entry: FileEntry): boolean {
   return NOISE_ENTRY_NAMES.has(entry.name)
@@ -315,11 +430,11 @@ const schedules = ref<ScheduleItem[]>([])
 const newSched = ref({ name: '', cron_expr: '0 9 * * *', prompt: '', target_agent_id: '' })
 const creatingSchedule = ref(false)
 const scheduleError = ref('')
-const cronPresets = [
-  { label: '每天 09:00', expr: '0 9 * * *' },
-  { label: '工作日 09:30', expr: '30 9 * * 1-5' },
-  { label: '每小时', expr: '0 * * * *' },
-]
+const cronPresets = computed(() => [
+  { label: t('workspace.cronDaily9'), expr: '0 9 * * *' },
+  { label: t('workspace.cronWeekdays930'), expr: '30 9 * * 1-5' },
+  { label: t('workspace.cronHourly'), expr: '0 * * * *' },
+])
 
 // Skills modal (lazy-loaded on demand)
 const skillDialogOpen = ref(false)
@@ -352,6 +467,7 @@ const newAgent = ref({
   external_session_id: '',
   session_title: '',
   working_dir: '',
+  permission_mode: 'acceptEdits',
   is_coordinator: false,
   hex_q: 1,
   hex_r: 0,
@@ -441,11 +557,11 @@ const spawnBanner = ref<{
 let spawnBannerTimer: ReturnType<typeof setTimeout> | null = null
 let spawnHighlightTimer: ReturnType<typeof setTimeout> | null = null
 
-const quickStarterPrompts = [
-  '查看当前工作目录结构并简要汇报关键模块',
-  '检查当前 Git 状态与最近一次提交变更',
-  '读取房间黑板目标并给出下一步执行建议',
-]
+const quickStarterPrompts = computed(() => [
+  t('workspace.starter1'),
+  t('workspace.starter2'),
+  t('workspace.starter3'),
+])
 
 function celebrateWorkerArrival(agent: WorkspaceAgentItem) {
   selectedAgentId.value = agent.id
@@ -559,7 +675,7 @@ async function placeCorridorAtActiveSlot() {
     corridors.value = data.corridors || []
     activeHexAction.value = null
   } catch (err: unknown) {
-    hexActionError.value = extractApiError(err, '铺设过道失败')
+    hexActionError.value = extractApiError(err, t('workspace.placeCorridorFailed'))
   } finally {
     placingCorridor.value = false
   }
@@ -593,7 +709,7 @@ async function saveCorridorRename() {
     }
     renamingCorridor.value = false
   } catch (err: unknown) {
-    hexActionError.value = extractApiError(err, '重命名过道失败')
+    hexActionError.value = extractApiError(err, t('workspace.renameCorridorFailed'))
   }
 }
 
@@ -607,7 +723,7 @@ async function removeActiveCorridor() {
     activeHexAction.value = null
     renamingCorridor.value = false
   } catch (err: unknown) {
-    hexActionError.value = extractApiError(err, '移除过道失败')
+    hexActionError.value = extractApiError(err, t('workspace.removeCorridorFailed'))
   }
 }
 
@@ -993,6 +1109,9 @@ async function connectSse() {
     if (d.state === 'idle' || d.state === 'error') {
       delete streamingBuffers.value[d.agent_id]
       scheduleDelegationSweep()
+      if (selectedAgent.value?.id === d.agent_id) {
+        loadWorkerGitStatus(selectedAgent.value)
+      }
     }
   })
   eventSource.addEventListener('agent.delegated', (ev) => {
@@ -1016,12 +1135,19 @@ async function connectSse() {
     const parsed = JSON.parse((ev as MessageEvent).data)
     const d = parsed.data
     if (!streamingBuffers.value[d.agent_id]) {
-      streamingBuffers.value[d.agent_id] = { text: '', thoughts: '' }
+      streamingBuffers.value[d.agent_id] = { text: '', thoughts: '', tools: [] }
     }
+    const buf = streamingBuffers.value[d.agent_id]
     if (d.kind === 'text') {
-      streamingBuffers.value[d.agent_id].text += d.delta || ''
+      buf.text += d.delta || ''
     } else if (d.kind === 'thought') {
-      streamingBuffers.value[d.agent_id].thoughts += d.delta || ''
+      buf.thoughts += d.delta || ''
+    } else if (d.kind === 'tool_call') {
+      const summary = summarizeToolCall(d)
+      const prev = buf.tools[buf.tools.length - 1]
+      if (!prev || prev.name !== summary.name || prev.detail !== summary.detail) {
+        buf.tools.push(summary)
+      }
     }
     scrollChatToBottom()
   })
@@ -1052,6 +1178,79 @@ function openScheduleDialog() {
   scheduleDialogOpen.value = true
 }
 
+async function loadWorkerGitStatus(agent: WorkspaceAgentItem | null) {
+  if (!agent || !agent.device_id || !agent.working_dir || !agent.device_online) {
+    workerGitStatus.value = null
+    return
+  }
+  loadingGitStatus.value = true
+  gitError.value = ''
+  try {
+    const { data } = await api.get(`/workspaces/${workspaceId.value}/git-status`, {
+      params: { device_id: agent.device_id, path: agent.working_dir },
+    })
+    if (selectedAgent.value?.id === agent.id) {
+      workerGitStatus.value = data
+      if (inspectorTab.value === 'changes' && data.is_git && data.changed_count > 0) {
+        await loadWorkerGitDiff(selectedDiffFile.value)
+      } else if (!data.is_git || data.changed_count === 0) {
+        gitDiffText.value = ''
+        gitDiffTruncated.value = false
+      }
+    }
+  } catch (err: unknown) {
+    gitError.value = extractApiError(err, t('workspace.readGitFailed'))
+  } finally {
+    loadingGitStatus.value = false
+  }
+}
+
+async function loadWorkerGitDiff(filePath = '') {
+  const agent = selectedAgent.value
+  if (!agent?.device_id || !agent.working_dir || !agent.device_online) return
+  selectedDiffFile.value = filePath
+  loadingGitDiff.value = true
+  gitError.value = ''
+  try {
+    const { data } = await api.get(`/workspaces/${workspaceId.value}/git-diff`, {
+      params: {
+        device_id: agent.device_id,
+        path: agent.working_dir,
+        file: filePath,
+      },
+    })
+    gitDiffText.value = data.diff || ''
+    gitDiffTruncated.value = Boolean(data.truncated)
+  } catch (err: unknown) {
+    gitError.value = extractApiError(err, t('workspace.readGitFailed'))
+  } finally {
+    loadingGitDiff.value = false
+  }
+}
+
+function diffLineStyle(line: string): string {
+  if (line.startsWith('diff --git') || line.startsWith('+++') || line.startsWith('---')) {
+    return 'text-zinc-400 font-semibold'
+  }
+  if (line.startsWith('@@')) {
+    return 'text-amber-300 bg-amber-500/10'
+  }
+  if (line.startsWith('+')) {
+    return 'text-emerald-300 bg-emerald-500/10'
+  }
+  if (line.startsWith('-')) {
+    return 'text-red-300 bg-red-500/10'
+  }
+  return 'text-zinc-300'
+}
+
+function gitStatusBadgeClass(st: string): string {
+  if (st === 'A' || st === 'U') return 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+  if (st === 'D') return 'border-red-500/40 bg-red-500/15 text-red-300'
+  if (st === 'R') return 'border-zinc-700 bg-zinc-800 text-zinc-300'
+  return 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+}
+
 function syncWorkerFileContext(agent: WorkspaceAgentItem | null) {
   if (!agent || !agent.device_id || !agent.working_dir) {
     fileDrawerOpen.value = false
@@ -1062,18 +1261,41 @@ function syncWorkerFileContext(agent: WorkspaceAgentItem | null) {
   browsePath.value = agent.working_dir
   previewPath.value = ''
   previewContent.value = ''
+  previewIsBinary.value = false
+  previewSize.value = 0
+  selectedDiffFile.value = ''
   fileFilterQuery.value = ''
   loadFiles(agent.working_dir)
+  loadWorkerGitStatus(agent)
 }
 
-function toggleWorkerFiles() {
-  if (fileDrawerOpen.value) {
+function toggleWorkerFiles(preferredTab?: 'files' | 'changes') {
+  if (fileDrawerOpen.value && (!preferredTab || inspectorTab.value === preferredTab)) {
     fileDrawerOpen.value = false
     return
   }
   if (!selectedAgent.value?.device_id || !selectedAgent.value?.working_dir) return
+  if (preferredTab) {
+    inspectorTab.value = preferredTab
+  }
   fileDrawerOpen.value = true
   syncWorkerFileContext(selectedAgent.value)
+}
+
+function switchInspectorTab(tab: 'files' | 'changes') {
+  inspectorTab.value = tab
+  if (tab === 'changes') {
+    loadWorkerGitStatus(selectedAgent.value)
+  }
+}
+
+function refreshInspector() {
+  if (inspectorTab.value === 'changes') {
+    loadWorkerGitStatus(selectedAgent.value)
+  } else {
+    loadFiles()
+    loadWorkerGitStatus(selectedAgent.value)
+  }
 }
 
 watch(
@@ -1081,10 +1303,17 @@ watch(
   (newId, oldId) => {
     if (!newId) {
       fileDrawerOpen.value = false
+      workerGitStatus.value = null
+      gitDiffText.value = ''
       return
     }
-    if (fileDrawerOpen.value && newId !== oldId) {
-      syncWorkerFileContext(selectedAgent.value)
+    if (newId !== oldId) {
+      selectedDiffFile.value = ''
+      gitDiffText.value = ''
+      loadWorkerGitStatus(selectedAgent.value)
+      if (fileDrawerOpen.value) {
+        syncWorkerFileContext(selectedAgent.value)
+      }
     }
   },
 )
@@ -1109,11 +1338,207 @@ async function copyCurrentWorkerPath(pathStr: string) {
   }, 1400)
 }
 
+async function updateSelectedPermissionMode(nextMode: string) {
+  if (!selectedAgent.value) return
+  const prevMode = selectedAgent.value.permission_mode || 'default'
+  selectedAgent.value.permission_mode = nextMode
+  try {
+    await api.patch(`/agents/${selectedAgent.value.id}`, { permission_mode: nextMode })
+  } catch (err: unknown) {
+    selectedAgent.value.permission_mode = prevMode
+    composerError.value = extractApiError(err, t('permission.updateFailed'))
+  }
+}
+
+function getComposerInputEl(): HTMLInputElement | null {
+  return (chatInputWrapRef.value?.querySelector('input[data-slot="input"]') as HTMLInputElement | null) ?? null
+}
+
+function updateMentionAutocomplete() {
+  const el = getComposerInputEl()
+  const val = chatInput.value
+  const cursor = el && typeof el.selectionStart === 'number' ? el.selectionStart : val.length
+  const before = val.slice(0, cursor)
+  const m = before.match(/(?:^|\s)@([^\s@]*)$/)
+  if (!m || agents.value.length === 0) {
+    mentionOpen.value = false
+    return
+  }
+  const query = m[1] || ''
+  const atPos = before.lastIndexOf('@')
+  mentionAnchorStart.value = atPos
+  mentionAnchorEnd.value = cursor
+  mentionQuery.value = query
+  mentionOpen.value = true
+  if (mentionHighlightIdx.value >= mentionCandidates.value.length) {
+    mentionHighlightIdx.value = 0
+  }
+}
+
+function selectMentionCandidate(agent: WorkspaceAgentItem) {
+  const label = agent.display_name || agent.slug
+  const val = chatInput.value
+  const start = mentionAnchorStart.value >= 0 ? mentionAnchorStart.value : val.length
+  const end = mentionAnchorEnd.value >= start ? mentionAnchorEnd.value : val.length
+  const replacement = `@${label} `
+  chatInput.value = `${val.slice(0, start)}${replacement}${val.slice(end)}`
+  mentionOpen.value = false
+  nextTick(() => {
+    const el = getComposerInputEl()
+    if (el) {
+      el.focus()
+      const pos = start + replacement.length
+      el.setSelectionRange(pos, pos)
+    }
+  })
+}
+
+function onComposerKeydown(e: KeyboardEvent) {
+  if (!mentionOpen.value || mentionCandidates.value.length === 0) return
+  if (e.key === 'ArrowDown') {
+    e.preventDefault()
+    mentionHighlightIdx.value = (mentionHighlightIdx.value + 1) % mentionCandidates.value.length
+  } else if (e.key === 'ArrowUp') {
+    e.preventDefault()
+    mentionHighlightIdx.value =
+      (mentionHighlightIdx.value - 1 + mentionCandidates.value.length) % mentionCandidates.value.length
+  } else if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault()
+    const picked = mentionCandidates.value[mentionHighlightIdx.value]
+    if (picked) selectMentionCandidate(picked)
+  } else if (e.key === 'Escape') {
+    e.preventDefault()
+    mentionOpen.value = false
+  }
+}
+
+function resolveAttachmentTargetWorker(): WorkspaceAgentItem | null {
+  if (
+    selectedAgent.value?.device_id &&
+    selectedAgent.value.working_dir &&
+    selectedAgent.value.device_online
+  ) {
+    return selectedAgent.value
+  }
+  const text = chatInput.value
+  for (const ag of agents.value) {
+    if (!ag.device_id || !ag.working_dir || !ag.device_online) continue
+    const hitName = ag.display_name && text.includes(`@${ag.display_name}`)
+    const hitSlug = ag.slug && text.toLowerCase().includes(`@${ag.slug.toLowerCase()}`)
+    if (hitName || hitSlug) return ag
+  }
+  return (
+    agents.value.find((a) => a.is_coordinator && a.device_id && a.working_dir && a.device_online) ||
+    agents.value.find((a) => a.device_id && a.working_dir && a.device_online) ||
+    null
+  )
+}
+
+function readFileAsDataUrl(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result || ''))
+    reader.onerror = () => reject(new Error('File read failed'))
+    reader.readAsDataURL(file)
+  })
+}
+
+async function uploadComposerFile(file: File) {
+  composerError.value = ''
+  const target = resolveAttachmentTargetWorker()
+  if (!target || !target.device_id || !target.working_dir) {
+    composerError.value = t('workspace.noOnlineWorkerForUpload')
+    return
+  }
+  uploadingAttachment.value = true
+  try {
+    const dataUrl = await readFileAsDataUrl(file)
+    const { data } = await api.post(`/workspaces/${workspaceId.value}/attachments`, {
+      device_id: target.device_id,
+      working_dir: target.working_dir,
+      filename: file.name || 'clipboard.png',
+      content_base64: dataUrl,
+    })
+    const previewUrl = file.type.startsWith('image/') ? URL.createObjectURL(file) : undefined
+    pendingAttachments.value.push({
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      name: data.name || file.name || 'attachment',
+      path: data.path,
+      relPath: data.rel_path || data.path,
+      size: data.size || file.size,
+      previewUrl,
+    })
+    const label = target.display_name || target.slug
+    if (
+      label &&
+      !chatInput.value.includes(`@${label}`) &&
+      !chatInput.value.toLowerCase().includes(`@${target.slug.toLowerCase()}`)
+    ) {
+      chatInput.value = chatInput.value.trim() ? `@${label} ${chatInput.value}` : `@${label} `
+    }
+  } catch (err: unknown) {
+    composerError.value = extractApiError(err, t('workspace.uploadAttachmentFailed'))
+  } finally {
+    uploadingAttachment.value = false
+  }
+}
+
+async function onComposerPaste(e: ClipboardEvent) {
+  const items = e.clipboardData?.items
+  if (!items) return
+  const imageFiles: File[] = []
+  for (const item of Array.from(items)) {
+    if (item.kind === 'file' && item.type.startsWith('image/')) {
+      const f = item.getAsFile()
+      if (f) imageFiles.push(f)
+    }
+  }
+  if (imageFiles.length === 0) return
+  e.preventDefault()
+  for (const f of imageFiles) {
+    await uploadComposerFile(f)
+  }
+}
+
+async function onAttachmentFileChange(e: Event) {
+  const input = e.target as HTMLInputElement
+  const files = Array.from(input.files || [])
+  input.value = ''
+  for (const f of files) {
+    await uploadComposerFile(f)
+  }
+}
+
+function removePendingAttachment(id: string) {
+  const idx = pendingAttachments.value.findIndex((a) => a.id === id)
+  if (idx >= 0) {
+    const [removed] = pendingAttachments.value.splice(idx, 1)
+    if (removed?.previewUrl) URL.revokeObjectURL(removed.previewUrl)
+  }
+}
+
 async function sendMessage() {
-  const text = chatInput.value.trim()
-  if (!text) return
+  const rawText = chatInput.value.trim()
+  if (!rawText && pendingAttachments.value.length === 0) return
+  mentionOpen.value = false
+  composerError.value = ''
+
+  let finalContent = rawText
+  if (pendingAttachments.value.length > 0) {
+    const attLines = pendingAttachments.value.map((a) => `[Attached file: ${a.path}]`).join('\n')
+    finalContent = finalContent
+      ? `${finalContent}\n\n${attLines}`
+      : `${t('workspace.attachedFilePrompt')}\n${attLines}`
+  }
+
+  const sentAttachments = [...pendingAttachments.value]
   chatInput.value = ''
-  await api.post(`/workspaces/${workspaceId.value}/chat`, { content: text })
+  pendingAttachments.value = []
+  for (const a of sentAttachments) {
+    if (a.previewUrl) URL.revokeObjectURL(a.previewUrl)
+  }
+
+  await api.post(`/workspaces/${workspaceId.value}/chat`, { content: finalContent })
 }
 
 function insertMention(label: string) {
@@ -1181,6 +1606,7 @@ function openCreateAt(coord: { q: number; r: number }) {
     external_session_id: '',
     session_title: '',
     working_dir: defaultRoot,
+    permission_mode: 'acceptEdits',
     is_coordinator: agents.value.length === 0,
     hex_q: coord.q,
     hex_r: coord.r,
@@ -1226,6 +1652,7 @@ async function submitNewAgent() {
       external_session_id: extSid || null,
       session_title: extSid ? newAgent.value.session_title : '',
       working_dir: finalWorkingDir,
+      permission_mode: newAgent.value.permission_mode || 'acceptEdits',
       is_coordinator: newAgent.value.is_coordinator,
       hex_q: newAgent.value.hex_q,
       hex_r: newAgent.value.hex_r,
@@ -1303,7 +1730,7 @@ async function saveBlackboard() {
     blackboardVersion.value = data.version
     blackboardDialogOpen.value = false
   } catch (err: unknown) {
-    blackboardError.value = extractApiError(err, '保存黑板失败')
+    blackboardError.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
   } finally {
     savingBb.value = false
   }
@@ -1322,7 +1749,7 @@ async function createTask() {
     const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
     tasks.value = data.items || []
   } catch (err: unknown) {
-    taskError.value = extractApiError(err, '创建任务失败')
+    taskError.value = extractApiError(err, t('workspace.createTaskFailed'))
   } finally {
     creatingTask.value = false
   }
@@ -1335,7 +1762,7 @@ async function setTaskStatus(taskId: string, statusVal: string) {
     const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
     tasks.value = data.items || []
   } catch (err: unknown) {
-    taskError.value = extractApiError(err, '更新任务状态失败')
+    taskError.value = extractApiError(err, t('workspace.updateTaskFailed'))
   }
 }
 
@@ -1346,7 +1773,7 @@ async function removeTask(taskId: string) {
     const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
     tasks.value = data.items || []
   } catch (err: unknown) {
-    taskError.value = extractApiError(err, '删除任务失败')
+    taskError.value = extractApiError(err, t('workspace.deleteTaskFailed'))
   }
 }
 
@@ -1355,7 +1782,7 @@ async function dispatchTask(taskId: string) {
   try {
     await api.post(`/workspaces/${workspaceId.value}/tasks/${taskId}/dispatch`)
   } catch (err: unknown) {
-    taskError.value = extractApiError(err, '派发任务失败')
+    taskError.value = extractApiError(err, t('workspace.dispatchTaskFailed'))
   }
 }
 
@@ -1372,7 +1799,7 @@ async function loadFiles(targetPath?: string) {
     browsePath.value = data.path
     fileEntries.value = data.entries || []
   } catch (err: unknown) {
-    fileError.value = extractApiError(err, '读取目录失败，请确认所属设备在线')
+    fileError.value = extractApiError(err, t('workspace.readFilesFailed'))
   } finally {
     loadingFiles.value = false
   }
@@ -1382,6 +1809,7 @@ async function openEntry(entry: FileEntry) {
   if (entry.is_dir) {
     previewPath.value = ''
     previewContent.value = ''
+    previewIsBinary.value = false
     await loadFiles(entry.path)
     return
   }
@@ -1392,9 +1820,11 @@ async function openEntry(entry: FileEntry) {
       params: { device_id: browseDeviceId.value, path: entry.path },
     })
     previewPath.value = data.path
-    previewContent.value = data.content || ''
+    previewIsBinary.value = Boolean(data.is_binary)
+    previewSize.value = Number(data.size || entry.size || 0)
+    previewContent.value = data.is_binary ? '' : data.content || ''
   } catch (err: unknown) {
-    fileError.value = extractApiError(err, '暂无法预览该文件')
+    fileError.value = extractApiError(err, t('workspace.previewFileFailed'))
   } finally {
     loadingPreview.value = false
   }
@@ -1417,7 +1847,7 @@ async function createSchedule() {
     const { data } = await api.get(`/workspaces/${workspaceId.value}/schedules`)
     schedules.value = data.items || []
   } catch (err: unknown) {
-    scheduleError.value = extractApiError(err, '创建定时失败，请检查 Cron 表达式格式')
+    scheduleError.value = extractApiError(err, t('workspace.createScheduleFailed'))
   } finally {
     creatingSchedule.value = false
   }
@@ -1430,7 +1860,7 @@ async function removeSchedule(id: string) {
     const { data } = await api.get(`/workspaces/${workspaceId.value}/schedules`)
     schedules.value = data.items || []
   } catch (err: unknown) {
-    scheduleError.value = extractApiError(err, '删除定时失败')
+    scheduleError.value = extractApiError(err, t('workspace.deleteScheduleFailed'))
   }
 }
 
@@ -1443,7 +1873,7 @@ async function openAgentSkills() {
     const { data } = await api.get('/skills')
     allSkills.value = data.items || []
   } catch (err: unknown) {
-    skillError.value = extractApiError(err, '加载共享技能失败')
+    skillError.value = extractApiError(err, t('workspace.loadSharedSkillsFailed'))
   } finally {
     loadingSkills.value = false
   }
@@ -1460,7 +1890,7 @@ async function syncSharedSkillToSeat(sk: SkillSummary) {
     })
     syncedSkillSlugs.value[`${selectedAgent?.value?.id || ''}:${sk.slug}`] = data.synced_path || 'synced'
   } catch (err: unknown) {
-    skillError.value = extractApiError(err, '同步技能失败')
+    skillError.value = extractApiError(err, t('workspace.syncSkillFailed'))
   } finally {
     syncingSkillId.value = ''
   }
@@ -1487,6 +1917,9 @@ onUnmounted(() => {
   if (spawnBannerTimer) clearTimeout(spawnBannerTimer)
   if (spawnHighlightTimer) clearTimeout(spawnHighlightTimer)
   if (delegationSweepTimer) clearTimeout(delegationSweepTimer)
+  for (const a of pendingAttachments.value) {
+    if (a.previewUrl) URL.revokeObjectURL(a.previewUrl)
+  }
   for (const timer of Object.values(passTimers)) clearTimeout(timer)
 })
 </script>
@@ -1499,20 +1932,20 @@ onUnmounted(() => {
         <button
           type="button"
           class="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
-          title="返回蜂巢"
+          :title="t('workspace.backToHive')"
           @click="router.push('/')"
         >
           <ArrowLeft class="w-4 h-4" />
         </button>
-        <span class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || '工作区' }}</span>
+        <span class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || t('workspace.defaultName') }}</span>
         <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ agents.length }} 工蜂
+          {{ t('workspace.workerCount', { count: agents.length }) }}
         </span>
         <span
           v-if="corridors.length > 0"
           class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-amber-500/25 text-amber-400/90"
         >
-          {{ corridors.length }} 过道
+          {{ t('workspace.corridorCount', { count: corridors.length }) }}
         </span>
       </div>
 
@@ -1524,7 +1957,7 @@ onUnmounted(() => {
           @click="openTaskDialog"
         >
           <LayoutGrid class="w-3.5 h-3.5 text-amber-400" />
-          <span>任务</span>
+          <span>{{ t('workspace.tasks') }}</span>
           <span
             v-if="tasks.length > 0"
             class="text-[10px] font-mono px-1 rounded bg-amber-500/15 text-amber-300"
@@ -1540,7 +1973,7 @@ onUnmounted(() => {
           @click="openScheduleDialog"
         >
           <Clock class="w-3.5 h-3.5 text-amber-400" />
-          <span>定时</span>
+          <span>{{ t('workspace.schedules') }}</span>
           <span
             v-if="schedules.length > 0"
             class="text-[10px] font-mono px-1 rounded bg-amber-500/15 text-amber-300"
@@ -1550,7 +1983,7 @@ onUnmounted(() => {
         </Button>
 
         <Button size="sm" class="h-7 px-2.5 text-xs gap-1" @click="openCreateAt(pickNextEmptyRoomHex())">
-          <Plus class="w-3.5 h-3.5" /> 添加工蜂
+          <Plus class="w-3.5 h-3.5" /> {{ t('workspace.addWorker') }}
         </Button>
       </div>
     </div>
@@ -1562,13 +1995,13 @@ onUnmounted(() => {
         <!-- Division-Style Frameless Translucent Top-Left Blackboard HUD -->
         <button
           type="button"
-          title="编辑房间黑板"
-          class="absolute top-3.5 left-3.5 z-10 max-w-[260px] sm:max-w-[310px] text-left px-3 py-2 rounded bg-zinc-950/55 hover:bg-zinc-950/85 backdrop-blur-sm transition-colors cursor-pointer group select-none"
+          :title="t('workspace.editBlackboard')"
+          class="absolute top-3.5 left-3.5 z-10 max-w-[240px] sm:max-w-[300px] text-left px-3 py-2 rounded bg-zinc-950/55 hover:bg-zinc-950/85 backdrop-blur-sm transition-colors cursor-pointer group select-none"
           @click="openBlackboardDialog"
         >
           <div class="flex items-center gap-1.5 text-xs">
             <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-            <span class="font-medium text-zinc-200 group-hover:text-amber-300 transition-colors">黑板</span>
+            <span class="font-medium text-zinc-200 group-hover:text-amber-300 transition-colors">{{ t('workspace.blackboard') }}</span>
             <span class="text-[10px] font-mono text-zinc-500">v{{ blackboardVersion }}</span>
             <Pencil class="w-3 h-3 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
           </div>
@@ -1582,7 +2015,7 @@ onUnmounted(() => {
             </div>
           </div>
           <div v-else class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400">
-            点击编辑共享目标
+            {{ t('workspace.clickToEditGoals') }}
           </div>
         </button>
 
@@ -1603,7 +2036,7 @@ onUnmounted(() => {
             <ProviderGlyph :provider-id="spawnBanner.providerId" class="w-4 h-4 shrink-0" />
             <div class="min-w-0 text-xs">
               <div class="flex items-center gap-2">
-                <span class="text-[10px] font-mono uppercase tracking-wider text-amber-400">工蜂已落位</span>
+                <span class="text-[10px] font-mono uppercase tracking-wider text-amber-400">{{ t('workspace.workerLanded') }}</span>
                 <span class="font-semibold text-zinc-100 truncate">{{ spawnBanner.name }}</span>
                 <span class="text-[10px] font-mono text-zinc-500">({{ spawnBanner.hexQ }}, {{ spawnBanner.hexR }})</span>
               </div>
@@ -1640,7 +2073,7 @@ onUnmounted(() => {
           "
         />
 
-        <!-- Division-Style Bottom Tactical Hex Action Bar (Reserves right-28 for Zoom Controls; Zero Drawer Overlap) -->
+        <!-- Division-Style Bottom Tactical Hex Action Bar (Full Canvas Width, Zoom Controls Moved Top-Right) -->
         <Transition
           enter-active-class="transition-all duration-200 ease-out"
           enter-from-class="opacity-0 translate-y-3"
@@ -1651,7 +2084,7 @@ onUnmounted(() => {
         >
           <div
             v-if="activeHexAction"
-            class="absolute bottom-3.5 left-3 right-28 z-20 flex flex-col items-center gap-1.5 pointer-events-none"
+            class="absolute bottom-3.5 left-3 right-3 z-20 flex flex-col items-center gap-1.5 pointer-events-none"
           >
             <div
               v-if="hexActionError"
@@ -1665,7 +2098,7 @@ onUnmounted(() => {
               <template v-if="activeHexAction.kind === 'empty'">
                 <div class="flex items-center gap-1.5 pr-2 border-r border-zinc-800 shrink-0">
                   <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span class="font-medium text-zinc-200 shrink-0">空工位</span>
+                  <span class="font-medium text-zinc-200 shrink-0">{{ t('workspace.emptySlot') }}</span>
                   <span class="text-[11px] font-mono text-zinc-500 shrink-0">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
                 </div>
 
@@ -1681,7 +2114,7 @@ onUnmounted(() => {
                   "
                 >
                   <Plus class="w-3.5 h-3.5 shrink-0" />
-                  <span>添加工蜂</span>
+                  <span>{{ t('workspace.addWorker') }}</span>
                   <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/40">A</kbd>
                 </Button>
 
@@ -1693,7 +2126,7 @@ onUnmounted(() => {
                   @click="placeCorridorAtActiveSlot"
                 >
                   <Route class="w-3.5 h-3.5 shrink-0" />
-                  <span>{{ placingCorridor ? '铺设中...' : '铺设过道' }}</span>
+                  <span>{{ placingCorridor ? t('workspace.placingCorridor') : t('workspace.placeCorridor') }}</span>
                   <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/60 text-amber-400">C</kbd>
                 </Button>
               </template>
@@ -1704,7 +2137,7 @@ onUnmounted(() => {
                   <template v-if="renamingCorridor">
                     <Input
                       v-model="corridorLabelDraft"
-                      placeholder="过道名称（如：研发主干道）"
+                      :placeholder="t('workspace.corridorNamePlaceholder')"
                       class="h-6 w-36 text-xs px-2 bg-zinc-900 border-amber-500/50 shrink-0"
                       @keydown.enter.prevent="saveCorridorRename"
                       @keydown.esc.prevent="renamingCorridor = false"
@@ -1712,18 +2145,18 @@ onUnmounted(() => {
                     <button
                       type="button"
                       class="p-1 rounded text-emerald-400 hover:bg-zinc-800 shrink-0"
-                      title="保存"
+                      :title="t('common.save')"
                       @click="saveCorridorRename"
                     >
                       <Check class="w-3.5 h-3.5" />
                     </button>
                   </template>
                   <template v-else>
-                    <span class="font-medium text-amber-300 max-w-36 truncate shrink-0">{{ activeHexAction.corridor.label || '过道节点' }}</span>
+                    <span class="font-medium text-amber-300 max-w-36 truncate shrink-0">{{ activeHexAction.corridor.label || t('workspace.corridorNode') }}</span>
                     <span class="text-[11px] font-mono text-zinc-500 shrink-0">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
                     <button
                       type="button"
-                      title="重命名过道 (R)"
+                      :title="t('workspace.renameCorridorTitle')"
                       class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors shrink-0"
                       @click="startCorridorRename"
                     >
@@ -1745,7 +2178,7 @@ onUnmounted(() => {
                   "
                 >
                   <Plus class="w-3 h-3 text-amber-400 shrink-0" />
-                  <span>改建工蜂</span>
+                  <span>{{ t('workspace.convertToWorker') }}</span>
                 </Button>
 
                 <Button
@@ -1755,13 +2188,13 @@ onUnmounted(() => {
                   @click="removeActiveCorridor"
                 >
                   <Trash2 class="w-3 h-3 shrink-0" />
-                  <span>移除</span>
+                  <span>{{ t('common.remove') }}</span>
                 </Button>
               </template>
 
               <button
                 type="button"
-                title="关闭 (Esc)"
+                :title="`${t('common.close')} (Esc)`"
                 class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors shrink-0"
                 @click="
                   activeHexAction = null;
@@ -1776,10 +2209,10 @@ onUnmounted(() => {
         </Transition>
       </div>
 
-      <!-- WORKER-BOUND FILE INSPECTOR COLUMN (Flex Sibling: Resizes 3D Stage Cleanly With Zero Overlap) -->
+      <!-- WORKER-BOUND FILE & GIT DIFF INSPECTOR COLUMN -->
       <aside
         v-if="fileDrawerOpen && selectedAgent"
-        class="w-80 sm:w-[340px] xl:w-[390px] shrink-0 border-l border-zinc-800 bg-zinc-950 flex flex-col min-h-0 text-xs"
+        class="w-72 lg:w-80 xl:w-[370px] shrink-0 border-l border-zinc-800 bg-zinc-950 flex flex-col min-h-0 text-xs"
       >
         <!-- Bound Worker & Device Header -->
         <div class="px-3 py-2.5 border-b border-zinc-800/90 bg-zinc-950 space-y-2 shrink-0">
@@ -1805,7 +2238,7 @@ onUnmounted(() => {
             <div class="flex items-center gap-1 shrink-0">
               <button
                 type="button"
-                title="复制当前目录完整路径"
+                :title="t('workspace.copyFullPath')"
                 class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
                 @click="copyCurrentWorkerPath(browsePath)"
               >
@@ -1814,15 +2247,18 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
-                title="刷新目录"
+                :title="t('workspace.refreshDir')"
                 class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
-                @click="loadFiles()"
+                @click="refreshInspector"
               >
-                <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loadingFiles }" />
+                <RefreshCw
+                  class="w-3.5 h-3.5"
+                  :class="{ 'animate-spin': loadingFiles || loadingGitStatus || loadingGitDiff }"
+                />
               </button>
               <button
                 type="button"
-                title="关闭文件查看器"
+                :title="t('workspace.closeInspector')"
                 class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition-colors"
                 @click="fileDrawerOpen = false"
               >
@@ -1831,58 +2267,107 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Interactive Working-Directory Breadcrumbs -->
-          <div class="flex items-center gap-1 overflow-x-auto font-mono text-[11px] py-0.5">
-            <template v-for="(crumb, idx) in workerDirBreadcrumbs" :key="crumb.path">
-              <span v-if="idx > 0" class="text-zinc-600 select-none">/</span>
-              <button
-                type="button"
-                class="px-1.5 py-0.5 rounded transition-colors shrink-0"
-                :class="
-                  idx === workerDirBreadcrumbs.length - 1
-                    ? 'bg-amber-500/15 text-amber-300 font-medium'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
-                "
-                @click="
-                  previewPath = '';
-                  loadFiles(crumb.path)
-                "
-              >
-                {{ crumb.label }}
-              </button>
-            </template>
-          </div>
-
-          <!-- Filter & Cache Noise Toggle -->
-          <div class="flex items-center gap-1.5">
-            <Input
-              v-model="fileFilterQuery"
-              placeholder="筛选当前目录文件名"
-              class="h-7 text-xs font-mono bg-zinc-900/80 border-zinc-800 flex-1"
-            />
+          <!-- Segmented Switch: Files | Changes (Git Diff) -->
+          <div class="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
             <button
               type="button"
-              class="h-7 px-2 rounded border text-[11px] transition-colors shrink-0 whitespace-nowrap"
+              class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
               :class="
-                hideNoiseFiles
-                  ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-                  : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                inspectorTab === 'files'
+                  ? 'bg-zinc-800 text-amber-300'
+                  : 'text-zinc-400 hover:text-zinc-200'
               "
-              @click="hideNoiseFiles = !hideNoiseFiles"
+              @click="switchInspectorTab('files')"
             >
-              {{
-                hideNoiseFiles
-                  ? hiddenNoiseCount > 0
-                    ? `已滤缓存 (${hiddenNoiseCount})`
-                    : '过滤缓存'
-                  : '显示全部'
-              }}
+              <Folder class="w-3 h-3" />
+              <span>{{ t('workspace.filesTab') }}</span>
             </button>
+            <button
+              type="button"
+              class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
+              :class="
+                inspectorTab === 'changes'
+                  ? 'bg-zinc-800 text-amber-300'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              @click="switchInspectorTab('changes')"
+            >
+              <GitBranch class="w-3 h-3" />
+              <span>{{ t('workspace.changesTab') }}</span>
+              <span
+                v-if="workerGitStatus?.is_git && workerGitStatus.changed_count > 0"
+                class="px-1 rounded font-mono text-[10px] bg-amber-500/20 text-amber-300"
+              >
+                {{ workerGitStatus.changed_count }}
+              </span>
+            </button>
+          </div>
+
+          <template v-if="inspectorTab === 'files'">
+            <!-- Interactive Working-Directory Breadcrumbs -->
+            <div class="flex items-center gap-1 overflow-x-auto font-mono text-[11px] py-0.5">
+              <template v-for="(crumb, idx) in workerDirBreadcrumbs" :key="crumb.path">
+                <span v-if="idx > 0" class="text-zinc-600 select-none">/</span>
+                <button
+                  type="button"
+                  class="px-1.5 py-0.5 rounded transition-colors shrink-0"
+                  :class="
+                    idx === workerDirBreadcrumbs.length - 1
+                      ? 'bg-amber-500/15 text-amber-300 font-medium'
+                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
+                  "
+                  @click="
+                    previewPath = '';
+                    loadFiles(crumb.path)
+                  "
+                >
+                  {{ crumb.label }}
+                </button>
+              </template>
+            </div>
+
+            <!-- Filter & Cache Noise Toggle -->
+            <div class="flex items-center gap-1.5">
+              <Input
+                v-model="fileFilterQuery"
+                :placeholder="t('workspace.filterFilesPlaceholder')"
+                class="h-7 text-xs font-mono bg-zinc-900/80 border-zinc-800 flex-1"
+              />
+              <button
+                type="button"
+                class="h-7 px-2 rounded border text-[11px] transition-colors shrink-0 whitespace-nowrap"
+                :class="
+                  hideNoiseFiles
+                    ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                "
+                @click="hideNoiseFiles = !hideNoiseFiles"
+              >
+                {{
+                  hideNoiseFiles
+                    ? hiddenNoiseCount > 0
+                      ? t('workspace.filteredNoiseCount', { count: hiddenNoiseCount })
+                      : t('workspace.filterNoise')
+                    : t('workspace.showAllFiles')
+                }}
+              </button>
+            </div>
+          </template>
+
+          <div
+            v-else-if="workerGitStatus?.is_git"
+            class="flex items-center justify-between text-[11px] font-mono text-zinc-400 pt-0.5"
+          >
+            <span class="inline-flex items-center gap-1 text-emerald-400 truncate">
+              <GitBranch class="w-3 h-3 shrink-0" />
+              {{ workerGitStatus.branch }}
+            </span>
+            <span class="text-zinc-500 shrink-0">{{ formatCompactPath(workerGitStatus.repo_root, 2) }}</span>
           </div>
         </div>
 
-        <!-- File List or File Content Preview -->
-        <div class="flex-1 overflow-y-auto min-h-0 flex flex-col">
+        <!-- TAB A: File List or File Content Preview -->
+        <div v-if="inspectorTab === 'files'" class="flex-1 overflow-y-auto min-h-0 flex flex-col">
           <div v-if="fileError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
             {{ fileError }}
           </div>
@@ -1896,7 +2381,7 @@ onUnmounted(() => {
                 @click="previewPath = ''"
               >
                 <ArrowLeft class="w-3 h-3" />
-                返回列表
+                {{ t('workspace.backToList') }}
               </button>
               <span class="font-mono text-[11px] text-amber-300 truncate">
                 {{ relativeToWorkerRoot(previewPath) }}
@@ -1906,29 +2391,49 @@ onUnmounted(() => {
                 class="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[11px] shrink-0"
                 @click="insertFileRefIntoChat(previewPath, false)"
               >
-                引用到对话
+                {{ t('workspace.quoteToChat') }}
               </button>
             </div>
-            <pre class="flex-1 overflow-auto p-3 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words text-zinc-200 bg-zinc-950">{{ previewContent }}</pre>
+            <div
+              v-if="previewIsBinary"
+              class="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-zinc-950"
+            >
+              <FileCode2 class="w-7 h-7 text-zinc-600" />
+              <div class="text-xs text-zinc-400">
+                {{ t('workspace.binaryFileNotice', { size: formatFileSize(previewSize) || '0 B' }) }}
+              </div>
+              <Button
+                variant="outline"
+                size="sm"
+                class="h-7 text-xs border-amber-500/40 text-amber-300"
+                @click="insertFileRefIntoChat(previewPath, false)"
+              >
+                {{ t('workspace.quoteToChat') }}
+              </Button>
+            </div>
+            <pre
+              v-else
+              class="flex-1 overflow-auto p-3 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words text-zinc-200 bg-zinc-950"
+            >{{ previewContent }}</pre>
           </div>
 
           <!-- Directory Entries -->
           <template v-else>
             <div v-if="loadingFiles || loadingPreview" class="p-6 text-center text-zinc-500">
-              读取目录中...
+              {{ t('workspace.readingFiles') }}
             </div>
             <div
               v-else-if="visibleFileEntries.length === 0"
               class="p-6 text-center text-zinc-500 space-y-2"
             >
-              <div>{{ fileFilterQuery.trim() ? '无匹配文件' : '当前目录为空' }}</div>
+              <div>{{ fileFilterQuery.trim() ? t('workspace.noMatchingFiles') : t('workspace.emptyDirectory') }}</div>
               <button
                 v-if="hideNoiseFiles && hiddenNoiseCount > 0"
                 type="button"
                 class="text-[11px] text-amber-400 hover:text-amber-300"
                 @click="hideNoiseFiles = false"
               >
-                显示已过滤的 {{ hiddenNoiseCount }} 个隐藏或缓存项
+                {{ t('workspace.showHiddenItems', { count: hiddenNoiseCount }) }}
               </button>
             </div>
             <div v-else class="divide-y divide-zinc-800/50">
@@ -1939,7 +2444,7 @@ onUnmounted(() => {
                 @click="loadFiles(parentBrowsePath)"
               >
                 <ArrowUp class="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                <span>上级目录</span>
+                <span>{{ t('workspace.parentDirectory') }}</span>
               </button>
 
               <div
@@ -1968,14 +2473,104 @@ onUnmounted(() => {
                   </span>
                   <button
                     type="button"
-                    title="将相对路径插入右侧对话框"
+                    :title="t('workspace.quotePathTitle')"
                     class="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-[10px] text-zinc-300 hover:text-amber-300 transition-all"
                     @click.stop="insertFileRefIntoChat(entry.path, entry.is_dir)"
                   >
-                    引用
+                    {{ t('workspace.quoteShort') }}
                   </button>
                 </div>
               </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- TAB B: Worker Git Status & Unified Diff Inspector -->
+        <div v-else class="flex-1 overflow-y-auto min-h-0 flex flex-col">
+          <div v-if="gitError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
+            {{ gitError }}
+          </div>
+          <div v-else-if="loadingGitStatus && !workerGitStatus" class="p-6 text-center text-zinc-500">
+            {{ t('workspace.loadingDiff') }}
+          </div>
+          <div v-else-if="!workerGitStatus?.is_git" class="p-6 text-center text-zinc-500">
+            {{ t('workspace.notGitRepo') }}
+          </div>
+          <div v-else-if="workerGitStatus.changed_count === 0" class="p-6 text-center text-zinc-400 space-y-1.5">
+            <Check class="w-5 h-5 text-emerald-400 mx-auto" />
+            <div>{{ t('workspace.workingTreeClean') }}</div>
+          </div>
+          <template v-else>
+            <!-- Changed File Selector List -->
+            <div class="max-h-40 overflow-y-auto border-b border-zinc-800/80 divide-y divide-zinc-800/50 shrink-0 bg-zinc-900/35">
+              <button
+                type="button"
+                class="w-full text-left px-3 py-1.5 flex items-center justify-between text-[11px] font-mono transition-colors"
+                :class="
+                  selectedDiffFile === ''
+                    ? 'bg-amber-500/15 text-amber-300 font-medium'
+                    : 'text-zinc-400 hover:bg-zinc-900'
+                "
+                @click="loadWorkerGitDiff('')"
+              >
+                <span>{{ t('workspace.allChanges', { count: workerGitStatus.changed_count }) }}</span>
+              </button>
+              <div
+                v-for="gf in workerGitStatus.files"
+                :key="gf.path"
+                class="group px-3 py-1.5 flex items-center justify-between gap-2 transition-colors"
+                :class="selectedDiffFile === gf.path ? 'bg-amber-500/10' : 'hover:bg-zinc-900/80'"
+              >
+                <button
+                  type="button"
+                  class="flex-1 min-w-0 text-left flex items-center gap-2 font-mono text-[11px]"
+                  @click="loadWorkerGitDiff(gf.path)"
+                >
+                  <span
+                    class="w-4 h-4 rounded border text-[10px] font-bold inline-flex items-center justify-center shrink-0"
+                    :class="gitStatusBadgeClass(gf.status)"
+                  >
+                    {{ gf.status }}
+                  </span>
+                  <span
+                    class="truncate"
+                    :class="selectedDiffFile === gf.path ? 'text-amber-200 font-medium' : 'text-zinc-300'"
+                  >
+                    {{ gf.path }}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  :title="t('workspace.quotePathTitle')"
+                  class="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-[10px] text-zinc-300 hover:text-amber-300 shrink-0"
+                  @click.stop="insertFileRefIntoChat(gf.path, false)"
+                >
+                  {{ t('workspace.quoteShort') }}
+                </button>
+              </div>
+            </div>
+
+            <!-- Syntax-Colored Unified Diff Output -->
+            <div class="flex-1 overflow-auto bg-zinc-950 p-2.5 font-mono text-[11px] leading-5">
+              <div v-if="loadingGitDiff" class="py-6 text-center text-zinc-500">
+                {{ t('workspace.loadingDiff') }}
+              </div>
+              <div v-else-if="!gitDiffText.trim()" class="py-6 text-center text-zinc-500">
+                {{ t('workspace.noDiffOutput') }}
+              </div>
+              <template v-else>
+                <div
+                  v-for="(line, lIdx) in gitDiffText.split('\n')"
+                  :key="lIdx"
+                  class="px-1.5 whitespace-pre"
+                  :class="diffLineStyle(line)"
+                >
+                  {{ line || ' ' }}
+                </div>
+                <div v-if="gitDiffTruncated" class="mt-2 px-2 py-1 rounded bg-amber-500/10 text-amber-300 text-[10px]">
+                  {{ t('workspace.diffTruncated') }}
+                </div>
+              </template>
             </div>
           </template>
         </div>
@@ -1983,12 +2578,12 @@ onUnmounted(() => {
 
       <!-- RIGHT DEDICATED GROUP CHAT PANEL -->
       <section
-        class="w-96 lg:w-[440px] xl:w-[500px] shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/85"
+        class="w-80 md:w-[360px] lg:w-[420px] xl:w-[480px] shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/85"
       >
         <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-950">
           <div class="flex items-center gap-2">
             <MessageSquare class="w-3.5 h-3.5 text-amber-400" />
-            <span class="text-xs font-semibold text-zinc-100">对话</span>
+            <span class="text-xs font-semibold text-zinc-100">{{ t('workspace.chatTitle') }}</span>
             <span class="text-[10px] font-mono text-zinc-500">{{ messages.length }}</span>
           </div>
         </div>
@@ -2006,11 +2601,11 @@ onUnmounted(() => {
           <div class="flex items-center justify-between gap-2">
             <div class="flex items-center gap-1.5 min-w-0">
               <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <div v-if="renamingSelected" class="inline-flex items-center gap-1 min-w-[160px]">
+              <div v-if="renamingSelected" class="inline-flex items-center gap-1 min-w-[140px]">
                 <Input
                   v-model="renameSelectedDraft"
                   class="h-6 text-xs px-2 bg-zinc-950 border-amber-500/50"
-                  placeholder="工蜂名称"
+                  :placeholder="t('sessions.workerName')"
                   @keydown.enter.prevent="saveSelectedRename"
                   @keydown.esc.prevent="renamingSelected = false"
                 />
@@ -2034,7 +2629,7 @@ onUnmounted(() => {
                 <span class="font-semibold text-zinc-100 truncate">{{ selectedAgent.display_name || selectedAgent.slug }}</span>
                 <button
                   type="button"
-                  title="重命名工蜂"
+                  :title="t('sessions.renameWorker')"
                   class="p-0.5 rounded text-zinc-500 hover:text-amber-400 transition-colors shrink-0"
                   @click="startRenameSelected"
                 >
@@ -2042,7 +2637,7 @@ onUnmounted(() => {
                 </button>
               </template>
               <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-4.5 shrink-0">
-                {{ selectedAgent.runtime_state === 'passed' ? '已阅跳过' : selectedAgent.runtime_state }}
+                {{ formatAgentRuntimeState(selectedAgent.runtime_state) }}
               </Badge>
             </div>
 
@@ -2050,35 +2645,35 @@ onUnmounted(() => {
               <button
                 v-if="selectedAgent.working_dir && selectedAgent.device_id"
                 type="button"
-                title="查看该工蜂工作目录文件"
+                :title="t('workspace.viewFilesTitle')"
                 class="px-1.5 py-0.5 rounded border transition-colors flex items-center gap-1 text-[11px]"
                 :class="
                   fileDrawerOpen
                     ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
                     : 'border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-zinc-300 hover:text-amber-300'
                 "
-                @click="toggleWorkerFiles"
+                @click="toggleWorkerFiles('files')"
               >
                 <FolderOpen class="w-3 h-3" />
-                文件
+                {{ t('workspace.filesTab') }}
               </button>
               <button
                 type="button"
-                title="换绑或重开 Session"
+                :title="t('workspace.rebindTitle')"
                 class="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-zinc-300 hover:text-amber-300 transition-colors flex items-center gap-1 text-[11px]"
                 @click="openRebindDialog"
               >
                 <ArrowLeftRight class="w-3 h-3" />
-                换绑
+                {{ t('workspace.rebindShort') }}
               </button>
               <button
                 type="button"
-                title="技能装配"
+                :title="t('workspace.skillsTitle')"
                 class="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-zinc-600 text-zinc-300 transition-colors flex items-center gap-1 text-[11px]"
                 @click="openAgentSkills"
               >
                 <BookOpen class="w-3 h-3" />
-                技能
+                {{ t('workspace.skillsShort') }}
               </button>
               <Button
                 v-if="selectedAgent.runtime_state === 'thinking' || selectedAgent.runtime_state === 'tool_running'"
@@ -2087,11 +2682,11 @@ onUnmounted(() => {
                 class="h-6 px-2 text-[11px] gap-1"
                 @click="cancelTurn(selectedAgent.id)"
               >
-                <Square class="w-2.5 h-2.5" /> 停止
+                <Square class="w-2.5 h-2.5" /> {{ t('workspace.stopTurn') }}
               </Button>
               <button
                 type="button"
-                title="卸载工位"
+                :title="t('workspace.removeSeatTitle')"
                 class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
                 @click="removeAgent(selectedAgent.id)"
               >
@@ -2099,7 +2694,7 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
-                title="关闭状态条"
+                :title="t('workspace.closeStripTitle')"
                 class="p-1 rounded text-zinc-500 hover:text-zinc-200 transition-colors"
                 @click="selectedAgentId = null"
               >
@@ -2108,9 +2703,9 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- Native Session Identity, Bound Device + Working Dir & One-Click Copy Resume -->
-          <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
-            <div class="flex items-center gap-1.5 min-w-0">
+          <!-- Native Session Identity, Permission Tier, Git Branch/Dirty Pill, Working Dir & Copy Resume -->
+          <div class="flex items-center justify-between gap-1.5 flex-wrap text-[11px] font-mono text-zinc-400">
+            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
               <span class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0">
                 <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5 shrink-0" />
                 {{ selectedAgent.provider_id }}
@@ -2118,16 +2713,70 @@ onUnmounted(() => {
               <span v-if="selectedAgent.external_session_id" class="text-zinc-300 shrink-0">
                 #{{ selectedAgent.external_session_id.slice(0, 8) }}
               </span>
-              <span v-else class="text-zinc-500 shrink-0">待激活</span>
+              <span v-else class="text-zinc-500 shrink-0">{{ t('workspace.pendingActivation') }}</span>
+
+              <!-- Inline Execution Permission Tier Selector -->
+              <label
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 hover:border-amber-500/40 text-zinc-300 shrink-0"
+                :title="t('permission.label')"
+              >
+                <Shield
+                  class="w-3 h-3 shrink-0"
+                  :class="
+                    selectedAgent.permission_mode === 'plan'
+                      ? 'text-emerald-400'
+                      : selectedAgent.permission_mode === 'bypassPermissions'
+                        ? 'text-amber-400'
+                        : 'text-amber-300/80'
+                  "
+                />
+                <select
+                  :value="selectedAgent.permission_mode || 'default'"
+                  class="bg-transparent text-[11px] font-sans text-zinc-200 focus:outline-none cursor-pointer"
+                  @change="updateSelectedPermissionMode(($event.target as HTMLSelectElement).value)"
+                >
+                  <option
+                    v-for="opt in permissionOptions"
+                    :key="opt.value"
+                    :value="opt.value"
+                    class="bg-zinc-950 text-zinc-200"
+                  >
+                    {{ opt.label }}
+                  </option>
+                </select>
+              </label>
+
+              <!-- Live Git Branch & Uncommitted Changes Pill -->
+              <button
+                v-if="workerGitStatus?.is_git"
+                type="button"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border transition-colors shrink-0"
+                :class="
+                  workerGitStatus.changed_count > 0
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                    : 'border-zinc-800 bg-zinc-950 text-emerald-400/90 hover:border-zinc-700'
+                "
+                @click="toggleWorkerFiles('changes')"
+              >
+                <GitBranch class="w-3 h-3 shrink-0" />
+                <span>{{ workerGitStatus.branch }}</span>
+                <span
+                  v-if="workerGitStatus.changed_count > 0"
+                  class="px-1 rounded bg-amber-500/20 text-[10px] text-amber-200"
+                >
+                  +{{ workerGitStatus.changed_count }}
+                </span>
+              </button>
+
               <button
                 v-if="selectedAgent.working_dir"
                 type="button"
                 :title="`${selectedAgentDevice ? selectedAgentDevice.name + ': ' : ''}${selectedAgent.working_dir}`"
-                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800/90 bg-zinc-950/70 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors min-w-0"
-                @click="toggleWorkerFiles"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800/90 bg-zinc-950/70 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors min-w-0 max-w-full"
+                @click="toggleWorkerFiles('files')"
               >
                 <Folder class="w-3 h-3 text-amber-400/80 shrink-0" />
-                <span v-if="selectedAgentDevice" class="text-zinc-500 truncate max-w-28">{{ selectedAgentDevice.name }}:</span>
+                <span v-if="selectedAgentDevice" class="text-zinc-500 truncate max-w-20">{{ selectedAgentDevice.name }}:</span>
                 <span class="truncate text-zinc-300">{{ formatCompactPath(selectedAgent.working_dir, 2) }}</span>
               </button>
             </div>
@@ -2135,13 +2784,13 @@ onUnmounted(() => {
             <button
               v-if="selectedAgent.external_session_id"
               type="button"
-              :title="`复制本机续接命令: ${resolveResumeCommand(selectedAgent)}`"
+              :title="t('workspace.copyResumeTitle', { cmd: resolveResumeCommand(selectedAgent) })"
               class="shrink-0 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors flex items-center gap-1"
               @click="copyResumeCommand"
             >
               <Check v-if="copiedResumeId" class="w-3 h-3 text-emerald-400" />
               <Copy v-else class="w-3 h-3" />
-              <span>{{ copiedResumeId ? '已复制' : '续接命令' }}</span>
+              <span>{{ copiedResumeId ? t('common.copied') : t('workspace.resumeCmdShort') }}</span>
             </button>
           </div>
         </div>
@@ -2162,7 +2811,7 @@ onUnmounted(() => {
                 </div>
                 <div class="min-w-0">
                   <div class="text-xs font-semibold text-zinc-100 truncate">
-                    {{ selectedAgent.display_name || selectedAgent.slug }} 已就绪
+                    {{ t('workspace.workerReady', { name: selectedAgent.display_name || selectedAgent.slug }) }}
                   </div>
                   <div class="text-[11px] font-mono text-zinc-500 truncate">
                     {{ selectedAgent.working_dir || selectedAgent.provider_id }}
@@ -2184,14 +2833,14 @@ onUnmounted(() => {
               </div>
             </div>
             <span v-else class="text-xs text-zinc-500">
-              点击中央六边形工位选择或添加工蜂开始协作
+              {{ t('workspace.selectHexHint') }}
             </span>
           </div>
 
           <div
             v-for="m in messages"
             :key="m.id"
-            class="rounded-md border p-3 text-sm space-y-1.5"
+            class="rounded-md border p-3 text-sm space-y-2"
             :class="
               m.sender_type === 'human' || m.sender_type === 'user'
                 ? 'border-amber-500/25 bg-amber-500/5'
@@ -2206,7 +2855,7 @@ onUnmounted(() => {
                   class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0"
                 >
                   <Terminal class="w-2.5 h-2.5" />
-                  终端同步
+                  {{ t('workspace.terminalSync') }}
                 </span>
               </div>
               <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0">
@@ -2214,29 +2863,60 @@ onUnmounted(() => {
                 {{ m.meta.provider_id }}
               </span>
             </div>
+
+            <!-- Persisted Tool-Call Trajectory Pills -->
+            <div v-if="m.meta?.tool_calls?.length" class="flex flex-wrap gap-1">
+              <span
+                v-for="(tc, tIdx) in m.meta.tool_calls.slice(0, 12)"
+                :key="tIdx"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950/90 border border-zinc-800 text-[10.5px] font-mono text-zinc-300 max-w-full"
+              >
+                <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                <span class="text-amber-300/95 shrink-0">{{ summarizeToolCall(tc).name }}</span>
+                <span v-if="summarizeToolCall(tc).detail" class="text-zinc-500 truncate">
+                  {{ summarizeToolCall(tc).detail }}
+                </span>
+              </span>
+            </div>
+
             <details
               v-if="m.meta?.thoughts"
               class="text-xs text-zinc-400 bg-zinc-950/70 rounded p-2 border border-zinc-800/70"
             >
-              <summary class="cursor-pointer select-none">思考过程</summary>
+              <summary class="cursor-pointer select-none">{{ t('workspace.thoughtProcess') }}</summary>
               <pre class="whitespace-pre-wrap mt-1.5 font-mono text-[11px]">{{ m.meta.thoughts }}</pre>
             </details>
-            <div class="whitespace-pre-wrap leading-relaxed text-zinc-100">{{ m.content }}</div>
+            <ChatMarkdown :content="m.content" />
           </div>
 
           <div
             v-for="(buf, aid) in streamingBuffers"
             :key="aid"
-            class="rounded-md border border-amber-500/40 p-3 text-sm space-y-1 bg-amber-500/5"
+            class="rounded-md border border-amber-500/40 p-3 text-sm space-y-2 bg-amber-500/5"
           >
             <div class="text-xs text-amber-400 font-medium flex items-center gap-1.5">
               <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              {{ agents.find((a) => a.id === aid)?.display_name || agents.find((a) => a.id === aid)?.slug || '工蜂' }}
+              {{
+                agents.find((a) => a.id === aid)?.display_name ||
+                agents.find((a) => a.id === aid)?.slug ||
+                t('sessions.title')
+              }}
+            </div>
+            <div v-if="buf.tools?.length" class="flex flex-wrap gap-1">
+              <span
+                v-for="(tc, tIdx) in buf.tools"
+                :key="tIdx"
+                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-[10.5px] font-mono text-amber-200 max-w-full"
+              >
+                <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                <span class="shrink-0">{{ tc.name }}</span>
+                <span v-if="tc.detail" class="text-zinc-400 truncate">{{ tc.detail }}</span>
+              </span>
             </div>
             <div v-if="buf.thoughts" class="whitespace-pre-wrap text-xs text-zinc-400 font-mono">
               {{ buf.thoughts }}
             </div>
-            <div class="whitespace-pre-wrap text-zinc-100">{{ buf.text }}</div>
+            <ChatMarkdown v-if="buf.text" :content="buf.text" />
           </div>
         </div>
 
@@ -2248,7 +2928,7 @@ onUnmounted(() => {
           <div class="flex items-center justify-between text-[11px]">
             <span class="font-medium text-amber-300 flex items-center gap-1.5">
               <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5" />
-              {{ selectedAgent.display_name || selectedAgent.slug }} 待首条指令激活
+              {{ t('workspace.pendingFirstPrompt', { name: selectedAgent.display_name || selectedAgent.slug }) }}
             </span>
           </div>
           <div class="flex flex-wrap gap-1.5">
@@ -2264,8 +2944,71 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Chat Composer -->
-        <div class="border-t border-zinc-800/80 p-3 space-y-2 shrink-0 bg-zinc-950">
+        <!-- Chat Composer (With @ Keyboard Autocomplete & Clipboard Image / File Attachments) -->
+        <div class="border-t border-zinc-800/80 p-3 space-y-2 shrink-0 bg-zinc-950 relative">
+          <!-- Floating @ Mention Keyboard Autocomplete Menu -->
+          <div
+            v-if="mentionOpen && mentionCandidates.length > 0"
+            class="absolute left-3 right-3 bottom-full mb-1.5 z-30 rounded-md border border-zinc-800 bg-zinc-950/98 backdrop-blur shadow-2xl divide-y divide-zinc-800/70 max-h-44 overflow-y-auto"
+          >
+            <button
+              v-for="(cand, cIdx) in mentionCandidates"
+              :key="cand.id"
+              type="button"
+              class="w-full text-left px-3 py-1.5 text-xs flex items-center justify-between gap-2 transition-colors"
+              :class="
+                cIdx === mentionHighlightIdx
+                  ? 'bg-amber-500/15 text-amber-200'
+                  : 'text-zinc-300 hover:bg-zinc-900'
+              "
+              @mousedown.prevent="selectMentionCandidate(cand)"
+            >
+              <span class="inline-flex items-center gap-2 min-w-0">
+                <ProviderGlyph :provider-id="cand.provider_id" class="w-3.5 h-3.5 shrink-0" />
+                <span class="font-medium truncate">{{ cand.display_name || cand.slug }}</span>
+              </span>
+              <span class="text-[10px] font-mono text-zinc-500 shrink-0">@{{ cand.slug }}</span>
+            </button>
+          </div>
+
+          <div
+            v-if="composerError"
+            class="rounded border border-red-500/35 bg-red-950/25 px-2.5 py-1 text-[11px] text-red-300 flex items-center justify-between gap-2"
+          >
+            <span>{{ composerError }}</span>
+            <button type="button" class="text-red-300/80 hover:text-red-200" @click="composerError = ''">
+              <X class="w-3 h-3" />
+            </button>
+          </div>
+
+          <!-- Pending Attachment Chips -->
+          <div v-if="pendingAttachments.length > 0 || uploadingAttachment" class="flex flex-wrap items-center gap-1.5">
+            <div
+              v-for="att in pendingAttachments"
+              :key="att.id"
+              class="inline-flex items-center gap-1.5 px-2 py-1 rounded border border-amber-500/35 bg-amber-500/10 text-[11px] font-mono text-amber-200 max-w-full"
+            >
+              <img
+                v-if="att.previewUrl"
+                :src="att.previewUrl"
+                :alt="att.name"
+                class="w-5 h-5 rounded object-cover border border-zinc-800 shrink-0"
+              />
+              <Paperclip v-else class="w-3 h-3 text-amber-400 shrink-0" />
+              <span class="truncate max-w-40">{{ att.name }}</span>
+              <button
+                type="button"
+                class="text-zinc-400 hover:text-zinc-100 shrink-0"
+                @click="removePendingAttachment(att.id)"
+              >
+                <X class="w-3 h-3" />
+              </button>
+            </div>
+            <span v-if="uploadingAttachment" class="text-[11px] font-mono text-amber-400 animate-pulse">
+              {{ t('workspace.uploadingAttachment') }}
+            </span>
+          </div>
+
           <div v-if="agents.length" class="flex flex-wrap gap-1">
             <button
               v-for="a in agents"
@@ -2277,14 +3020,44 @@ onUnmounted(() => {
               @{{ a.display_name || a.slug }}
             </button>
           </div>
-          <form class="flex gap-2" @submit.prevent="sendMessage">
-            <Input
-              v-model="chatInput"
-              placeholder="发消息由相关工蜂自主响应，或 @工蜂名称 定向调用"
-              class="h-8 text-xs"
-            />
-            <Button type="submit" size="sm" class="h-8 px-3 text-xs gap-1 shrink-0">
-              <Send class="w-3.5 h-3.5" /> 发送
+
+          <input
+            ref="attachmentInputRef"
+            type="file"
+            accept="image/*,.pdf,.txt,.md,.csv,.json,.yaml,.yml,.log"
+            multiple
+            class="hidden"
+            @change="onAttachmentFileChange"
+          />
+
+          <form class="flex gap-1.5" @submit.prevent="sendMessage">
+            <button
+              type="button"
+              :title="t('workspace.uploadAttachmentTitle')"
+              :disabled="uploadingAttachment"
+              class="h-8 w-8 rounded-md border border-zinc-800 bg-zinc-900 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 flex items-center justify-center shrink-0 transition-colors"
+              @click="attachmentInputRef?.click()"
+            >
+              <Paperclip class="w-3.5 h-3.5" />
+            </button>
+            <div ref="chatInputWrapRef" class="flex-1 min-w-0">
+              <Input
+                v-model="chatInput"
+                :placeholder="t('workspace.chatPlaceholder')"
+                class="h-8 text-xs"
+                @input="updateMentionAutocomplete"
+                @click="updateMentionAutocomplete"
+                @keydown="onComposerKeydown"
+                @paste="onComposerPaste"
+              />
+            </div>
+            <Button
+              type="submit"
+              size="sm"
+              class="h-8 px-3 text-xs gap-1 shrink-0"
+              :disabled="uploadingAttachment || (!chatInput.trim() && pendingAttachments.length === 0)"
+            >
+              <Send class="w-3.5 h-3.5" /> {{ t('workspace.send') }}
             </Button>
           </form>
         </div>
@@ -2293,12 +3066,12 @@ onUnmounted(() => {
 
     <!-- Mount Session Dialog (Zero Device Selection) -->
     <Dialog v-model:open="addDialogOpen">
-      <DialogContent class="sm:max-w-lg">
+      <DialogContent class="sm:max-w-lg max-h-[88vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>添加工蜂 ({{ newAgent.hex_q }}, {{ newAgent.hex_r }})</DialogTitle>
+          <DialogTitle>{{ t('workspace.addWorkerAt', { q: newAgent.hex_q, r: newAgent.hex_r }) }}</DialogTitle>
         </DialogHeader>
 
-        <div class="grid gap-3 py-1 text-xs">
+        <div class="grid gap-3 py-1 text-xs overflow-y-auto pr-1">
           <!-- Mount Mode Switch -->
           <div class="grid grid-cols-2 gap-1.5 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
             <button
@@ -2311,7 +3084,7 @@ onUnmounted(() => {
               "
               @click="mountMode = 'existing'"
             >
-              挂载已分享 Session
+              {{ t('workspace.mountExistingMode') }}
             </button>
             <button
               type="button"
@@ -2326,16 +3099,16 @@ onUnmounted(() => {
                 syncNewModeTargetDevice()
               "
             >
-              新建空 Session
+              {{ t('workspace.createNewMode') }}
             </button>
           </div>
 
           <!-- Primary Worker Bee Name + Live Pinyin DNS-Safe Slug with Random Suffix -->
           <div class="space-y-1">
-            <Label class="text-xs">工蜂名称</Label>
+            <Label class="text-xs">{{ t('sessions.workerName') }}</Label>
             <Input
               v-model="newAgent.display_name"
-              placeholder="支持中文或英文，例如：你好 / 前端重构 / Payment API"
+              :placeholder="t('sessions.workerNameInputPlaceholder')"
               class="h-8 text-xs"
             />
           </div>
@@ -2343,12 +3116,12 @@ onUnmounted(() => {
           <div class="space-y-1">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <Label class="text-xs">工蜂标识 (Slug)</Label>
+                <Label class="text-xs">{{ t('sessions.workerSlug') }}</Label>
                 <span
                   v-if="newAgentSlugBase && !newAgentSlugManual"
                   class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
                 >
-                  自动生成
+                  {{ t('common.autoGenerated') }}
                 </span>
               </div>
               <button
@@ -2357,13 +3130,13 @@ onUnmounted(() => {
                 class="text-[11px] text-amber-400 hover:text-amber-300"
                 @click="resetNewAgentAutoSlug"
               >
-                恢复自动生成
+                {{ t('common.restoreAuto') }}
               </button>
             </div>
             <div class="flex items-center">
               <Input
                 v-model="newAgentSlugBase"
-                placeholder="ni-hao"
+                placeholder="worker"
                 class="h-8 font-mono text-xs rounded-r-none flex-1"
                 :class="
                   (newAgentSlugBase && !newAgentSlugValid) || newAgentSlugConflict
@@ -2383,10 +3156,10 @@ onUnmounted(() => {
               </span>
             </div>
             <p v-if="newAgentSlugBase && !newAgentSlugValid" class="text-[11px] text-destructive">
-              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+              {{ t('common.slugRuleError') }}
             </p>
             <p v-else-if="newAgentSlugConflict" class="text-[11px] text-destructive">
-              当前楼层已存在相同标识，请修改前缀
+              {{ t('common.slugConflictError') }}
             </p>
           </div>
 
@@ -2405,7 +3178,7 @@ onUnmounted(() => {
                     "
                     @click="mountProviderFilter = ''"
                   >
-                    全部
+                    {{ t('common.all') }}
                   </button>
                   <button
                     v-for="p in aggregatedProviders"
@@ -2432,7 +3205,7 @@ onUnmounted(() => {
                   @click="refreshMountSessions"
                 >
                   <RefreshCw class="w-3 h-3" :class="{ 'animate-spin': loadingSessions }" />
-                  刷新
+                  {{ t('common.refresh') }}
                 </button>
               </div>
 
@@ -2440,13 +3213,13 @@ onUnmounted(() => {
                 v-if="loadingSessions"
                 class="border border-zinc-800 rounded-md p-4 text-center text-zinc-500"
               >
-                正在获取分享会话...
+                {{ t('workspace.fetchingSharedSessions') }}
               </div>
               <div
                 v-else-if="filteredMountSessions.length === 0"
                 class="border border-dashed border-zinc-800 rounded-md p-3 text-center text-zinc-500"
               >
-                暂无已分享会话，可切换至「新建空 Session」或手填 Session ID
+                {{ t('workspace.noSharedSessionsHint') }}
               </div>
               <div
                 v-else
@@ -2492,18 +3265,18 @@ onUnmounted(() => {
 
             <div class="grid grid-cols-2 gap-2.5">
               <div class="space-y-1">
-                <Label class="text-xs">Session ID</Label>
+                <Label class="text-xs">{{ t('workspace.sessionIdLabel') }}</Label>
                 <Input
                   v-model="newAgent.external_session_id"
-                  placeholder="点选上方会话或手填 ID"
+                  :placeholder="t('workspace.sessionIdPlaceholder')"
                   class="h-8 font-mono text-xs"
                 />
               </div>
               <div class="space-y-1">
-                <Label class="text-xs">工蜂工作目录</Label>
+                <Label class="text-xs">{{ t('sessions.workingDir') }}</Label>
                 <Input
                   v-model="newAgent.working_dir"
-                  placeholder="/Users/you/workspace/my-worker"
+                  placeholder="/workspace/my-worker"
                   class="h-8 font-mono text-xs"
                 />
               </div>
@@ -2514,7 +3287,7 @@ onUnmounted(() => {
           <template v-else>
             <div class="grid grid-cols-2 gap-2.5">
               <div class="space-y-1">
-                <Label class="text-xs">目标设备</Label>
+                <Label class="text-xs">{{ t('sessions.targetDevice') }}</Label>
                 <Select v-model="newAgent.device_id" @update:model-value="onNewDeviceSelectChange">
                   <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
                     <div v-if="selectedNewDevice" class="flex items-center gap-2 min-w-0">
@@ -2525,12 +3298,12 @@ onUnmounted(() => {
                             ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
                             : 'bg-zinc-600'
                         "
-                        :title="selectedNewDevice.status === 'online' ? '在线' : '离线'"
+                        :title="selectedNewDevice.status === 'online' ? t('common.online') : t('common.offline')"
                       />
                       <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                       <span class="truncate font-mono text-zinc-100">{{ selectedNewDevice.name }}</span>
                     </div>
-                    <span v-else class="text-zinc-500">选择设备</span>
+                    <span v-else class="text-zinc-500">{{ t('sessions.selectDevice') }}</span>
                   </SelectTrigger>
                   <SelectContent class="bg-zinc-950 border-zinc-800">
                     <SelectItem
@@ -2558,7 +3331,7 @@ onUnmounted(() => {
               </div>
 
               <div class="space-y-1">
-                <Label class="text-xs">Agent 通道</Label>
+                <Label class="text-xs">{{ t('sessions.agentChannel') }}</Label>
                 <Select v-model="newAgent.provider_id">
                   <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
                     <div v-if="selectedNewProvider" class="flex items-center gap-2 min-w-0">
@@ -2569,7 +3342,7 @@ onUnmounted(() => {
                             ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
                             : 'bg-zinc-600'
                         "
-                        :title="selectedNewProvider.available ? '就绪' : '待机'"
+                        :title="selectedNewProvider.available ? t('common.ready') : t('common.standby')"
                       />
                       <ProviderGlyph
                         :provider-id="selectedNewProvider.provider_id"
@@ -2615,9 +3388,9 @@ onUnmounted(() => {
 
             <div class="space-y-1.5">
               <div class="flex items-center justify-between">
-                <Label class="text-xs">工蜂工作目录</Label>
+                <Label class="text-xs">{{ t('sessions.workingDir') }}</Label>
                 <label class="inline-flex items-center gap-2 cursor-pointer select-none">
-                  <span class="text-[11px] text-zinc-300">按名称自动建目录</span>
+                  <span class="text-[11px] text-zinc-300">{{ t('sessions.autoCreateDir') }}</span>
                   <Switch v-model="newAutoCreateDir" />
                 </label>
               </div>
@@ -2655,7 +3428,7 @@ onUnmounted(() => {
                 <div class="flex items-center gap-1.5">
                   <Input
                     v-model="newAgent.working_dir"
-                    placeholder="/Users/you/workspace/existing-project"
+                    placeholder="/workspace/existing-project"
                     class="h-8 font-mono text-xs flex-1"
                     @blur="onWorkingDirInput"
                   />
@@ -2668,7 +3441,7 @@ onUnmounted(() => {
                     @click="newDirBrowserOpen ? (newDirBrowserOpen = false) : browseNewAgentDir()"
                   >
                     <FolderOpen class="w-3.5 h-3.5 text-amber-400" />
-                    {{ newDirBrowserOpen ? '收起' : '选择目录' }}
+                    {{ newDirBrowserOpen ? t('bridge.collapse') : t('sessions.pickDir') }}
                   </Button>
                   <Button
                     v-if="newAgent.device_id"
@@ -2676,7 +3449,7 @@ onUnmounted(() => {
                     variant="outline"
                     size="sm"
                     class="h-8 px-2 text-xs shrink-0"
-                    title="手动新建目录"
+                    :title="t('sessions.manualNewDir')"
                     @click="newAgentFolderOpen = !newAgentFolderOpen"
                   >
                     <FolderPlus class="w-3.5 h-3.5" />
@@ -2689,7 +3462,7 @@ onUnmounted(() => {
                 >
                   <Input
                     v-model="newAgentFolderName"
-                    placeholder="输入新目录名"
+                    :placeholder="t('sessions.newDirNamePlaceholder')"
                     class="h-7 font-mono text-xs bg-zinc-950"
                     @keydown.enter.prevent="createNewAgentWorkerDir"
                   />
@@ -2700,7 +3473,7 @@ onUnmounted(() => {
                     :disabled="creatingNewAgentFolder || !newAgentFolderName.trim()"
                     @click="createNewAgentWorkerDir"
                   >
-                    {{ creatingNewAgentFolder ? '创建中' : '创建并选用' }}
+                    {{ creatingNewAgentFolder ? t('common.creating') : t('sessions.createAndUse') }}
                   </Button>
                 </div>
                 <div v-if="visibleNewRootShortcuts.length" class="flex flex-wrap gap-1 pt-0.5">
@@ -2733,13 +3506,13 @@ onUnmounted(() => {
                       @click="browseNewParentDir"
                     >
                       <ArrowUp class="w-3 h-3" />
-                      上级
+                      {{ t('sessions.parentDir') }}
                     </button>
                   </div>
 
-                  <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">正在读取目录...</div>
+                  <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">{{ t('sessions.readingDir') }}</div>
                   <div v-else-if="newBrowsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
-                    当前目录下无子文件夹（已选中当前目录）
+                    {{ t('sessions.noSubdirs') }}
                   </div>
                   <button
                     v-for="d in newBrowsedDirs"
@@ -2756,6 +3529,31 @@ onUnmounted(() => {
             </div>
           </template>
 
+          <!-- Execution Permission Tier -->
+          <div class="space-y-1">
+            <Label class="text-xs flex items-center gap-1.5">
+              <Shield class="w-3 h-3 text-amber-400" />
+              {{ t('permission.label') }}
+            </Label>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button
+                v-for="opt in createPermissionOptions"
+                :key="opt.value"
+                type="button"
+                :title="opt.desc"
+                class="px-2 py-1.5 rounded border text-left transition-colors"
+                :class="
+                  newAgent.permission_mode === opt.value
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                    : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
+                "
+                @click="newAgent.permission_mode = opt.value"
+              >
+                <div class="font-medium text-xs truncate">{{ opt.label }}</div>
+              </button>
+            </div>
+          </div>
+
           <!-- Optional Folded Supplement -->
           <div>
             <button
@@ -2765,13 +3563,13 @@ onUnmounted(() => {
             >
               <ChevronDown v-if="showAdvancedPrompt" class="w-3 h-3" />
               <ChevronRight v-else class="w-3 h-3" />
-              附加房间约束（可选）
+              {{ t('workspace.extraRoomPrompt') }}
             </button>
             <div v-if="showAdvancedPrompt" class="mt-2">
               <Textarea
                 v-model="newAgent.system_prompt"
                 rows="2"
-                placeholder="仅在需为该 Session 附加额外房间指令时填写"
+                :placeholder="t('workspace.extraRoomPromptPlaceholder')"
                 class="text-xs"
               />
             </div>
@@ -2791,7 +3589,7 @@ onUnmounted(() => {
             "
             @click="submitNewAgent"
           >
-            {{ creatingSeat ? '正在落位...' : '派驻上座' }}
+            {{ creatingSeat ? t('workspace.deployingSeat') : t('workspace.deploySeat') }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2801,7 +3599,9 @@ onUnmounted(() => {
     <Dialog v-model:open="rebindDialogOpen">
       <DialogContent class="sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>切换绑定 Session ({{ selectedAgent?.display_name || selectedAgent?.slug }})</DialogTitle>
+          <DialogTitle>
+            {{ t('workspace.rebindDialogTitle', { name: selectedAgent?.display_name || selectedAgent?.slug || '' }) }}
+          </DialogTitle>
         </DialogHeader>
 
         <div class="space-y-3 py-1 text-xs">
@@ -2809,7 +3609,7 @@ onUnmounted(() => {
             v-if="loadingRebindSessions"
             class="border border-zinc-800 rounded-md p-4 text-center text-zinc-500"
           >
-            扫描本机会话中...
+            {{ t('workspace.scanningLocalSessions') }}
           </div>
           <div
             v-else-if="rebindSessions.length > 0"
@@ -2842,11 +3642,11 @@ onUnmounted(() => {
 
           <div class="grid grid-cols-2 gap-2.5">
             <div class="space-y-1">
-              <Label class="text-xs">目标 Session ID</Label>
-              <Input v-model="rebindExternalId" placeholder="粘贴或选择 Session ID" class="h-8 font-mono text-xs" />
+              <Label class="text-xs">{{ t('workspace.targetSessionId') }}</Label>
+              <Input v-model="rebindExternalId" :placeholder="t('workspace.pasteOrPickSessionId')" class="h-8 font-mono text-xs" />
             </div>
             <div class="space-y-1">
-              <Label class="text-xs">工蜂工作目录</Label>
+              <Label class="text-xs">{{ t('sessions.workingDir') }}</Label>
               <Input v-model="rebindWorkingDir" class="h-8 font-mono text-xs" />
             </div>
           </div>
@@ -2855,10 +3655,10 @@ onUnmounted(() => {
         <DialogFooter class="flex items-center justify-between sm:justify-between gap-2">
           <Button variant="outline" size="sm" class="gap-1.5 text-xs" @click="resetToCleanSession">
             <RotateCcw class="w-3.5 h-3.5" />
-            重开干净 Session
+            {{ t('workspace.resetCleanSession') }}
           </Button>
           <Button size="sm" class="text-xs" @click="submitRebindSession">
-            确认绑定
+            {{ t('workspace.confirmBind') }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2868,7 +3668,7 @@ onUnmounted(() => {
     <Dialog v-model:open="skillDialogOpen">
       <DialogContent class="sm:max-w-md max-h-[80vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>同步共享技能 (@{{ selectedAgent?.slug }})</DialogTitle>
+          <DialogTitle>{{ t('workspace.syncSkillsTitle', { slug: selectedAgent?.slug || '' }) }}</DialogTitle>
         </DialogHeader>
         <div class="flex-1 overflow-y-auto space-y-2 py-1">
           <div
@@ -2878,10 +3678,10 @@ onUnmounted(() => {
             {{ skillError }}
           </div>
           <div v-if="loadingSkills && allSkills.length === 0" class="text-xs text-zinc-500 text-center py-6">
-            加载共享技能中...
+            {{ t('workspace.loadingSharedSkills') }}
           </div>
           <div v-else-if="allSkills.length === 0" class="text-xs text-zinc-500 text-center py-6">
-            暂无在线 Bridge 共享技能
+            {{ t('workspace.noOnlineSharedSkills') }}
           </div>
           <div
             v-for="sk in allSkills"
@@ -2904,10 +3704,10 @@ onUnmounted(() => {
             >
               {{
                 syncingSkillId === sk.id
-                  ? '同步中...'
+                  ? t('workspace.syncingSkill')
                   : syncedSkillSlugs[`${selectedAgent?.id}:${sk.slug}`]
-                    ? '已同步'
-                    : '同步到目录'
+                    ? t('workspace.skillSynced')
+                    : t('workspace.syncToDir')
               }}
             </Button>
           </div>
@@ -2921,7 +3721,7 @@ onUnmounted(() => {
         <DialogHeader>
           <DialogTitle class="flex items-center gap-2 text-sm">
             <FileText class="w-4 h-4 text-amber-400" />
-            <span>黑板</span>
+            <span>{{ t('workspace.blackboard') }}</span>
             <span class="text-xs font-mono font-normal text-zinc-500">v{{ blackboardVersion }}</span>
           </DialogTitle>
         </DialogHeader>
@@ -2935,7 +3735,7 @@ onUnmounted(() => {
           <Textarea
             v-model="blackboardDraft"
             rows="10"
-            placeholder="# 当前协作目标"
+            :placeholder="t('workspace.blackboardPlaceholder')"
             class="font-mono text-xs bg-zinc-900/70 border-zinc-800 min-h-[200px]"
             @input="blackboardError = ''"
             @keydown.meta.enter.prevent="saveBlackboard"
@@ -2944,11 +3744,11 @@ onUnmounted(() => {
         </div>
         <DialogFooter>
           <Button variant="outline" size="sm" class="text-xs" @click="blackboardDialogOpen = false">
-            取消
+            {{ t('common.cancel') }}
           </Button>
           <Button size="sm" class="text-xs gap-1.5" :disabled="savingBb" @click="saveBlackboard">
             <Save class="w-3.5 h-3.5" />
-            {{ savingBb ? '保存中...' : '保存' }}
+            {{ savingBb ? t('common.saving') : t('common.save') }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -2960,9 +3760,9 @@ onUnmounted(() => {
         <DialogHeader>
           <DialogTitle class="flex items-center gap-2 text-sm">
             <LayoutGrid class="w-4 h-4 text-amber-400" />
-            <span>任务</span>
+            <span>{{ t('workspace.tasks') }}</span>
             <span v-if="tasks.length > 0" class="text-xs font-mono font-normal text-zinc-500">
-              {{ openTaskCount }} 进行 / 共 {{ tasks.length }}
+              {{ t('workspace.taskSummary', { open: openTaskCount, total: tasks.length }) }}
             </span>
           </DialogTitle>
         </DialogHeader>
@@ -2970,7 +3770,7 @@ onUnmounted(() => {
         <form class="flex items-center gap-2 pt-1 shrink-0" @submit.prevent="createTask">
           <Input
             v-model="newTaskTitle"
-            placeholder="新增任务标题"
+            :placeholder="t('workspace.newTaskPlaceholder')"
             class="h-8 text-xs flex-1"
             @input="taskError = ''"
           />
@@ -2978,7 +3778,7 @@ onUnmounted(() => {
             v-model="newTaskAssignee"
             class="h-8 w-32 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200 shrink-0"
           >
-            <option value="">未指派</option>
+            <option value="">{{ t('workspace.unassigned') }}</option>
             <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
           </select>
           <Button
@@ -2987,7 +3787,7 @@ onUnmounted(() => {
             class="h-8 px-3 text-xs shrink-0"
             :disabled="creatingTask || !newTaskTitle.trim()"
           >
-            {{ creatingTask ? '添加中' : '添加' }}
+            {{ creatingTask ? t('common.adding') : t('common.add') }}
           </Button>
         </form>
 
@@ -3000,7 +3800,7 @@ onUnmounted(() => {
 
         <div class="flex-1 overflow-y-auto space-y-2 py-2 min-h-[120px]">
           <div v-if="tasks.length === 0" class="text-xs text-zinc-500 text-center py-8">
-            暂无任务
+            {{ t('workspace.noTasks') }}
           </div>
           <div
             v-for="tk in tasks"
@@ -3016,7 +3816,7 @@ onUnmounted(() => {
               </span>
               <button
                 type="button"
-                title="删除任务"
+                :title="t('workspace.deleteTaskTitle')"
                 class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors shrink-0"
                 @click="removeTask(tk.id)"
               >
@@ -3028,7 +3828,7 @@ onUnmounted(() => {
                 {{
                   tk.assignee_agent_id
                     ? `@${agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || agents.find((a) => a.id === tk.assignee_agent_id)?.slug || '-'}`
-                    : '未指派'
+                    : t('workspace.unassigned')
                 }}
               </span>
               <div class="flex items-center gap-1.5 shrink-0">
@@ -3037,10 +3837,10 @@ onUnmounted(() => {
                   class="h-6 rounded border border-zinc-800 bg-zinc-950 px-1.5 text-[11px] text-zinc-300"
                   @change="setTaskStatus(tk.id, ($event.target as HTMLSelectElement).value)"
                 >
-                  <option value="todo">待办</option>
-                  <option value="in_progress">进行中</option>
-                  <option value="review">待审</option>
-                  <option value="done">已完成</option>
+                  <option value="todo">{{ t('workspace.statusTodo') }}</option>
+                  <option value="in_progress">{{ t('workspace.statusInProgress') }}</option>
+                  <option value="review">{{ t('workspace.statusReview') }}</option>
+                  <option value="done">{{ t('workspace.statusDone') }}</option>
                 </select>
                 <Button
                   variant="outline"
@@ -3049,7 +3849,7 @@ onUnmounted(() => {
                   @click="dispatchTask(tk.id)"
                 >
                   <Play class="w-2.5 h-2.5 text-amber-400" />
-                  派发
+                  {{ t('workspace.dispatchTask') }}
                 </Button>
               </div>
             </div>
@@ -3064,7 +3864,7 @@ onUnmounted(() => {
         <DialogHeader>
           <DialogTitle class="flex items-center gap-2 text-sm">
             <Clock class="w-4 h-4 text-amber-400" />
-            <span>定时</span>
+            <span>{{ t('workspace.schedules') }}</span>
           </DialogTitle>
         </DialogHeader>
 
@@ -3072,7 +3872,7 @@ onUnmounted(() => {
           <div class="grid grid-cols-2 gap-2">
             <Input
               v-model="newSched.name"
-              placeholder="定时名称"
+              :placeholder="t('workspace.scheduleNamePlaceholder')"
               class="h-8 text-xs"
               @input="scheduleError = ''"
             />
@@ -3104,7 +3904,7 @@ onUnmounted(() => {
           </div>
           <Input
             v-model="newSched.prompt"
-            placeholder="触发时发送的指令内容"
+            :placeholder="t('workspace.schedulePromptPlaceholder')"
             class="h-8 text-xs"
             @input="scheduleError = ''"
           />
@@ -3113,7 +3913,7 @@ onUnmounted(() => {
               v-model="newSched.target_agent_id"
               class="flex-1 h-8 rounded-md border border-zinc-800 bg-zinc-950 px-2 text-xs text-zinc-200"
             >
-              <option value="">房间自动路由</option>
+              <option value="">{{ t('workspace.roomAutoRoute') }}</option>
               <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
             </select>
             <Button
@@ -3122,7 +3922,7 @@ onUnmounted(() => {
               class="h-8 px-3 text-xs shrink-0"
               :disabled="creatingSchedule || !newSched.name.trim() || !newSched.prompt.trim()"
             >
-              {{ creatingSchedule ? '添加中' : '添加' }}
+              {{ creatingSchedule ? t('common.adding') : t('common.add') }}
             </Button>
           </div>
           <div
@@ -3135,7 +3935,7 @@ onUnmounted(() => {
 
         <div class="flex-1 overflow-y-auto space-y-2 py-2 min-h-[100px]">
           <div v-if="schedules.length === 0" class="text-xs text-zinc-500 text-center py-6">
-            暂无定时
+            {{ t('workspace.noSchedules') }}
           </div>
           <div
             v-for="s in schedules"
@@ -3153,7 +3953,7 @@ onUnmounted(() => {
             </div>
             <button
               type="button"
-              title="删除定时"
+              :title="t('workspace.deleteScheduleTitle')"
               class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors shrink-0"
               @click="removeSchedule(s.id)"
             >

@@ -16,8 +16,6 @@ from bee_bridge.config import (
     save_config,
     serialize_config_summary,
 )
-from bee_bridge.drivers.base import CapabilityDescriptor
-from bee_bridge.drivers.external_worker import RegisteredExternalWorker, external_worker_registry
 
 if TYPE_CHECKING:
     from bee_bridge.providers.registry import ProviderRegistry
@@ -162,27 +160,6 @@ class LocalStatusServer:
         body_bytes = b""
         if 0 < content_length < 1_000_000:
             body_bytes = await reader.readexactly(content_length)
-
-        if method == "POST" and path == "/api/local/workers/register":
-            try:
-                payload = json.loads(body_bytes.decode("utf-8"))
-                caps_raw = payload.get("capabilities") or {}
-                worker = RegisteredExternalWorker(
-                    worker_id=str(payload["worker_id"]),
-                    provider_id=str(payload["provider_id"]),
-                    callback_url=str(payload["callback_url"]),
-                    models=list(payload.get("models") or []),
-                    capabilities=CapabilityDescriptor(
-                        **{k: bool(v) for k, v in caps_raw.items() if hasattr(CapabilityDescriptor, k)}
-                    ),
-                )
-                external_worker_registry.register(worker)
-                resp_body = json.dumps({"ok": True, "worker_id": worker.worker_id}).encode("utf-8")
-                await self._write_http(writer, "200 OK", "application/json", resp_body)
-            except Exception as exc:
-                resp_body = json.dumps({"error": str(exc)}).encode("utf-8")
-                await self._write_http(writer, "400 Bad Request", "application/json", resp_body)
-            return
 
         if method == "GET" and path == "/api/local/sessions":
             resp_body = json.dumps(

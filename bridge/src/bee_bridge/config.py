@@ -11,19 +11,20 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 DEFAULT_CONFIG_DIR = Path.home() / ".bee-work"
 DEFAULT_CONFIG_PATH = DEFAULT_CONFIG_DIR / "bridge.json"
 
 
 class CustomProviderConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     provider_id: str
     display_name: str
-    driver_kind: str = "cli_stream"  # cli_stream | local_rpc
+    driver_kind: str = "cli_stream"
     command: str = ""
     args: list[str] = Field(default_factory=list)
-    endpoint: str = ""
     skill_dir_rel: str = ".agents/skills"
     global_skill_dirs: list[str] = Field(default_factory=list)
     cli_label: str = ""
@@ -32,6 +33,8 @@ class CustomProviderConfig(BaseModel):
 
 
 class BridgeConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
     server_url: str = "http://127.0.0.1:4510"
     connect_host: str | None = None
     device_name: str = ""
@@ -41,7 +44,6 @@ class BridgeConfig(BaseModel):
     extra_paths: list[str] = Field(default_factory=list)
     extra_env: dict[str, str] = Field(default_factory=dict)
     local_status_port: int = 4519
-    rpc_endpoints: dict[str, str] = Field(default_factory=dict)
     custom_providers: list[CustomProviderConfig] = Field(default_factory=list)
     session_share_mode: str = "all"  # "all" (分享授权目录下全部，排除 hidden) | "allowlist" (仅分享 shared 列表)
     shared_session_ids: list[str] = Field(default_factory=list)

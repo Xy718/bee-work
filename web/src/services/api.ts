@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { i18n } from '@/i18n'
 
 const TOKEN_KEY = 'bee_work_access_token'
 
@@ -37,7 +38,8 @@ api.interceptors.response.use(
   },
 )
 
-export function extractApiError(err: unknown, fallback = '请求失败，请检查输入后重试'): string {
+export function extractApiError(err: unknown, fallback?: string): string {
+  const defaultFallback = fallback ?? i18n.global.t('common.requestFailed')
   const respData = (err as { response?: { data?: unknown } })?.response?.data
   if (respData && typeof respData === 'object') {
     const detail = (respData as { detail?: unknown; message?: unknown }).detail
@@ -69,5 +71,5 @@ export function extractApiError(err: unknown, fallback = '请求失败，请检�
   if (typeof rawMsg === 'string' && rawMsg.trim()) {
     return rawMsg.trim()
   }
-  return fallback
+  return defaultFallback
 }

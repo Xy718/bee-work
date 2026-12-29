@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 import {
   ArrowRight,
   ArrowUp,
@@ -16,9 +17,10 @@ import {
   Radio,
   RefreshCw,
   Search,
+  Shield,
   X,
 } from 'lucide-vue-next'
-import { api } from '@/services/api'
+import { api, extractApiError } from '@/services/api'
 import { floorCode } from '@/composables/useHiveLayout'
 import { spiralLayout } from '@/composables/useHexLayout'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
@@ -100,6 +102,7 @@ interface WorkspaceFloorItem {
   }>
 }
 
+const { t } = useI18n()
 const router = useRouter()
 const loading = ref(false)
 const onlineNodes = ref(0)
@@ -141,7 +144,14 @@ const newDisplayName = ref('')
 const newSlugBase = ref('')
 const newSlugSuffix = ref(generateSafeSuffix(6))
 const newSlugManual = ref(false)
+const newPermissionMode = ref<'plan' | 'acceptEdits' | 'bypassPermissions'>('acceptEdits')
 const newInitialPrompt = ref('')
+
+const permissionOptions = computed(() => [
+  { value: 'plan' as const, label: t('permission.plan'), desc: t('permission.planDesc') },
+  { value: 'acceptEdits' as const, label: t('permission.acceptEdits'), desc: t('permission.acceptEditsDesc') },
+  { value: 'bypassPermissions' as const, label: t('permission.bypassPermissions'), desc: t('permission.bypassPermissionsDesc') },
+])
 
 // Remote directory browser & dedicated folder creator inside Create dialog
 const dirBrowserOpen = ref(false)
@@ -370,6 +380,7 @@ function openCreateDialog() {
   newSlugBase.value = ''
   newSlugSuffix.value = generateSafeSuffix(6)
   newSlugManual.value = false
+  newPermissionMode.value = 'acceptEdits'
   autoCreateDirByName.value = true
 
   const firstDev = onlineDevices.value[0] || devices.value[0] || null
@@ -418,8 +429,7 @@ async function browseDeviceDir(targetPath?: string) {
     browsedDirs.value = data.directories || []
     newWorkingDir.value = browsedCurrentPath.value
   } catch (err: unknown) {
-    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    createError.value = msg || '读取目录失败'
+    createError.value = extractApiError(err, t('sessions.readDirFailed'))
   } finally {
     loadingDirs.value = false
   }
@@ -447,8 +457,7 @@ async function createWorkerDir() {
       await browseDeviceDir(createdPath)
     }
   } catch (err: unknown) {
-    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    createError.value = msg || '新建目录失败'
+    createError.value = extractApiError(err, t('sessions.createDirFailed'))
   } finally {
     creatingFolder.value = false
   }
@@ -492,7 +501,7 @@ async function submitCreateWorker() {
     let wsId = newWorkspaceId.value
     if (!wsId) {
       const { data: createdWs } = await api.post('/workspaces', {
-        name: 'B1 主工作层',
+        name: t('sessions.defaultB1Name'),
         slug: `b1-${Date.now().toString(36)}`,
         description: '',
       })
@@ -508,6 +517,7 @@ async function submitCreateWorker() {
       provider_id: newProviderId.value,
       external_session_id: null,
       working_dir: finalWorkingDir,
+      permission_mode: newPermissionMode.value,
       is_coordinator: (workspaces.value.find((w) => w.id === wsId)?.agents.length ?? 0) === 0,
       hex_q: coord.q,
       hex_r: coord.r,
@@ -523,8 +533,7 @@ async function submitCreateWorker() {
     createDialogOpen.value = false
     await router.push({ path: `/workspaces/${wsId}`, query: { spawn: createdAgent.id } })
   } catch (err: unknown) {
-    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    createError.value = msg || '创建工蜂失败'
+    createError.value = extractApiError(err, t('sessions.createWorkerFailed'))
   } finally {
     creating.value = false
   }
@@ -619,8 +628,7 @@ async function submitMountToFloor() {
       query: { spawn: createdAgent.id },
     })
   } catch (err: unknown) {
-    const msg = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail
-    mountError.value = msg || '挂载失败'
+    mountError.value = extractApiError(err, t('sessions.mountFailed'))
   }
 }
 
@@ -636,20 +644,20 @@ onMounted(loadPool)
     <!-- Top Header & Actions -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
-        <h1 class="text-lg font-semibold tracking-tight text-zinc-100">工蜂</h1>
+        <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('sessions.title') }}</h1>
         <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ sessions.length }} 已共享
+          {{ t('sessions.sharedCount', { count: sessions.length }) }}
         </span>
       </div>
 
       <div class="flex items-center gap-2">
         <div class="relative w-52">
           <Search class="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <Input v-model="keyword" placeholder="搜索工蜂、设备或目录" class="h-8 pl-8 text-xs" />
+          <Input v-model="keyword" :placeholder="t('sessions.searchPlaceholder')" class="h-8 pl-8 text-xs" />
         </div>
         <Button variant="outline" size="sm" :disabled="loading" class="h-8 text-xs gap-1.5" @click="loadPool">
           <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
-          刷新
+          {{ t('common.refresh') }}
         </Button>
         <Button
           size="sm"
@@ -658,7 +666,7 @@ onMounted(loadPool)
           @click="openCreateDialog"
         >
           <Plus class="w-3.5 h-3.5" />
-          新建工蜂
+          {{ t('sessions.newWorker') }}
         </Button>
       </div>
     </div>
@@ -675,7 +683,7 @@ onMounted(loadPool)
         "
         @click="activeProvider = ''"
       >
-        全部通道
+        {{ t('sessions.allChannels') }}
       </button>
       <button
         v-for="p in providers"
@@ -705,7 +713,7 @@ onMounted(loadPool)
           "
           @click="activeDeviceId = ''"
         >
-          全部设备
+          {{ t('sessions.allDevices') }}
         </button>
         <button
           v-for="d in onlineDevices"
@@ -730,10 +738,10 @@ onMounted(loadPool)
       class="rounded-lg border border-dashed border-zinc-800 p-10 text-center space-y-3"
     >
       <Radio class="w-7 h-7 text-amber-400 mx-auto" />
-      <div class="text-xs text-zinc-400">当前无在线 Bridge 节点</div>
+      <div class="text-xs text-zinc-400">{{ t('bridge.noOnlineNodes') }}</div>
       <Button size="sm" class="h-8 text-xs gap-1.5" @click="openBridgePairing">
         <Plus class="w-3.5 h-3.5" />
-        接入 Bridge
+        {{ t('nav.connectBridge') }}
       </Button>
     </div>
 
@@ -742,11 +750,11 @@ onMounted(loadPool)
       class="rounded-lg border border-dashed border-zinc-800 p-10 text-center space-y-3"
     >
       <div class="text-xs text-zinc-500">
-        暂无匹配的已共享会话，可直接点击右上角「新建工蜂」在指定设备上创建新会话
+        {{ t('sessions.emptyMatched') }}
       </div>
       <Button v-if="onlineDevices.length > 0" size="sm" class="h-8 text-xs gap-1.5" @click="openCreateDialog">
         <Plus class="w-3.5 h-3.5" />
-        新建工蜂
+        {{ t('sessions.newWorker') }}
       </Button>
     </div>
 
@@ -776,7 +784,7 @@ onMounted(loadPool)
               <Input
                 v-model="editingName"
                 class="h-7 text-xs px-2 bg-zinc-950 border-amber-500/50"
-                placeholder="输入工蜂名称"
+                :placeholder="t('sessions.workerNamePlaceholder')"
                 @keydown.enter.prevent="saveInlineRename(item)"
                 @keydown.esc.prevent="cancelInlineRename"
               />
@@ -784,7 +792,7 @@ onMounted(loadPool)
                 type="button"
                 class="p-1 rounded text-emerald-400 hover:bg-zinc-800"
                 :disabled="savingRename"
-                title="保存名称"
+                :title="t('sessions.saveName')"
                 @click="saveInlineRename(item)"
               >
                 <Check class="w-3.5 h-3.5" />
@@ -792,7 +800,7 @@ onMounted(loadPool)
               <button
                 type="button"
                 class="p-1 rounded text-zinc-400 hover:bg-zinc-800"
-                title="取消"
+                :title="t('common.cancel')"
                 @click="cancelInlineRename"
               >
                 <X class="w-3.5 h-3.5" />
@@ -804,7 +812,7 @@ onMounted(loadPool)
               </span>
               <button
                 type="button"
-                title="重命名工蜂"
+                :title="t('sessions.renameWorker')"
                 class="p-1 rounded text-zinc-500 hover:text-amber-400 hover:bg-zinc-800/80 opacity-70 group-hover:opacity-100 transition-all shrink-0"
                 @click="startInlineRename(item)"
               >
@@ -822,7 +830,7 @@ onMounted(loadPool)
               v-else-if="item.is_pending_session"
               class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/25 text-amber-300"
             >
-              待首轮激活
+              {{ t('sessions.pendingFirstTurn') }}
             </span>
           </div>
 
@@ -840,7 +848,7 @@ onMounted(loadPool)
               class="truncate max-w-xs text-zinc-600"
               :title="item.raw_title"
             >
-              源会话: {{ item.raw_title }}
+              {{ t('sessions.sourceSession', { title: item.raw_title }) }}
             </span>
             <span v-if="item.updated_at">{{ formatTime(item.updated_at) }}</span>
           </div>
@@ -869,7 +877,7 @@ onMounted(loadPool)
             @click="openMountToFloor(item)"
           >
             <Plus class="w-3 h-3" />
-            派驻楼层
+            {{ t('sessions.mountToFloor') }}
           </Button>
         </div>
       </div>
@@ -877,18 +885,18 @@ onMounted(loadPool)
 
     <!-- Create Brand-New Worker Session on Specified Device + Specified Agent -->
     <Dialog v-model:open="createDialogOpen">
-      <DialogContent class="sm:max-w-lg">
+      <DialogContent class="sm:max-w-lg max-h-[88vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>新建工蜂</DialogTitle>
+          <DialogTitle>{{ t('sessions.newWorker') }}</DialogTitle>
         </DialogHeader>
 
-        <div class="grid gap-3 py-1 text-xs">
+        <div class="grid gap-3 py-1 text-xs overflow-y-auto pr-1">
           <!-- 1. Worker Bee Name + Live Pinyin DNS-Safe Slug with Random Suffix -->
           <div class="space-y-1">
-            <Label class="text-xs">工蜂名称</Label>
+            <Label class="text-xs">{{ t('sessions.workerName') }}</Label>
             <Input
               v-model="newDisplayName"
-              placeholder="支持中文或英文，例如：你好 / 前端重构 / Payment API"
+              :placeholder="t('sessions.workerNameInputPlaceholder')"
               class="h-8 text-xs"
             />
           </div>
@@ -896,12 +904,12 @@ onMounted(loadPool)
           <div class="space-y-1">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <Label class="text-xs">工蜂标识 (Slug)</Label>
+                <Label class="text-xs">{{ t('sessions.workerSlug') }}</Label>
                 <span
                   v-if="newSlugBase && !newSlugManual"
                   class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
                 >
-                  自动生成
+                  {{ t('common.autoGenerated') }}
                 </span>
               </div>
               <button
@@ -910,13 +918,13 @@ onMounted(loadPool)
                 class="text-[11px] text-amber-400 hover:text-amber-300"
                 @click="resetNewAutoSlug"
               >
-                恢复自动生成
+                {{ t('common.restoreAuto') }}
               </button>
             </div>
             <div class="flex items-center">
               <Input
                 v-model="newSlugBase"
-                placeholder="ni-hao"
+                placeholder="worker"
                 class="h-8 font-mono text-xs rounded-r-none flex-1"
                 :class="
                   (newSlugBase && !newSlugValid) || newSlugConflict
@@ -936,17 +944,17 @@ onMounted(loadPool)
               </span>
             </div>
             <p v-if="newSlugBase && !newSlugValid" class="text-[11px] text-destructive">
-              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+              {{ t('common.slugRuleError') }}
             </p>
             <p v-else-if="newSlugConflict" class="text-[11px] text-destructive">
-              当前楼层已存在相同标识，请修改前缀
+              {{ t('common.slugConflictError') }}
             </p>
           </div>
 
           <!-- 2. Specify Device + Specify Agent (Icon Status Indicators) -->
           <div class="grid grid-cols-2 gap-2.5">
             <div class="space-y-1">
-              <Label class="text-xs">目标设备</Label>
+              <Label class="text-xs">{{ t('sessions.targetDevice') }}</Label>
               <Select v-model="newDeviceId" @update:model-value="onCreateDeviceChange">
                 <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
                   <div v-if="selectedCreateDevice" class="flex items-center gap-2 min-w-0">
@@ -957,12 +965,12 @@ onMounted(loadPool)
                           ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
                           : 'bg-zinc-600'
                       "
-                      :title="selectedCreateDevice.status === 'online' ? '在线' : '离线'"
+                      :title="selectedCreateDevice.status === 'online' ? t('common.online') : t('common.offline')"
                     />
                     <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                     <span class="truncate font-mono text-zinc-100">{{ selectedCreateDevice.name }}</span>
                   </div>
-                  <span v-else class="text-zinc-500">选择设备</span>
+                  <span v-else class="text-zinc-500">{{ t('sessions.selectDevice') }}</span>
                 </SelectTrigger>
                 <SelectContent class="bg-zinc-950 border-zinc-800">
                   <SelectItem
@@ -990,7 +998,7 @@ onMounted(loadPool)
             </div>
 
             <div class="space-y-1">
-              <Label class="text-xs">Agent 通道</Label>
+              <Label class="text-xs">{{ t('sessions.agentChannel') }}</Label>
               <Select v-model="newProviderId">
                 <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
                   <div v-if="selectedCreateProvider" class="flex items-center gap-2 min-w-0">
@@ -1001,7 +1009,7 @@ onMounted(loadPool)
                           ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
                           : 'bg-zinc-600'
                       "
-                      :title="selectedCreateProvider.available ? '就绪' : '待机'"
+                      :title="selectedCreateProvider.available ? t('common.ready') : t('common.standby')"
                     />
                     <ProviderGlyph
                       :provider-id="selectedCreateProvider.provider_id"
@@ -1010,7 +1018,7 @@ onMounted(loadPool)
                     />
                     <span class="truncate text-zinc-100">{{ selectedCreateProvider.display_name }}</span>
                   </div>
-                  <span v-else class="text-zinc-500">选择通道</span>
+                  <span v-else class="text-zinc-500">{{ t('sessions.selectChannel') }}</span>
                 </SelectTrigger>
                 <SelectContent class="bg-zinc-950 border-zinc-800">
                   <SelectItem
@@ -1045,9 +1053,9 @@ onMounted(loadPool)
           <!-- 3. Worker Bee Working Directory + Auto-Create by Name Switch -->
           <div class="space-y-1.5">
             <div class="flex items-center justify-between">
-              <Label class="text-xs">工蜂工作目录</Label>
+              <Label class="text-xs">{{ t('sessions.workingDir') }}</Label>
               <label class="inline-flex items-center gap-2 cursor-pointer select-none">
-                <span class="text-[11px] text-zinc-300">按名称自动建目录</span>
+                <span class="text-[11px] text-zinc-300">{{ t('sessions.autoCreateDir') }}</span>
                 <Switch v-model="autoCreateDirByName" />
               </label>
             </div>
@@ -1087,7 +1095,7 @@ onMounted(loadPool)
               <div class="flex items-center gap-1.5">
                 <Input
                   v-model="newWorkingDir"
-                  placeholder="/Users/you/workspace/existing-project"
+                  placeholder="/workspace/existing-project"
                   class="h-8 font-mono text-xs flex-1"
                 />
                 <Button
@@ -1098,14 +1106,14 @@ onMounted(loadPool)
                   @click="dirBrowserOpen ? (dirBrowserOpen = false) : browseDeviceDir()"
                 >
                   <FolderOpen class="w-3.5 h-3.5 text-amber-400" />
-                  {{ dirBrowserOpen ? '收起' : '选择目录' }}
+                  {{ dirBrowserOpen ? t('bridge.collapse') : t('sessions.pickDir') }}
                 </Button>
                 <Button
                   type="button"
                   variant="outline"
                   size="sm"
                   class="h-8 px-2 text-xs shrink-0"
-                  title="手动新建目录"
+                  :title="t('sessions.manualNewDir')"
                   @click="newFolderOpen = !newFolderOpen"
                 >
                   <FolderPlus class="w-3.5 h-3.5" />
@@ -1118,7 +1126,7 @@ onMounted(loadPool)
               >
                 <Input
                   v-model="newFolderName"
-                  placeholder="输入新目录名"
+                  :placeholder="t('sessions.newDirNamePlaceholder')"
                   class="h-7 font-mono text-xs bg-zinc-950"
                   @keydown.enter.prevent="createWorkerDir"
                 />
@@ -1129,7 +1137,7 @@ onMounted(loadPool)
                   :disabled="creatingFolder || !newFolderName.trim()"
                   @click="createWorkerDir"
                 >
-                  {{ creatingFolder ? '创建中' : '创建并选用' }}
+                  {{ creatingFolder ? t('common.creating') : t('sessions.createAndUse') }}
                 </Button>
               </div>
 
@@ -1163,13 +1171,13 @@ onMounted(loadPool)
                     @click="browseParentDir"
                   >
                     <ArrowUp class="w-3 h-3" />
-                    上级
+                    {{ t('sessions.parentDir') }}
                   </button>
                 </div>
 
-                <div v-if="loadingDirs" class="p-3 text-center text-zinc-500">正在读取目录...</div>
+                <div v-if="loadingDirs" class="p-3 text-center text-zinc-500">{{ t('sessions.readingDir') }}</div>
                 <div v-else-if="browsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
-                  当前目录下无子文件夹（已选中当前目录）
+                  {{ t('sessions.noSubdirs') }}
                 </div>
                 <button
                   v-for="d in browsedDirs"
@@ -1185,9 +1193,34 @@ onMounted(loadPool)
             </template>
           </div>
 
-          <!-- 4. Target Floor -->
+          <!-- 4. Permission Mode -->
           <div class="space-y-1">
-            <Label class="text-xs">派驻楼层</Label>
+            <Label class="text-xs flex items-center gap-1.5">
+              <Shield class="w-3 h-3 text-amber-400" />
+              {{ t('permission.label') }}
+            </Label>
+            <div class="grid grid-cols-3 gap-1.5">
+              <button
+                v-for="opt in permissionOptions"
+                :key="opt.value"
+                type="button"
+                :title="opt.desc"
+                class="px-2 py-1.5 rounded border text-left transition-colors"
+                :class="
+                  newPermissionMode === opt.value
+                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-200'
+                    : 'border-zinc-800 bg-zinc-900/60 text-zinc-400 hover:text-zinc-200'
+                "
+                @click="newPermissionMode = opt.value"
+              >
+                <div class="font-medium text-xs truncate">{{ opt.label }}</div>
+              </button>
+            </div>
+          </div>
+
+          <!-- 5. Target Floor -->
+          <div class="space-y-1">
+            <Label class="text-xs">{{ t('sessions.targetFloor') }}</Label>
             <Select v-if="workspaces.length > 0" v-model="newWorkspaceId">
               <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
                 <div v-if="selectedCreateWorkspace" class="flex items-center gap-2 min-w-0">
@@ -1200,7 +1233,7 @@ onMounted(loadPool)
                     {{ selectedCreateWorkspace.agents.length }}
                   </span>
                 </div>
-                <span v-else class="text-zinc-500">选择楼层</span>
+                <span v-else class="text-zinc-500">{{ t('sessions.selectFloor') }}</span>
               </SelectTrigger>
               <SelectContent class="bg-zinc-950 border-zinc-800">
                 <SelectItem
@@ -1226,16 +1259,16 @@ onMounted(loadPool)
               v-else
               class="h-8 px-2.5 rounded-md border border-zinc-800 bg-zinc-900/60 flex items-center text-zinc-400"
             >
-              自动创建 B1 主工作层
+              {{ t('sessions.autoCreateB1') }}
             </div>
           </div>
 
-          <!-- 5. Optional Initial Prompt -->
+          <!-- 6. Optional Initial Prompt -->
           <div class="space-y-1">
-            <Label class="text-xs">首条指令（可选）</Label>
+            <Label class="text-xs">{{ t('sessions.initialPrompt') }}</Label>
             <Input
               v-model="newInitialPrompt"
-              placeholder="输入消息立即启动会话，留空仅创建工位"
+              :placeholder="t('sessions.initialPromptPlaceholder')"
               class="h-8 text-xs"
             />
           </div>
@@ -1257,7 +1290,13 @@ onMounted(loadPool)
             "
             @click="submitCreateWorker"
           >
-            {{ creating ? '正在创建...' : newInitialPrompt.trim() ? '创建并立即启动' : '创建并进入楼层' }}
+            {{
+              creating
+                ? t('common.creating')
+                : newInitialPrompt.trim()
+                  ? t('sessions.createAndStart')
+                  : t('sessions.createAndEnter')
+            }}
           </Button>
         </DialogFooter>
       </DialogContent>
@@ -1267,7 +1306,7 @@ onMounted(loadPool)
     <Dialog v-model:open="mountDialogOpen">
       <DialogContent class="sm:max-w-md">
         <DialogHeader>
-          <DialogTitle>派驻工蜂到楼层</DialogTitle>
+          <DialogTitle>{{ t('sessions.mountDialogTitle') }}</DialogTitle>
         </DialogHeader>
 
         <div v-if="targetSession" class="space-y-3 py-1 text-xs">
@@ -1279,10 +1318,10 @@ onMounted(loadPool)
           </div>
 
           <div class="space-y-1">
-            <Label class="text-xs">工蜂名称</Label>
+            <Label class="text-xs">{{ t('sessions.workerName') }}</Label>
             <Input
               v-model="targetDisplayName"
-              placeholder="支持中文或英文"
+              :placeholder="t('sessions.workerNameShortPlaceholder')"
               class="h-8 text-xs"
             />
           </div>
@@ -1290,12 +1329,12 @@ onMounted(loadPool)
           <div class="space-y-1">
             <div class="flex items-center justify-between">
               <div class="flex items-center gap-2">
-                <Label class="text-xs">工蜂标识 (Slug)</Label>
+                <Label class="text-xs">{{ t('sessions.workerSlug') }}</Label>
                 <span
                   v-if="targetSlugBase && !targetSlugManual"
                   class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400"
                 >
-                  自动生成
+                  {{ t('common.autoGenerated') }}
                 </span>
               </div>
               <button
@@ -1304,7 +1343,7 @@ onMounted(loadPool)
                 class="text-[11px] text-amber-400 hover:text-amber-300"
                 @click="resetTargetAutoSlug"
               >
-                恢复自动生成
+                {{ t('common.restoreAuto') }}
               </button>
             </div>
             <div class="flex items-center">
@@ -1330,15 +1369,15 @@ onMounted(loadPool)
               </span>
             </div>
             <p v-if="targetSlugBase && !targetSlugValid" class="text-[11px] text-destructive">
-              仅允许小写字母、数字和连字符 (-)，且需以字母或数字开头结尾
+              {{ t('common.slugRuleError') }}
             </p>
             <p v-else-if="targetSlugConflict" class="text-[11px] text-destructive">
-              当前楼层已存在相同标识，请修改前缀
+              {{ t('common.slugConflictError') }}
             </p>
           </div>
 
           <div class="space-y-1">
-            <Label class="text-xs">目标楼层</Label>
+            <Label class="text-xs">{{ t('sessions.targetFloor') }}</Label>
             <Select v-model="targetWorkspaceId">
               <SelectTrigger size="sm" class="w-full h-8 text-xs bg-zinc-900 border-zinc-800 px-2.5">
                 <div v-if="selectedMountWorkspace" class="flex items-center gap-2 min-w-0">
@@ -1351,7 +1390,7 @@ onMounted(loadPool)
                     {{ selectedMountWorkspace.agents.length }}
                   </span>
                 </div>
-                <span v-else class="text-zinc-500">选择楼层</span>
+                <span v-else class="text-zinc-500">{{ t('sessions.selectFloor') }}</span>
               </SelectTrigger>
               <SelectContent class="bg-zinc-950 border-zinc-800">
                 <SelectItem
@@ -1384,7 +1423,7 @@ onMounted(loadPool)
             :disabled="!targetWorkspaceId || !targetDisplayName.trim() || !targetSlugValid || targetSlugConflict"
             @click="submitMountToFloor"
           >
-            派驻并进入楼层
+            {{ t('sessions.mountAndEnter') }}
           </Button>
         </DialogFooter>
       </DialogContent>

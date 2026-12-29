@@ -101,14 +101,14 @@ onMounted(loadSkills)
       <div class="flex items-center gap-2.5">
         <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('nav.skills') }}</h1>
         <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-          {{ skills.length }} 已共享
+          {{ t('skills.sharedCount', { count: skills.length }) }}
         </span>
       </div>
 
       <div class="flex items-center gap-2">
         <div class="relative w-56">
           <Search class="w-3.5 h-3.5 text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <Input v-model="keyword" placeholder="搜索技能或描述" class="h-8 pl-8 text-xs" />
+          <Input v-model="keyword" :placeholder="t('skills.searchPlaceholder')" class="h-8 pl-8 text-xs" />
         </div>
         <Button variant="outline" size="sm" :disabled="loading" class="h-8 text-xs gap-1.5" @click="loadSkills">
           <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
@@ -129,7 +129,7 @@ onMounted(loadSkills)
         "
         @click="activeScope = ''"
       >
-        全部
+        {{ t('common.all') }}
       </button>
       <button
         v-for="sc in availableScopes"
@@ -153,10 +153,10 @@ onMounted(loadSkills)
       class="rounded-lg border border-dashed border-zinc-800 p-10 text-center space-y-3"
     >
       <Radio class="w-7 h-7 text-amber-400 mx-auto" />
-      <div class="text-xs text-zinc-400">当前无在线 Bridge 节点</div>
+      <div class="text-xs text-zinc-400">{{ t('bridge.noOnlineNodes') }}</div>
       <Button size="sm" class="h-8 text-xs gap-1.5" @click="openBridgePairing">
         <Plus class="w-3.5 h-3.5" />
-        接入 Bridge
+        {{ t('nav.connectBridge') }}
       </Button>
     </div>
 
@@ -164,7 +164,7 @@ onMounted(loadSkills)
       v-else-if="filteredSkills.length === 0 && !loading"
       class="rounded-lg border border-dashed border-zinc-800 p-10 text-center text-xs text-zinc-500"
     >
-      暂无共享技能（可在电脑状态栏 Bee 图标的「共享技能权限」中勾选开放）
+      {{ t('skills.emptySkills') }}
     </div>
 
     <!-- Shared Skills Grid -->
@@ -205,10 +205,10 @@ onMounted(loadSkills)
         </div>
 
         <div class="pt-2 border-t border-zinc-800/70 flex items-center justify-between text-[11px] font-mono text-zinc-500">
-          <span class="truncate">{{ s.location_scope === 'workspace' ? '项目技能' : '全局技能' }}</span>
+          <span class="truncate">{{ s.location_scope === 'workspace' ? t('skills.workspaceSkill') : t('skills.globalSkill') }}</span>
           <span v-if="s.files?.length" class="inline-flex items-center gap-1 text-zinc-400 shrink-0">
             <FileCode2 class="w-3 h-3" />
-            {{ s.files.length }} 附属文件
+            {{ t('skills.extraFilesCount', { count: s.files.length }) }}
           </span>
         </div>
       </div>
@@ -228,7 +228,7 @@ onMounted(loadSkills)
             <Button variant="secondary" size="sm" class="h-7 text-xs gap-1 shrink-0" @click="copySkillMd">
               <Check v-if="copiedMd" class="w-3 h-3 text-emerald-400" />
               <Copy v-else class="w-3 h-3" />
-              {{ copiedMd ? '已复制' : '复制 SKILL.md' }}
+              {{ copiedMd ? t('common.copied') : t('skills.copySkillMd') }}
             </Button>
           </div>
         </DialogHeader>

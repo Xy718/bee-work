@@ -35,9 +35,9 @@ class CapabilityDescriptor:
 @dataclass
 class DriverProbeResult:
     driver_id: str
-    driver_kind: str  # cli_stream | local_rpc | sdk_host | external_worker
+    driver_kind: str  # cli_stream
     available: bool
-    status: str  # ready | installed_no_rpc | not_installed | unauthenticated | error
+    status: str  # ready | not_installed | unauthenticated | error
     version: str = ""
     detail: str = ""
     models: list[str] = field(default_factory=list)

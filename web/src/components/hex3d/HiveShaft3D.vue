@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import * as THREE from 'three'
 import { Text } from 'troika-three-text'
 import { Maximize2, Minus, Pause, Play, Plus } from 'lucide-vue-next'
@@ -51,6 +52,7 @@ const emit = defineEmits<{
   (e: 'create-floor'): void
 }>()
 
+const { t, locale } = useI18n()
 const FOV = DEFAULT_HIVE_FOV
 const CALLOUT_OPTICAL_BIAS_PX = 28
 const containerRef = ref<HTMLElement | null>(null)
@@ -725,7 +727,7 @@ function buildFloorDeck(ws: HiveWorkspaceFloor, idx: number) {
   calloutPivot.add(makeText(`${code}  ${ws.name}`, 0.36, titleColor, [6.9, 0.28, 0], 'left'))
   calloutPivot.add(
     makeText(
-      `-${depthM}m  /  ${ws.agents.length} 工位`,
+      `-${depthM}m  /  ${t('home.stationCount', { count: ws.agents.length })}`,
       0.21,
       isSelected ? 0xa1a1aa : 0x71717a,
       [6.9, -0.1, 0],
@@ -837,7 +839,7 @@ defineExpose({
 })
 
 watch(
-  () => [props.workspaces, props.selectedWorkspaceId, hoveredId.value],
+  () => [props.workspaces, props.selectedWorkspaceId, hoveredId.value, locale.value],
   () => rebuildHive(),
   { deep: true, immediate: true },
 )
@@ -909,7 +911,7 @@ onUnmounted(() => {
     >
       <button
         type="button"
-        :title="autoRotateEnabled ? '暂停旋转' : '开启旋转'"
+        :title="autoRotateEnabled ? t('home.pauseRotate') : t('home.resumeRotate')"
         class="p-1.5 rounded transition-colors"
         :class="
           autoRotateEnabled
@@ -923,7 +925,7 @@ onUnmounted(() => {
       </button>
       <button
         type="button"
-        title="放大"
+        :title="t('home.zoomIn')"
         class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
         @click="orbitControls.zoomIn()"
       >
@@ -931,7 +933,7 @@ onUnmounted(() => {
       </button>
       <button
         type="button"
-        title="缩小"
+        :title="t('home.zoomOut')"
         class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
         @click="orbitControls.zoomOut()"
       >
@@ -939,7 +941,7 @@ onUnmounted(() => {
       </button>
       <button
         type="button"
-        title="全景复位"
+        :title="t('home.resetOverview')"
         class="p-1.5 rounded text-zinc-400 hover:text-amber-400 hover:bg-zinc-800 transition-colors"
         @click="focusOverview()"
       >

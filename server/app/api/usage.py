@@ -46,11 +46,17 @@ async def get_usage_summary(
     for r in logs:
         p = r.provider_id or "unknown"
         if p not in by_provider:
-            by_provider[p] = {"provider_id": p, "turns": 0, "prompt_tokens": 0, "completion_tokens": 0, "cost_usd": 0.0}
+            by_provider[p] = {
+                "provider_id": p,
+                "turns": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "cached_tokens": 0,
+            }
         by_provider[p]["turns"] += 1
         by_provider[p]["prompt_tokens"] += r.prompt_tokens
         by_provider[p]["completion_tokens"] += r.completion_tokens
-        by_provider[p]["cost_usd"] = round(by_provider[p]["cost_usd"] + r.estimated_cost_usd, 4)
+        by_provider[p]["cached_tokens"] += r.cached_tokens
 
         wid = r.workspace_id
         if wid not in by_workspace:
@@ -59,11 +65,11 @@ async def get_usage_summary(
                 "workspace_name": ws_names.get(wid, wid),
                 "turns": 0,
                 "total_tokens": 0,
-                "cost_usd": 0.0,
+                "cached_tokens": 0,
             }
         by_workspace[wid]["turns"] += 1
         by_workspace[wid]["total_tokens"] += r.prompt_tokens + r.completion_tokens
-        by_workspace[wid]["cost_usd"] = round(by_workspace[wid]["cost_usd"] + r.estimated_cost_usd, 4)
+        by_workspace[wid]["cached_tokens"] += r.cached_tokens
 
     return {
         "days": days,
@@ -86,6 +92,7 @@ async def get_usage_summary(
                 "model": r.model,
                 "prompt_tokens": r.prompt_tokens,
                 "completion_tokens": r.completion_tokens,
+                "cached_tokens": r.cached_tokens,
                 "latency_ms": r.latency_ms,
                 "status": r.status,
                 "created_at": r.created_at.isoformat(),

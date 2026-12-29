@@ -6,10 +6,11 @@ import pytest
 
 from bee_bridge.client import build_ws_target
 from bee_bridge.config import BridgeConfig, CustomProviderConfig, build_enhanced_env
-from bee_bridge.drivers.external_worker import RegisteredExternalWorker, external_worker_registry
-from bee_bridge.providers.antigravity import parse_agy_stream_line
-from bee_bridge.providers.claude import parse_claude_stream_line
-from bee_bridge.providers.codex import parse_codex_stream_line
+from bee_bridge.drivers.base import TurnRequest
+from bee_bridge.fs_tools import git_diff, git_status, read_text_file, write_attachment
+from bee_bridge.providers.antigravity import _build_agy_cmd, parse_agy_stream_line
+from bee_bridge.providers.claude import _build_claude_cmd, parse_claude_stream_line
+from bee_bridge.providers.codex import _build_codex_cmd, parse_codex_stream_line
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
 from bee_bridge.skill_sync import sync_skills_to_working_dir
@@ -97,25 +98,128 @@ def test_parse_claude_and_codex_jsonl():
     assert x3[0].type == "usage" and x3[0].data["prompt_tokens"] == 10
 
 
-async def test_provider_registry_and_external_worker(tmp_path: Path):
+async def test_provider_registry_cli_only_drivers(tmp_path: Path):
     cfg = BridgeConfig(allowed_roots=[str(tmp_path)])
     reg = ProviderRegistry(cfg)
-    external_worker_registry.register(
-        RegisteredExternalWorker(
-            worker_id="gui-bridge-1",
-            provider_id="antigravity",
-            callback_url="http://127.0.0.1:19999/turn",
-            models=["flash"],
-        )
+    report = await reg.probe_all()
+    for p in report:
+        for drv in p["drivers"]:
+            assert drv["driver_id"].endswith(".cli")
+
+
+def test_permission_mode_command_builders():
+    req_plan = TurnRequest(
+        turn_id="t1",
+        agent_profile_id="ag-1",
+        provider_id="claude",
+        driver_id="claude.cli",
+        model="sonnet",
+        working_dir="/tmp",
+        prompt="inspect code",
+        permission_mode="plan",
     )
-    try:
-        report = await reg.probe_all()
-        agy = next(p for p in report if p["provider_id"] == "antigravity")
-        assert agy["available"] is True
-        ready_ids = [d["driver_id"] for d in agy["drivers"] if d["available"]]
-        assert "antigravity.external" in ready_ids
-    finally:
-        external_worker_registry.unregister("gui-bridge-1")
+    claude_args, _ = _build_claude_cmd("claude", req_plan)
+    assert "--permission-mode" in claude_args
+    assert claude_args[claude_args.index("--permission-mode") + 1] == "plan"
+
+    codex_exec_args, _ = _build_codex_cmd(
+        "codex",
+        TurnRequest(
+            turn_id="t2",
+            agent_profile_id="ag-2",
+            provider_id="codex",
+            driver_id="codex.cli",
+            model="",
+            working_dir="/tmp",
+            prompt="edit",
+            permission_mode="acceptEdits",
+        ),
+    )
+    assert "-s" in codex_exec_args and "--approve-for-me" in codex_exec_args
+
+    codex_resume_args, _ = _build_codex_cmd(
+        "codex",
+        TurnRequest(
+            turn_id="t3",
+            agent_profile_id="ag-3",
+            provider_id="codex",
+            driver_id="codex.cli",
+            model="",
+            working_dir="/tmp",
+            prompt="continue",
+            external_session_id="sess-9",
+            permission_mode="plan",
+        ),
+    )
+    assert "-s" not in codex_resume_args
+    assert "-c" in codex_resume_args
+    assert 'sandbox_mode="read-only"' in codex_resume_args
+
+    agy_bypass_args, _ = _build_agy_cmd(
+        "agy",
+        TurnRequest(
+            turn_id="t4",
+            agent_profile_id="ag-4",
+            provider_id="antigravity",
+            driver_id="antigravity.cli",
+            model="",
+            working_dir="/tmp",
+            prompt="ship",
+            permission_mode="bypassPermissions",
+        ),
+    )
+    assert "--dangerously-skip-permissions" in agy_bypass_args
+
+
+def test_fs_tools_binary_attachment_and_git_diff(tmp_path: Path):
+    import base64
+    import subprocess
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    cfg = BridgeConfig(allowed_roots=[str(tmp_path)])
+
+    # Binary vs text detection
+    bin_file = repo / "compiled.pyc"
+    bin_file.write_bytes(b"\xcb\r\r\n\x00\x00\x00\x00binary-payload")
+    bin_res = read_text_file(cfg, str(bin_file))
+    assert bin_res["is_binary"] is True
+    assert bin_res["content"] == ""
+
+    txt_file = repo / "README.md"
+    txt_file.write_text("# Hello\nLine 1\n", encoding="utf-8")
+    txt_res = read_text_file(cfg, str(txt_file))
+    assert txt_res["is_binary"] is False
+    assert "# Hello" in txt_res["content"]
+
+    # Attachment upload inside sandbox
+    png_b64 = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\nfake").decode("ascii")
+    att = write_attachment(cfg, str(repo), "quote sheet?.png", png_b64)
+    assert att["rel_path"].startswith(".bee-attachments/")
+    assert Path(att["path"]).exists()
+
+    # Git status & diff (including modified + untracked files, excluding .bee-attachments)
+    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "README.md"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    txt_file.write_text("# Hello\nLine 1\nLine 2\n", encoding="utf-8")
+    (repo / "notes.txt").write_text("untracked note\n", encoding="utf-8")
+
+    st = git_status(cfg, str(repo))
+    assert st["is_git"] is True
+    assert st["branch"] == "main"
+    paths = {f["path"]: f["status"] for f in st["files"]}
+    assert paths.get("README.md") == "M"
+    assert paths.get("notes.txt") == "U"
+    assert not any(p.startswith(".bee-attachments/") for p in paths)
+
+    diff_all = git_diff(cfg, str(repo))
+    assert diff_all["is_git"] is True
+    assert "+Line 2" in diff_all["diff"]
+    assert "+untracked note" in diff_all["diff"]
 
 
 def test_skill_sync_writes_and_removes(tmp_path: Path):

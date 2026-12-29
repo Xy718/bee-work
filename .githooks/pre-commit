@@ -1,0 +1,21 @@
+#!/usr/bin/env sh
+set -e
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+# Enforce strict bilingual i18n parity, vue-i18n AST syntax, zero hardcoded CJK UI text, and zero middle-dots
+if [ -f "web/scripts/check-i18n.mjs" ]; then
+  node web/scripts/check-i18n.mjs
+fi
+
+# Block accidental commit of local macOS user home paths (allow documented placeholders /Users/your-user and /Users/you)
+ADDED_LINES="$(git diff --cached -U0 | grep -E '^\+' | grep -vE '^\+\+\+' || true)"
+if [ -n "$ADDED_LINES" ]; then
+  BAD_PATHS="$(printf '%s\n' "$ADDED_LINES" | grep -Eo '/Users/[A-Za-z0-9._-]+/' | grep -vE '^/Users/(your-user|you|runner)/$' || true)"
+  if [ -n "$BAD_PATHS" ]; then
+    echo "[pre-commit] BLOCKED: Staged diff contains a personal local /Users/<name>/ path:" >&2
+    echo "$BAD_PATHS" >&2
+    exit 1
+  fi
+fi

@@ -4,8 +4,10 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "prepare": "git -C .. config core.hooksPath .githooks || true",
     "dev": "vite",
-    "build": "vue-tsc -b && vite build",
+    "lint:i18n": "node scripts/check-i18n.mjs",
+    "build": "node scripts/check-i18n.mjs && vue-tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"
