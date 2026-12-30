@@ -19,17 +19,16 @@ import {
   FolderPlus,
   GitBranch,
   Hexagon,
-  LayoutGrid,
   MessageSquare,
   Monitor,
   Paperclip,
   Pencil,
+  Pin,
   Play,
   Plus,
   RefreshCw,
   RotateCcw,
   Route,
-  Save,
   Send,
   Shield,
   Square,
@@ -40,6 +39,10 @@ import {
 } from 'lucide-vue-next'
 import { api, extractApiError, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
+import BlackboardCommandDialog, {
+  type BlackboardDeliverable,
+  type BlackboardFullState,
+} from '@/components/BlackboardCommandDialog.vue'
 import ChatMarkdown from '@/components/ChatMarkdown.vue'
 import HexWorkspace3D, {
   type WorkspaceAgentItem,
@@ -327,33 +330,52 @@ const selectedAgentDevice = computed(() => {
 
 // On-demand dialogs & worker-bound file drawer (zero permanent left sidebar)
 const blackboardDialogOpen = ref(false)
-const taskDialogOpen = ref(false)
 const scheduleDialogOpen = ref(false)
 const fileDrawerOpen = ref(false)
 
-// Blackboard
-const blackboardText = ref('')
-const blackboardDraft = ref('')
-const blackboardVersion = ref(1)
-const savingBb = ref(false)
-const blackboardError = ref('')
+// Blackboard co-governed structured state
+const blackboardState = ref<BlackboardFullState>({
+  content: '',
+  version: 1,
+  updated_by: 'system',
+  updated_at: null,
+  guardrails: [],
+  deliverables: [],
+  decisions: [],
+  history: [],
+})
+
+// Pin-to-Blackboard inline state on chat bubbles
+const pinningMessageId = ref<string | null>(null)
+const pinTitleDraft = ref('')
+const savingPin = ref(false)
+
+const openDecisionCount = computed(
+  () => (blackboardState.value.decisions || []).filter((d) => d.status === 'open').length,
+)
+
+const blackboardHudGuardrails = computed(() =>
+  (blackboardState.value.guardrails || []).slice(0, 3),
+)
 
 const blackboardHudLines = computed(() => {
-  const raw = (blackboardText.value || '').trim()
+  const raw = (blackboardState.value.content || '').trim()
   if (!raw) return []
   return raw
     .split(/\r?\n/)
-    .map((line) => line.replace(/^#{1,6}\s*/, '').trim())
+    .map((line) =>
+      line
+        .replace(/^#{1,6}\s*/, '')
+        .replace(/^[-*+]\s+\[[xX]\]\s*/, '☑ ')
+        .replace(/^[-*+]\s+\[\s\]\s*/, '☐ ')
+        .trim(),
+    )
     .filter(Boolean)
-    .slice(0, 4)
+    .slice(0, blackboardHudGuardrails.value.length > 0 ? 2 : 4)
 })
 
-// Tasks
+// Tasks (consolidated inside Central Blackboard Action Board)
 const tasks = ref<TaskItem[]>([])
-const newTaskTitle = ref('')
-const newTaskAssignee = ref('')
-const creatingTask = ref(false)
-const taskError = ref('')
 const openTaskCount = computed(() => tasks.value.filter((t) => t.status !== 'done').length)
 
 // Worker-bound Files Inspector
@@ -889,7 +911,6 @@ function onHexActionKeydown(e: KeyboardEvent) {
     rebindDialogOpen.value ||
     skillDialogOpen.value ||
     blackboardDialogOpen.value ||
-    taskDialogOpen.value ||
     scheduleDialogOpen.value
   ) {
     return
@@ -1202,13 +1223,33 @@ async function loadWorkspace() {
   trunkQueueCounts.value = wsResp.data.trunk_queue_counts || {}
   messages.value = msgResp.data.items || []
   devices.value = devResp.data.items || []
-  const rawBb = bbResp.data.content || ''
-  blackboardText.value = rawBb.trim() === '<slot />' ? '' : rawBb
-  blackboardVersion.value = bbResp.data.version || 1
+  applyBlackboardPayload(bbResp.data)
   tasks.value = taskResp.data.items || []
   schedules.value = schedResp.data.items || []
 
   scrollChatToBottom()
+}
+
+function applyBlackboardPayload(raw: Record<string, unknown> | BlackboardFullState) {
+  const rec = (raw || {}) as Record<string, unknown>
+  const rawContent = String(rec.content || '')
+  blackboardState.value = {
+    content: rawContent.trim() === '<slot />' ? '' : rawContent,
+    version: Number(rec.version || 1),
+    updated_by: String(rec.updated_by || 'system'),
+    updated_at: (rec.updated_at as string | null) || null,
+    guardrails: Array.isArray(rec.guardrails) ? (rec.guardrails as BlackboardFullState['guardrails']) : [],
+    deliverables: Array.isArray(rec.deliverables)
+      ? (rec.deliverables as BlackboardFullState['deliverables'])
+      : [],
+    decisions: Array.isArray(rec.decisions) ? (rec.decisions as BlackboardFullState['decisions']) : [],
+    history: Array.isArray(rec.history) ? (rec.history as BlackboardFullState['history']) : [],
+  }
+}
+
+async function reloadTasks() {
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
+  tasks.value = data.items || []
 }
 
 async function connectSse() {
@@ -1334,8 +1375,12 @@ async function connectSse() {
   })
   eventSource.addEventListener('blackboard.updated', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
-    blackboardText.value = parsed.data.content
-    blackboardVersion.value = parsed.data.version
+    if (parsed.data) {
+      applyBlackboardPayload(parsed.data)
+    }
+  })
+  eventSource.addEventListener('task.updated', () => {
+    reloadTasks()
   })
   eventSource.addEventListener('corridor.updated', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
@@ -1344,14 +1389,59 @@ async function connectSse() {
 }
 
 function openBlackboardDialog() {
-  blackboardDraft.value = blackboardText.value
-  blackboardError.value = ''
   blackboardDialogOpen.value = true
 }
 
-function openTaskDialog() {
-  taskError.value = ''
-  taskDialogOpen.value = true
+function startPinMessage(m: ChatMessage) {
+  if (pinningMessageId.value === m.id) {
+    pinningMessageId.value = null
+    return
+  }
+  const firstHeading = (m.content || '')
+    .split(/\r?\n/)
+    .map((ln) => ln.replace(/^#+\s*/, '').trim())
+    .find((ln) => ln.length > 0 && ln.length <= 48)
+  pinTitleDraft.value = firstHeading || `${m.sender_name} (${formatSessionTime(m.created_at)})`
+  pinningMessageId.value = m.id
+}
+
+async function confirmPinMessage(m: ChatMessage) {
+  const cleanTitle = pinTitleDraft.value.trim()
+  if (!cleanTitle || savingPin.value) return
+  savingPin.value = true
+  composerError.value = ''
+  try {
+    const { data } = await api.post(`/workspaces/${workspaceId.value}/blackboard/pin`, {
+      title: cleanTitle,
+      content: m.content,
+      source_author: m.sender_name,
+    })
+    applyBlackboardPayload(data)
+    pinningMessageId.value = null
+    pinTitleDraft.value = ''
+  } catch (err: unknown) {
+    composerError.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
+  } finally {
+    savingPin.value = false
+  }
+}
+
+async function onLocateDeliverable(item: BlackboardDeliverable) {
+  const target = agents.value.find((a) => a.id === item.agent_id)
+  if (!target) return
+  blackboardDialogOpen.value = false
+  selectedAgentId.value = target.id
+  inspectorTab.value = 'files'
+  fileDrawerOpen.value = true
+  syncWorkerFileContext(target)
+  const root = (target.working_dir || '').replace(/\/+$/, '')
+  if (target.device_id && root && item.path) {
+    const fullPath = item.path.startsWith('/') ? item.path : `${root}/${item.path}`
+    const slashIdx = fullPath.lastIndexOf('/')
+    const parentDir = slashIdx > root.length ? fullPath.slice(0, slashIdx) : root
+    await loadFiles(parentDir)
+    await openEntry({ name: item.path.split('/').pop() || item.path, path: fullPath, is_dir: false, size: 0 })
+  }
 }
 
 function openScheduleDialog() {
@@ -1900,73 +1990,6 @@ async function removeAgent(id: string) {
   await loadWorkspace()
 }
 
-async function saveBlackboard() {
-  savingBb.value = true
-  blackboardError.value = ''
-  try {
-    const { data } = await api.put(`/workspaces/${workspaceId.value}/blackboard`, {
-      content: blackboardDraft.value,
-    })
-    blackboardText.value = blackboardDraft.value
-    blackboardVersion.value = data.version
-    blackboardDialogOpen.value = false
-  } catch (err: unknown) {
-    blackboardError.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
-  } finally {
-    savingBb.value = false
-  }
-}
-
-async function createTask() {
-  if (!newTaskTitle.value.trim() || creatingTask.value) return
-  creatingTask.value = true
-  taskError.value = ''
-  try {
-    await api.post(`/workspaces/${workspaceId.value}/tasks`, {
-      title: newTaskTitle.value.trim(),
-      assignee_agent_id: newTaskAssignee.value || null,
-    })
-    newTaskTitle.value = ''
-    const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
-    tasks.value = data.items || []
-  } catch (err: unknown) {
-    taskError.value = extractApiError(err, t('workspace.createTaskFailed'))
-  } finally {
-    creatingTask.value = false
-  }
-}
-
-async function setTaskStatus(taskId: string, statusVal: string) {
-  taskError.value = ''
-  try {
-    await api.patch(`/workspaces/${workspaceId.value}/tasks/${taskId}`, { status: statusVal })
-    const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
-    tasks.value = data.items || []
-  } catch (err: unknown) {
-    taskError.value = extractApiError(err, t('workspace.updateTaskFailed'))
-  }
-}
-
-async function removeTask(taskId: string) {
-  taskError.value = ''
-  try {
-    await api.delete(`/workspaces/${workspaceId.value}/tasks/${taskId}`)
-    const { data } = await api.get(`/workspaces/${workspaceId.value}/tasks`)
-    tasks.value = data.items || []
-  } catch (err: unknown) {
-    taskError.value = extractApiError(err, t('workspace.deleteTaskFailed'))
-  }
-}
-
-async function dispatchTask(taskId: string) {
-  taskError.value = ''
-  try {
-    await api.post(`/workspaces/${workspaceId.value}/tasks/${taskId}/dispatch`)
-  } catch (err: unknown) {
-    taskError.value = extractApiError(err, t('workspace.dispatchTaskFailed'))
-  }
-}
-
 async function loadFiles(targetPath?: string) {
   if (!browseDeviceId.value) return
   const pathToUse = targetPath ?? browsePath.value
@@ -2136,22 +2159,6 @@ onUnmounted(() => {
           variant="outline"
           size="sm"
           class="h-7 px-2.5 text-xs gap-1.5 border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
-          @click="openTaskDialog"
-        >
-          <LayoutGrid class="w-3.5 h-3.5 text-amber-400" />
-          <span>{{ t('workspace.tasks') }}</span>
-          <span
-            v-if="tasks.length > 0"
-            class="text-[10px] font-mono px-1 rounded bg-amber-500/15 text-amber-300"
-          >
-            {{ openTaskCount }}/{{ tasks.length }}
-          </span>
-        </Button>
-
-        <Button
-          variant="outline"
-          size="sm"
-          class="h-7 px-2.5 text-xs gap-1.5 border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
           @click="openScheduleDialog"
         >
           <Clock class="w-3.5 h-3.5 text-amber-400" />
@@ -2178,14 +2185,36 @@ onUnmounted(() => {
         <button
           type="button"
           :title="t('workspace.editBlackboard')"
-          class="absolute top-3.5 left-3.5 z-10 max-w-[240px] sm:max-w-[300px] text-left px-3 py-2 rounded bg-zinc-950/55 hover:bg-zinc-950/85 backdrop-blur-sm transition-colors cursor-pointer group select-none"
+          class="absolute top-3.5 left-3.5 z-10 max-w-[260px] sm:max-w-[330px] text-left px-3 py-2 rounded bg-zinc-950/65 hover:bg-zinc-950/90 border border-zinc-800/70 hover:border-amber-500/40 backdrop-blur-sm transition-colors cursor-pointer group select-none"
           @click="openBlackboardDialog"
         >
           <div class="flex items-center gap-1.5 text-xs">
             <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
             <span class="font-medium text-zinc-200 group-hover:text-amber-300 transition-colors">{{ t('workspace.blackboard') }}</span>
-            <span class="text-[10px] font-mono text-zinc-500">v{{ blackboardVersion }}</span>
+            <span class="text-[10px] font-mono text-zinc-500">v{{ blackboardState.version }}</span>
+            <span
+              v-if="openDecisionCount > 0"
+              class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-amber-500/20 border border-amber-500/45 text-amber-200 animate-pulse"
+            >
+              {{ t('workspace.bbPendingDecisionBadge', { count: openDecisionCount }) }}
+            </span>
+            <span
+              v-if="tasks.length > 0"
+              class="px-1 py-0.5 rounded font-mono text-[10px] bg-zinc-900 border border-zinc-800 text-zinc-300"
+            >
+              {{ openTaskCount }}/{{ tasks.length }}
+            </span>
             <Pencil class="w-3 h-3 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
+          </div>
+          <div v-if="blackboardHudGuardrails.length > 0" class="mt-1.5 space-y-0.5">
+            <div
+              v-for="g in blackboardHudGuardrails"
+              :key="g.id"
+              class="text-[11px] leading-snug truncate font-mono"
+            >
+              <span class="text-amber-300/90">{{ g.key }}:</span>
+              <span class="text-zinc-300 ml-1">{{ g.value }}</span>
+            </div>
           </div>
           <div v-if="blackboardHudLines.length > 0" class="mt-1 space-y-0.5">
             <div
@@ -2196,7 +2225,10 @@ onUnmounted(() => {
               {{ line }}
             </div>
           </div>
-          <div v-else class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400">
+          <div
+            v-if="blackboardHudGuardrails.length === 0 && blackboardHudLines.length === 0"
+            class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400"
+          >
             {{ t('workspace.clickToEditGoals') }}
           </div>
         </button>
@@ -3145,19 +3177,56 @@ onUnmounted(() => {
             </details>
             <ChatMarkdown :content="m.content" />
 
-            <!-- Commit Roundtable Fork Consensus into Main Trunk -->
+            <!-- Message Footer: Pin to Central Blackboard + Commit Roundtable Fork into Main Trunk -->
             <div
-              v-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'shadow_fork' && m.meta?.turn_source !== 'corridor_consult'"
-              class="pt-1 flex items-center justify-end"
+              v-if="m.sender_type === 'agent' || m.sender_type === 'human' || m.sender_type === 'user'"
+              class="pt-1 space-y-1.5"
             >
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 hover:text-amber-200 transition-colors"
-                @click="openCommitFromMessage(m)"
-              >
-                <Check class="w-3 h-3" />
-                <span>{{ t('workspace.commitToTrunkBtn') }}</span>
-              </button>
+              <div v-if="pinningMessageId === m.id" class="flex items-center gap-1.5">
+                <Input
+                  v-model="pinTitleDraft"
+                  :placeholder="t('workspace.pinSectionPlaceholder')"
+                  class="h-6 text-[11px] px-2 bg-zinc-950 border-amber-500/45 flex-1"
+                  @keydown.enter.prevent="confirmPinMessage(m)"
+                  @keydown.esc.prevent="pinningMessageId = null"
+                />
+                <button
+                  type="button"
+                  class="h-6 px-2 rounded border border-amber-500/50 bg-amber-500/15 text-[11px] text-amber-200 hover:bg-amber-500/25 shrink-0"
+                  :disabled="savingPin || !pinTitleDraft.trim()"
+                  @click="confirmPinMessage(m)"
+                >
+                  {{ t('common.confirm') }}
+                </button>
+                <button
+                  type="button"
+                  class="h-6 px-1.5 rounded border border-zinc-800 bg-zinc-950 text-[11px] text-zinc-400 hover:text-zinc-200 shrink-0"
+                  @click="pinningMessageId = null"
+                >
+                  {{ t('common.cancel') }}
+                </button>
+              </div>
+
+              <div class="flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-800 bg-zinc-950/90 hover:border-amber-500/40 text-[11px] text-zinc-400 hover:text-amber-300 transition-colors"
+                  @click="startPinMessage(m)"
+                >
+                  <Pin class="w-3 h-3" />
+                  <span>{{ t('workspace.pinToBlackboardBtn') }}</span>
+                </button>
+
+                <button
+                  v-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'shadow_fork' && m.meta?.turn_source !== 'corridor_consult'"
+                  type="button"
+                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 hover:text-amber-200 transition-colors"
+                  @click="openCommitFromMessage(m)"
+                >
+                  <Check class="w-3 h-3" />
+                  <span>{{ t('workspace.commitToTrunkBtn') }}</span>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -4088,148 +4157,18 @@ onUnmounted(() => {
       </DialogContent>
     </Dialog>
 
-    <!-- Blackboard Editor Dialog -->
-    <Dialog v-model:open="blackboardDialogOpen">
-      <DialogContent class="sm:max-w-lg">
-        <DialogHeader>
-          <DialogTitle class="flex items-center gap-2 text-sm">
-            <FileText class="w-4 h-4 text-amber-400" />
-            <span>{{ t('workspace.blackboard') }}</span>
-            <span class="text-xs font-mono font-normal text-zinc-500">v{{ blackboardVersion }}</span>
-          </DialogTitle>
-        </DialogHeader>
-        <div class="py-1 space-y-2">
-          <div
-            v-if="blackboardError"
-            class="rounded border border-red-500/35 bg-red-950/25 px-2.5 py-1.5 text-[11px] text-red-300"
-          >
-            {{ blackboardError }}
-          </div>
-          <Textarea
-            v-model="blackboardDraft"
-            rows="10"
-            :placeholder="t('workspace.blackboardPlaceholder')"
-            class="font-mono text-xs bg-zinc-900/70 border-zinc-800 min-h-[200px]"
-            @input="blackboardError = ''"
-            @keydown.meta.enter.prevent="saveBlackboard"
-            @keydown.ctrl.enter.prevent="saveBlackboard"
-          />
-        </div>
-        <DialogFooter>
-          <Button variant="outline" size="sm" class="text-xs" @click="blackboardDialogOpen = false">
-            {{ t('common.cancel') }}
-          </Button>
-          <Button size="sm" class="text-xs gap-1.5" :disabled="savingBb" @click="saveBlackboard">
-            <Save class="w-3.5 h-3.5" />
-            {{ savingBb ? t('common.saving') : t('common.save') }}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-
-    <!-- Room Tasks Dialog -->
-    <Dialog v-model:open="taskDialogOpen">
-      <DialogContent class="sm:max-w-lg max-h-[82vh] flex flex-col">
-        <DialogHeader>
-          <DialogTitle class="flex items-center gap-2 text-sm">
-            <LayoutGrid class="w-4 h-4 text-amber-400" />
-            <span>{{ t('workspace.tasks') }}</span>
-            <span v-if="tasks.length > 0" class="text-xs font-mono font-normal text-zinc-500">
-              {{ t('workspace.taskSummary', { open: openTaskCount, total: tasks.length }) }}
-            </span>
-          </DialogTitle>
-        </DialogHeader>
-
-        <form class="flex items-center gap-2 pt-1 shrink-0" @submit.prevent="createTask">
-          <Input
-            v-model="newTaskTitle"
-            :placeholder="t('workspace.newTaskPlaceholder')"
-            class="h-8 text-xs flex-1"
-            @input="taskError = ''"
-          />
-          <select
-            v-model="newTaskAssignee"
-            class="h-8 w-32 rounded-md border border-zinc-800 bg-zinc-900 px-2 text-xs text-zinc-200 shrink-0"
-          >
-            <option value="">{{ t('workspace.unassigned') }}</option>
-            <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
-          </select>
-          <Button
-            type="submit"
-            size="sm"
-            class="h-8 px-3 text-xs shrink-0"
-            :disabled="creatingTask || !newTaskTitle.trim()"
-          >
-            {{ creatingTask ? t('common.adding') : t('common.add') }}
-          </Button>
-        </form>
-
-        <div
-          v-if="taskError"
-          class="rounded border border-red-500/35 bg-red-950/25 px-2.5 py-1.5 text-[11px] text-red-300 shrink-0"
-        >
-          {{ taskError }}
-        </div>
-
-        <div class="flex-1 overflow-y-auto space-y-2 py-2 min-h-[120px]">
-          <div v-if="tasks.length === 0" class="text-xs text-zinc-500 text-center py-8">
-            {{ t('workspace.noTasks') }}
-          </div>
-          <div
-            v-for="tk in tasks"
-            :key="tk.id"
-            class="border border-zinc-800 rounded-md p-2.5 text-xs space-y-2 bg-zinc-900/40"
-          >
-            <div class="flex items-start justify-between gap-2">
-              <span
-                class="font-medium leading-snug"
-                :class="tk.status === 'done' ? 'text-zinc-500 line-through' : 'text-zinc-100'"
-              >
-                {{ tk.title }}
-              </span>
-              <button
-                type="button"
-                :title="t('workspace.deleteTaskTitle')"
-                class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors shrink-0"
-                @click="removeTask(tk.id)"
-              >
-                <Trash2 class="w-3.5 h-3.5" />
-              </button>
-            </div>
-            <div class="flex items-center justify-between gap-2">
-              <span class="text-[11px] font-mono text-zinc-400 truncate">
-                {{
-                  tk.assignee_agent_id
-                    ? `@${agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || agents.find((a) => a.id === tk.assignee_agent_id)?.slug || '-'}`
-                    : t('workspace.unassigned')
-                }}
-              </span>
-              <div class="flex items-center gap-1.5 shrink-0">
-                <select
-                  :value="tk.status"
-                  class="h-6 rounded border border-zinc-800 bg-zinc-950 px-1.5 text-[11px] text-zinc-300"
-                  @change="setTaskStatus(tk.id, ($event.target as HTMLSelectElement).value)"
-                >
-                  <option value="todo">{{ t('workspace.statusTodo') }}</option>
-                  <option value="in_progress">{{ t('workspace.statusInProgress') }}</option>
-                  <option value="review">{{ t('workspace.statusReview') }}</option>
-                  <option value="done">{{ t('workspace.statusDone') }}</option>
-                </select>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-6 px-2 text-[11px] gap-1"
-                  @click="dispatchTask(tk.id)"
-                >
-                  <Play class="w-2.5 h-2.5 text-amber-400" />
-                  {{ t('workspace.dispatchTask') }}
-                </Button>
-              </div>
-            </div>
-          </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+    <!-- 880px Dual-Column Human-Agent Co-Governed Central Blackboard -->
+    <BlackboardCommandDialog
+      v-model:open="blackboardDialogOpen"
+      :workspace-id="workspaceId"
+      :blackboard="blackboardState"
+      :agents="agents"
+      :seated-agent-ids="workspaceTopology.blackboardAgentIds"
+      :tasks="tasks"
+      @blackboard-changed="applyBlackboardPayload"
+      @tasks-changed="reloadTasks"
+      @locate-deliverable="onLocateDeliverable"
+    />
 
     <!-- Room Schedules Dialog -->
     <Dialog v-model:open="scheduleDialogOpen">

@@ -299,3 +299,169 @@ async def test_roundtable_shadow_fork_vs_isolated_and_corridor_mcp_and_fifo_queu
         assert [t["execution_mode"] for t in sent_turns] == ["trunk", "trunk"]
     finally:
         await event_bus.unsubscribe_workspace(ws_id, ev_q)
+
+
+async def test_blackboard_human_guardrails_agent_ledger_decisions_and_rollback(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    headers = {"Host": "127.0.0.1:4510"}
+    dev_resp = await client.post("/api/v1/devices", json={"name": "bb-mac"}, headers=headers)
+    device_id = dev_resp.json()["device"]["id"]
+    monkeypatch.setattr(bridge_hub, "is_online", lambda did: did == device_id)
+
+    async def _noop_send(did: str, payload: dict[str, Any]) -> bool:
+        return True
+
+    monkeypatch.setattr(bridge_hub, "send_json", _noop_send)
+
+    ws_resp = await client.post("/api/v1/workspaces", json={"slug": "bb-desk", "name": "BB Desk"}, headers=headers)
+    ws_id = ws_resp.json()["id"]
+
+    # Seated worker at (1, 0) + isolated worker at (0, 2)
+    seated = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "quoter",
+                "display_name": "Quoter",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "working_dir": "/Users/your-user/workspace/quoter",
+                "hex_q": 1,
+                "hex_r": 0,
+            },
+            headers=headers,
+        )
+    ).json()
+    isolated = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "island",
+                "display_name": "Island",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "working_dir": "/Users/your-user/workspace/island",
+                "hex_q": 0,
+                "hex_r": 2,
+            },
+            headers=headers,
+        )
+    ).json()
+
+    # 1. Human sets Charter Guardrails & initial Shared Ledger
+    r1 = await client.put(
+        f"/api/v1/workspaces/{ws_id}/blackboard",
+        json={
+            "content": "# Ledger\n\n- [ ] Check buyer domain",
+            "guardrails": [
+                {"key": "Payment", "value": "30% T/T deposit"},
+                {"key": "FX Baseline", "value": "7.18"},
+            ],
+            "summary": "Init charter",
+        },
+        headers=headers,
+    )
+    assert r1.status_code == 200
+    v_init = r1.json()["version"]
+    assert len(r1.json()["guardrails"]) == 2
+
+    # 2. Isolated worker is blocked from mutating Blackboard; seated worker can update Ledger & register Deliverable
+    iso_res = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": isolated["id"],
+            "tool": "bee_blackboard_update",
+            "arguments": {"section_title": "Quote", "content": "FOB $11"},
+            "execution_mode": "trunk",
+        },
+    )
+    assert iso_res["ok"] is False
+
+    upd_res = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": seated["id"],
+            "tool": "bee_blackboard_update",
+            "arguments": {
+                "section_title": "DE 500pcs Quote",
+                "content": "- FOB Shenzhen: $11.40/pc",
+                "summary": "Added DE 500pcs FOB quote",
+                "deliverable_path": "quotations/de-500pcs.md",
+                "deliverable_title": "DE 500pcs Quotation",
+            },
+            "execution_mode": "trunk",
+        },
+    )
+    assert upd_res["ok"] is True
+
+    # Re-updating same section_title updates in place without duplicating headings, and preserves Human Guardrails!
+    await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": seated["id"],
+            "tool": "bee_blackboard_update",
+            "arguments": {
+                "section_title": "DE 500pcs Quote",
+                "content": "- FOB Shenzhen: $11.15/pc (revised)",
+            },
+            "execution_mode": "trunk",
+        },
+    )
+    bb_now = (await client.get(f"/api/v1/workspaces/{ws_id}/blackboard", headers=headers)).json()
+    assert bb_now["content"].count("## DE 500pcs Quote") == 1
+    assert "$11.15/pc" in bb_now["content"]
+    assert len(bb_now["guardrails"]) == 2
+    assert bb_now["deliverables"][0]["path"] == "quotations/de-500pcs.md"
+    assert bb_now["updated_by"] == "@quoter"
+
+    # 3. Worker raises Decision -> Human resolves & promotes to Guardrail
+    dec_res = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": seated["id"],
+            "tool": "bee_blackboard_raise_decision",
+            "arguments": {
+                "question": "Buyer requests 60d OA terms; allow exception?",
+                "context": "Order value $28,000",
+                "options": ["Keep 30% T/T", "Offer Sight L/C"],
+            },
+            "execution_mode": "trunk",
+        },
+    )
+    assert dec_res["ok"] is True
+    bb_with_dec = (await client.get(f"/api/v1/workspaces/{ws_id}/blackboard", headers=headers)).json()
+    dec_id = bb_with_dec["decisions"][0]["id"]
+    assert bb_with_dec["decisions"][0]["status"] == "open"
+
+    resolved = await client.post(
+        f"/api/v1/workspaces/{ws_id}/blackboard/decisions/{dec_id}/resolve",
+        json={
+            "resolution": "Offer Sight L/C for orders > $25k",
+            "save_as_guardrail_key": "Large Order Exception",
+            "dispatch_to_agent": False,
+        },
+        headers=headers,
+    )
+    assert resolved.status_code == 200
+    assert resolved.json()["decisions"][0]["status"] == "resolved"
+    assert any(g["key"] == "Large Order Exception" for g in resolved.json()["guardrails"])
+
+    # 4. Pin message & Rollback to v_init
+    pinned = await client.post(
+        f"/api/v1/workspaces/{ws_id}/blackboard/pin",
+        json={"title": "Shipping Note", "content": "Use Yantian port", "source_author": "Quoter"},
+        headers=headers,
+    )
+    assert pinned.status_code == 200
+    assert "Use Yantian port" in pinned.json()["content"]
+
+    rolled = await client.post(
+        f"/api/v1/workspaces/{ws_id}/blackboard/rollback",
+        json={"target_version": v_init},
+        headers=headers,
+    )
+    assert rolled.status_code == 200
+    assert "Use Yantian port" not in rolled.json()["content"]
+    assert len(rolled.json()["guardrails"]) == 2

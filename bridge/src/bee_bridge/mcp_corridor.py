@@ -88,6 +88,68 @@ def build_mcp_tools_list(working_dir: str = "") -> list[dict[str, Any]]:
                 "additionalProperties": False,
             },
         },
+        {
+            "name": "bee_blackboard_update",
+            "description": (
+                "Write or update a section in the shared (0, 0) Central Blackboard Ledger and optionally register "
+                "a key deliverable file path from your working directory so the human operator and connected peers "
+                "have a single source of truth. Note: Human Guardrails cannot be modified by workers."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "section_title": {
+                        "type": "string",
+                        "description": "Section heading to add or update in the Shared Ledger (e.g. 'FOB Tiered Quote').",
+                    },
+                    "content": {
+                        "type": "string",
+                        "description": "Concise Markdown facts, agreed contract table, or milestone status.",
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "One-line version history summary describing what changed.",
+                    },
+                    "deliverable_path": {
+                        "type": "string",
+                        "description": "Optional relative file path in your working directory to index on the Blackboard.",
+                    },
+                    "deliverable_title": {
+                        "type": "string",
+                        "description": "Optional short label for the indexed deliverable file.",
+                    },
+                },
+                "required": ["section_title", "content"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "bee_blackboard_raise_decision",
+            "description": (
+                "Escalate an open decision, guardrail exception, or blocker to the human operator on the (0, 0) "
+                "Central Blackboard (for example when a request conflicts with Human Guardrails or needs a ruling)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "question": {
+                        "type": "string",
+                        "description": "Clear decision question requiring human ruling.",
+                    },
+                    "context": {
+                        "type": "string",
+                        "description": "Supporting numbers, trade-offs, or guardrail conflict details.",
+                    },
+                    "options": {
+                        "type": "array",
+                        "items": {"type": "string"},
+                        "description": "Optional 2-4 concrete choices for one-click human approval.",
+                    },
+                },
+                "required": ["question"],
+                "additionalProperties": False,
+            },
+        },
     ]
 
 

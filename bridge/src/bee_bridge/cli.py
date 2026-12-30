@@ -108,6 +108,22 @@ def _cmd_corridor(args: argparse.Namespace) -> int:
             "contract_summary": args.summary or "",
             "task_instruction": args.instruction,
         }
+    elif action == "update-blackboard":
+        tool_name = "bee_blackboard_update"
+        tool_args = {
+            "section_title": args.title,
+            "content": args.content,
+            "summary": args.summary or "",
+            "deliverable_path": args.deliverable_path or "",
+            "deliverable_title": args.deliverable_title or "",
+        }
+    elif action == "raise-decision":
+        tool_name = "bee_blackboard_raise_decision"
+        tool_args = {
+            "question": args.question,
+            "context": args.context or "",
+            "options": list(args.option or []),
+        }
     else:
         print(f"Unknown corridor action: {action}")
         return 1
@@ -204,6 +220,16 @@ def main() -> int:
     c_handoff.add_argument("peer_slug", help="Connected peer slug")
     c_handoff.add_argument("instruction", help="Task instruction for the peer")
     c_handoff.add_argument("--summary", default="", help="Upstream contract summary")
+    c_bb_upd = corr_sub.add_parser("update-blackboard", help="Update a section in the shared Central Blackboard Ledger")
+    c_bb_upd.add_argument("title", help="Ledger section title")
+    c_bb_upd.add_argument("content", help="Markdown section content")
+    c_bb_upd.add_argument("--summary", default="", help="Version history summary")
+    c_bb_upd.add_argument("--deliverable-path", default="", help="Optional relative file path to index")
+    c_bb_upd.add_argument("--deliverable-title", default="", help="Optional deliverable label")
+    c_bb_dec = corr_sub.add_parser("raise-decision", help="Escalate a decision item to the human on Central Blackboard")
+    c_bb_dec.add_argument("question", help="Decision question for human")
+    c_bb_dec.add_argument("--context", default="", help="Supporting context")
+    c_bb_dec.add_argument("--option", action="append", default=[], help="Suggested option (repeatable)")
     corr_p.set_defaults(func=_cmd_corridor)
 
     args = parser.parse_args()

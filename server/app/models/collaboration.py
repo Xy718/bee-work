@@ -28,6 +28,7 @@ class Blackboard(BaseModel):
 
     workspace_id: Mapped[str] = mapped_column(String(36), ForeignKey("workspaces.id"), nullable=False, index=True)
     content: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    state_json: Mapped[dict] = mapped_column(JsonType, nullable=False, default=dict)
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
     updated_by: Mapped[str] = mapped_column(String(128), nullable=False, default="system")
 

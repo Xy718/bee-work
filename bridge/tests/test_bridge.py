@@ -537,7 +537,13 @@ async def test_mcp_corridor_jsonrpc_and_shadow_fork_session_ref_suppression(tmp_
         )
         assert tools_a is not None
         tool_names = [t["name"] for t in tools_a["result"]["tools"]]
-        assert tool_names == ["bee_corridor_neighbors", "bee_consult_peer", "bee_handoff_task"]
+        assert tool_names == [
+            "bee_corridor_neighbors",
+            "bee_consult_peer",
+            "bee_handoff_task",
+            "bee_blackboard_update",
+            "bee_blackboard_raise_decision",
+        ]
 
         async with httpx.AsyncClient() as ac:
             r = await ac.post(

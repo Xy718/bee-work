@@ -6,12 +6,34 @@ import { parseMarkdownSegments } from '@/lib/markdown'
 
 const props = defineProps<{
   content: string
+  interactiveCheckboxes?: boolean
+}>()
+
+const emit = defineEmits<{
+  (e: 'toggle-checkbox', index: number): void
 }>()
 
 const { t } = useI18n()
 const copiedIdx = ref<number | null>(null)
 
-const segments = computed(() => parseMarkdownSegments(props.content))
+const segments = computed(() =>
+  parseMarkdownSegments(props.content, {
+    interactiveCheckboxes: Boolean(props.interactiveCheckboxes),
+  }),
+)
+
+function onProseClick(ev: MouseEvent) {
+  if (!props.interactiveCheckboxes) return
+  const target = ev.target as HTMLElement | null
+  if (!target || target.tagName !== 'INPUT') return
+  const rawIdx = target.getAttribute('data-task-idx')
+  if (rawIdx === null) return
+  const parsed = Number(rawIdx)
+  if (Number.isFinite(parsed) && parsed >= 0) {
+    ev.preventDefault()
+    emit('toggle-checkbox', parsed)
+  }
+}
 
 async function copyCodeBlock(idx: number, code: string) {
   await navigator.clipboard.writeText(code)
@@ -46,6 +68,7 @@ function diffLineClass(line: string): string {
       <div
         v-if="seg.kind === 'html'"
         class="bee-prose space-y-1.5"
+        @click="onProseClick"
         v-html="seg.html"
       />
 
@@ -128,6 +151,10 @@ function diffLineClass(line: string): string {
 }
 .bee-prose :deep(li + li) {
   margin-top: 0.15rem;
+}
+.bee-prose :deep(li:has(> input[type='checkbox'])) {
+  list-style-type: none;
+  margin-left: -1.05rem;
 }
 .bee-prose :deep(code) {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;

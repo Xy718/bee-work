@@ -47,17 +47,72 @@ const safeMarked = new Marked({
   },
 })
 
-function renderSafeProseHtml(rawMarkdown: string): string {
+function renderSafeProseHtml(
+  rawMarkdown: string,
+  checkboxCounter?: { index: number },
+): string {
   const trimmed = rawMarkdown.trim()
   if (!trimmed) return ''
-  return (safeMarked.parse(trimmed, { async: false }) as string).trim()
+  let html = (safeMarked.parse(trimmed, { async: false }) as string).trim()
+  if (checkboxCounter) {
+    html = html.replace(/<input\s+([^>]*?)type="checkbox"([^>]*)>/gi, (_full, pre, post) => {
+      const attrs = `${pre} ${post}`
+      const isChecked = /\bchecked\b/i.test(attrs)
+      const idx = checkboxCounter.index++
+      return `<input type="checkbox" data-task-idx="${idx}"${isChecked ? ' checked' : ''} class="accent-amber-500 cursor-pointer mr-1.5 align-middle">`
+    })
+  }
+  return html
+}
+
+/**
+ * Toggles the N-th GFM task list item (`- [ ]` <-> `- [x]`) outside fenced code blocks.
+ */
+export function toggleMarkdownCheckboxAt(source: string, targetIndex: number): string {
+  const lines = (source || '').replace(/\r\n/g, '\n').split('\n')
+  let inCode = false
+  let fenceMarker = ''
+  let currentIdx = 0
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]
+    if (!inCode) {
+      const openMatch = line.match(/^\s*(`{3,}|~{3,})\s*([A-Za-z0-9_+#.-]*)\s*$/)
+      if (openMatch) {
+        inCode = true
+        fenceMarker = openMatch[1]
+        continue
+      }
+      const taskMatch = line.match(/^(\s*[-*+]\s+\[)([ xX])(\]\s+.*)$/)
+      if (taskMatch) {
+        if (currentIdx === targetIndex) {
+          const nextMark = taskMatch[2].toLowerCase() === 'x' ? ' ' : 'x'
+          lines[i] = `${taskMatch[1]}${nextMark}${taskMatch[3]}`
+          return lines.join('\n')
+        }
+        currentIdx++
+      }
+    } else {
+      const closeChar = fenceMarker[0]
+      const minLen = fenceMarker.length
+      const closeRegex = new RegExp(`^\\s*\\${closeChar}{${minLen},}\\s*$`)
+      if (closeRegex.test(line)) {
+        inCode = false
+        fenceMarker = ''
+      }
+    }
+  }
+  return lines.join('\n')
 }
 
 /**
  * Splits Markdown content into prose HTML blocks and fenced code blocks.
  * Gracefully handles unclosed trailing fenced code blocks during live SSE streaming.
  */
-export function parseMarkdownSegments(source: string): MarkdownSegment[] {
+export function parseMarkdownSegments(
+  source: string,
+  options?: { interactiveCheckboxes?: boolean },
+): MarkdownSegment[] {
   const input = (source || '').replace(/\r\n/g, '\n')
   if (!input.trim()) return []
 
@@ -68,10 +123,11 @@ export function parseMarkdownSegments(source: string): MarkdownSegment[] {
   let fenceMarker = ''
   let codeLang = ''
   let codeBuf: string[] = []
+  const checkboxCounter = options?.interactiveCheckboxes ? { index: 0 } : undefined
 
   const flushProse = () => {
     if (proseBuf.length === 0) return
-    const html = renderSafeProseHtml(proseBuf.join('\n'))
+    const html = renderSafeProseHtml(proseBuf.join('\n'), checkboxCounter)
     proseBuf = []
     if (html) {
       segments.push({ kind: 'html', html })

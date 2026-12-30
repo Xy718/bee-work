@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseMarkdownSegments } from './markdown'
+import { parseMarkdownSegments, toggleMarkdownCheckboxAt } from './markdown'
 
 describe('parseMarkdownSegments', () => {
   it('extracts fenced code blocks with language and renders GFM tables', () => {
@@ -54,5 +54,27 @@ describe('parseMarkdownSegments', () => {
       expect(segs[0].html).toContain('&lt;script&gt;')
       expect(segs[0].html).toContain('<strong>bold</strong>')
     }
+  })
+
+  it('toggles interactive GFM task checkboxes outside fenced code blocks', () => {
+    const md = [
+      '- [ ] Verify buyer domain',
+      '```md',
+      '- [ ] Ignored inside fence',
+      '```',
+      '- [x] Calculate FOB tiers',
+    ].join('\n')
+
+    const segs = parseMarkdownSegments(md, { interactiveCheckboxes: true })
+    const htmlSegs = segs.filter((s) => s.kind === 'html')
+    expect(htmlSegs[0].kind === 'html' && htmlSegs[0].html).toContain('data-task-idx="0"')
+    expect(htmlSegs[1].kind === 'html' && htmlSegs[1].html).toContain('data-task-idx="1"')
+
+    const toggled0 = toggleMarkdownCheckboxAt(md, 0)
+    expect(toggled0).toContain('- [x] Verify buyer domain')
+    expect(toggled0).toContain('- [ ] Ignored inside fence')
+
+    const toggled1 = toggleMarkdownCheckboxAt(toggled0, 1)
+    expect(toggled1).toContain('- [ ] Calculate FOB tiers')
   })
 })

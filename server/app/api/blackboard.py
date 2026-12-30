@@ -11,15 +11,62 @@ from app.core.database import get_db
 from app.core.events import event_bus
 from app.models.agent import AgentProfile
 from app.models.base import utc_now
-from app.models.collaboration import Blackboard, WorkspaceObjective, WorkspaceTask
+from app.models.collaboration import WorkspaceObjective, WorkspaceTask
 from app.models.workspace import Workspace
+from app.services.blackboard_service import (
+    append_decision_entry,
+    ensure_blackboard,
+    normalize_guardrails,
+    serialize_blackboard,
+    snapshot_blackboard_history,
+    upsert_deliverable_entry,
+    upsert_markdown_section,
+)
 from app.services.orchestrator import orchestrator
+from app.services.topology_service import build_workspace_topology
 
 router = APIRouter(tags=["blackboard"])
 
 
+class GuardrailInput(BaseModel):
+    id: str | None = None
+    key: str = Field(min_length=1, max_length=80)
+    value: str = Field(min_length=1, max_length=400)
+
+
 class UpdateBlackboardRequest(BaseModel):
-    content: str = Field(max_length=200000)
+    content: str | None = Field(default=None, max_length=200000)
+    guardrails: list[GuardrailInput] | None = None
+    summary: str = Field(default="", max_length=240)
+
+
+class PinToBlackboardRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=120)
+    content: str = Field(min_length=1, max_length=40000)
+    source_author: str = Field(default="", max_length=128)
+
+
+class RegisterDeliverableRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=64)
+    title: str = Field(default="", max_length=120)
+    path: str = Field(min_length=1, max_length=360)
+    summary: str = Field(default="", max_length=300)
+
+
+class CreateDecisionRequest(BaseModel):
+    question: str = Field(min_length=1, max_length=360)
+    context: str = Field(default="", max_length=1200)
+    options: list[str] = Field(default_factory=list)
+
+
+class ResolveDecisionRequest(BaseModel):
+    resolution: str = Field(min_length=1, max_length=800)
+    save_as_guardrail_key: str = Field(default="", max_length=80)
+    dispatch_to_agent: bool = True
+
+
+class RollbackBlackboardRequest(BaseModel):
+    target_version: int = Field(ge=1)
 
 
 class CreateObjectiveRequest(BaseModel):
@@ -75,27 +122,20 @@ async def _ensure_workspace_device_bound(db: AsyncSession, workspace_id: str, de
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Device is not bound to this workspace")
 
 
+async def _broadcast_blackboard_update(db: AsyncSession, workspace_id: str, serialized: dict) -> None:
+    await event_bus.publish("blackboard.updated", serialized, workspace_id=workspace_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+
+
 @router.get("/workspaces/{workspace_id}/blackboard")
 async def get_blackboard(
     workspace_id: str,
     _ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    bb = (
-        await db.execute(
-            select(Blackboard).where(Blackboard.workspace_id == workspace_id, Blackboard.deleted_at.is_(None)).limit(1)
-        )
-    ).scalar_one_or_none()
-    if bb is None:
-        return {"workspace_id": workspace_id, "content": "", "version": 1, "updated_by": "system"}
-    return {
-        "id": bb.id,
-        "workspace_id": bb.workspace_id,
-        "content": bb.content,
-        "version": bb.version,
-        "updated_by": bb.updated_by,
-        "updated_at": bb.updated_at.isoformat() if bb.updated_at else None,
-    }
+    bb = await ensure_blackboard(db, workspace_id)
+    await db.commit()
+    return serialize_blackboard(bb)
 
 
 @router.put("/workspaces/{workspace_id}/blackboard")
@@ -105,26 +145,234 @@ async def update_blackboard(
     ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    bb = (
-        await db.execute(
-            select(Blackboard).where(Blackboard.workspace_id == workspace_id, Blackboard.deleted_at.is_(None)).limit(1)
-        )
-    ).scalar_one_or_none()
-    if bb is None:
-        bb = Blackboard(workspace_id=workspace_id, content=payload.content, version=1, updated_by=ctx.username)
-        db.add(bb)
-    else:
+    bb = await ensure_blackboard(db, workspace_id)
+    actor = ctx.display_name or ctx.username
+    st = snapshot_blackboard_history(bb, actor_type="human", summary=payload.summary or "Updated Blackboard")
+    if payload.content is not None:
         bb.content = payload.content
-        bb.version += 1
-        bb.updated_by = ctx.username
+    if payload.guardrails is not None:
+        # 人类主权区：仅此经由人类认证的端点可改写 guardrails
+        st["guardrails"] = normalize_guardrails([g.model_dump() for g in payload.guardrails])
+    bb.state_json = st
+    bb.version = int(bb.version or 1) + 1
+    bb.updated_by = actor
     await db.commit()
     await db.refresh(bb)
-    await event_bus.publish(
-        "blackboard.updated",
-        {"content": bb.content, "version": bb.version, "updated_by": bb.updated_by},
-        workspace_id=workspace_id,
+    serialized = serialize_blackboard(bb)
+    await _broadcast_blackboard_update(db, workspace_id, serialized)
+    return serialized
+
+
+@router.post("/workspaces/{workspace_id}/blackboard/pin")
+async def pin_to_blackboard(
+    workspace_id: str,
+    payload: PinToBlackboardRequest,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    bb = await ensure_blackboard(db, workspace_id)
+    actor = ctx.display_name or ctx.username
+    summary = (
+        f"Pinned '{payload.title.strip()}' from {payload.source_author.strip()}"
+        if payload.source_author.strip()
+        else f"Pinned '{payload.title.strip()}'"
     )
-    return {"id": bb.id, "content": bb.content, "version": bb.version, "updated_by": bb.updated_by}
+    st = snapshot_blackboard_history(bb, actor_type="human", summary=summary)
+    bb.content = upsert_markdown_section(bb.content or "", payload.title, payload.content)
+    bb.state_json = st
+    bb.version = int(bb.version or 1) + 1
+    bb.updated_by = actor
+    await db.commit()
+    await db.refresh(bb)
+    serialized = serialize_blackboard(bb)
+    await _broadcast_blackboard_update(db, workspace_id, serialized)
+    return serialized
+
+
+@router.post("/workspaces/{workspace_id}/blackboard/deliverables", status_code=status.HTTP_201_CREATED)
+async def register_blackboard_deliverable(
+    workspace_id: str,
+    payload: RegisterDeliverableRequest,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    agent = (
+        await db.execute(
+            select(AgentProfile).where(
+                AgentProfile.id == payload.agent_id,
+                AgentProfile.workspace_id == workspace_id,
+                AgentProfile.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Worker not found in workspace")
+    bb = await ensure_blackboard(db, workspace_id)
+    actor = ctx.display_name or ctx.username
+    st = dict(bb.state_json or {})
+    st = upsert_deliverable_entry(
+        st,
+        title=payload.title,
+        path=payload.path,
+        agent=agent,
+        summary=payload.summary,
+    )
+    bb.state_json = st
+    bb.version = int(bb.version or 1) + 1
+    bb.updated_by = actor
+    await db.commit()
+    await db.refresh(bb)
+    serialized = serialize_blackboard(bb)
+    await _broadcast_blackboard_update(db, workspace_id, serialized)
+    return serialized
+
+
+@router.delete("/workspaces/{workspace_id}/blackboard/deliverables/{deliverable_id}")
+async def delete_blackboard_deliverable(
+    workspace_id: str,
+    deliverable_id: str,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    bb = await ensure_blackboard(db, workspace_id)
+    st = dict(bb.state_json or {})
+    st["deliverables"] = [
+        d for d in (st.get("deliverables") or []) if isinstance(d, dict) and d.get("id") != deliverable_id
+    ]
+    bb.state_json = st
+    bb.updated_by = ctx.display_name or ctx.username
+    await db.commit()
+    await db.refresh(bb)
+    serialized = serialize_blackboard(bb)
+    await _broadcast_blackboard_update(db, workspace_id, serialized)
+    return serialized
+
+
+@router.post("/workspaces/{workspace_id}/blackboard/decisions", status_code=status.HTTP_201_CREATED)
+async def create_blackboard_decision(
+    workspace_id: str,
+    payload: CreateDecisionRequest,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    bb = await ensure_blackboard(db, workspace_id)
+    actor = ctx.display_name or ctx.username
+    st = dict(bb.state_json or {})
+    st, _ = append_decision_entry(
+        st,
+        question=payload.question,
+        context=payload.context,
+        options=payload.options,
+        author_name=actor,
+    )
+    bb.state_json = st
+    bb.version = int(bb.version or 1) + 1
+    bb.updated_by = actor
+    await db.commit()
+    await db.refresh(bb)
+    serialized = serialize_blackboard(bb)
+    await _broadcast_blackboard_update(db, workspace_id, serialized)
+    return serialized
+
+
+@router.post("/workspaces/{workspace_id}/blackboard/decisions/{decision_id}/resolve")
+async def resolve_blackboard_decision(
+    workspace_id: str,
+    decision_id: str,
+    payload: ResolveDecisionRequest,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    ws = (
+        await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+
+    bb = await ensure_blackboard(db, workspace_id)
+    actor = ctx.display_name or ctx.username
+    st = snapshot_blackboard_history(bb, actor_type="human", summary=f"Resolved decision: {payload.resolution[:60]}")
+    decisions = [dict(d) for d in (st.get("decisions") or []) if isinstance(d, dict)]
+    target = next((d for d in decisions if d.get("id") == decision_id), None)
+    if not target:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Decision item not found")
+
+    target["status"] = "resolved"
+    target["resolution"] = payload.resolution.strip()
+    target["resolved_by"] = actor
+    target["resolved_at"] = utc_now().isoformat()
+    st["decisions"] = decisions
+
+    g_key = payload.save_as_guardrail_key.strip()
+    if g_key:
+        guardrails = [dict(g) for g in (st.get("guardrails") or []) if isinstance(g, dict)]
+        existing_g = next((g for g in guardrails if str(g.get("key") or "").lower() == g_key.lower()), None)
+        if existing_g:
+            existing_g["value"] = payload.resolution.strip()[:400]
+            existing_g["updated_at"] = utc_now().isoformat()
+        else:
+            guardrails.append(
+                {
+                    "id": f"g-{decision_id[:8]}",
+                    "key": g_key[:80],
+                    "value": payload.resolution.strip()[:400],
+                    "updated_at": utc_now().isoformat(),
+                }
+            )
+        st["guardrails"] = normalize_guardrails(guardrails)
+
+    bb.state_json = st
+    bb.version = int(bb.version or 1) + 1
+    bb.updated_by = actor
+    await db.commit()
+    await db.refresh(bb)
+    serialized = serialize_blackboard(bb)
+    await _broadcast_blackboard_update(db, workspace_id, serialized)
+
+    target_agent_id = str(target.get("agent_id") or "").strip()
+    if payload.dispatch_to_agent and target_agent_id:
+        await orchestrator.commit_roundtable(
+            db=db,
+            workspace=ws,
+            sender_name=actor,
+            sender_id=ctx.user_id,
+            target_agent_ids=[target_agent_id],
+            contract_summary=f"Blackboard Decision Question: {target.get('question')}",
+            instruction=f"Human Ruling: {payload.resolution.strip()}",
+        )
+    return serialized
+
+
+@router.post("/workspaces/{workspace_id}/blackboard/rollback")
+async def rollback_blackboard(
+    workspace_id: str,
+    payload: RollbackBlackboardRequest,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    bb = await ensure_blackboard(db, workspace_id)
+    cur_state = dict(bb.state_json or {})
+    history = [dict(h) for h in (cur_state.get("history") or []) if isinstance(h, dict)]
+    snap = next((h for h in history if int(h.get("version") or 0) == payload.target_version), None)
+    if not snap:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Target version not found in history")
+
+    actor = ctx.display_name or ctx.username
+    st = snapshot_blackboard_history(
+        bb,
+        actor_type="human",
+        summary=f"Rolled back to v{payload.target_version}",
+    )
+    bb.content = str(snap.get("content") or "")
+    st["guardrails"] = normalize_guardrails(list(snap.get("guardrails") or []))
+    bb.state_json = st
+    bb.version = int(bb.version or 1) + 1
+    bb.updated_by = actor
+    await db.commit()
+    await db.refresh(bb)
+    serialized = serialize_blackboard(bb)
+    await _broadcast_blackboard_update(db, workspace_id, serialized)
+    return serialized
 
 
 @router.get("/workspaces/{workspace_id}/objectives")
@@ -266,6 +514,8 @@ async def create_task(
     db.add(task)
     await db.commit()
     await db.refresh(task)
+    await event_bus.publish("task.updated", {"action": "created", "task_id": task.id}, workspace_id=workspace_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return {"id": task.id, "title": task.title, "status": task.status, "priority": task.priority}
 
 
@@ -293,6 +543,8 @@ async def update_task(
         if v is not None:
             setattr(task, k, v)
     await db.commit()
+    await event_bus.publish("task.updated", {"action": "updated", "task_id": task.id}, workspace_id=workspace_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return {"ok": True}
 
 
@@ -316,6 +568,8 @@ async def delete_task(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
     task.deleted_at = utc_now()
     await db.commit()
+    await event_bus.publish("task.updated", {"action": "deleted", "task_id": task.id}, workspace_id=workspace_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return {"ok": True}
 
 
@@ -343,13 +597,37 @@ async def dispatch_task(
     target_ids = [task.assignee_agent_id] if task.assignee_agent_id else None
     task.status = "in_progress"
     await db.commit()
+    await event_bus.publish("task.updated", {"action": "dispatched", "task_id": task.id}, workspace_id=workspace_id)
+    if task.assignee_agent_id:
+        agents = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace_id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        assignee = next((a for a in agents if a.id == task.assignee_agent_id), None)
+        if assignee:
+            cfg = ws.layout_config or {}
+            corridors = cfg.get("corridors") if isinstance(cfg, dict) else []
+            topo = build_workspace_topology(agents, corridors if isinstance(corridors, list) else [])
+            path_coords = topo.shortest_path_coords((0, 0), (int(assignee.hex_q or 0), int(assignee.hex_r or 0)))
+            await event_bus.publish(
+                "corridor.pulse",
+                {"kind": "trunk_dispatch", "from_slug": "blackboard", "to_slug": assignee.slug, "path": path_coords},
+                workspace_id=workspace_id,
+            )
     await orchestrator.handle_user_chat(
         db=db,
         workspace=ws,
         sender_name=ctx.display_name or ctx.username,
         sender_id=ctx.user_id,
-        content=f"请执行任务：{task.title}\n{task.description}".strip(),
+        content=f"[Blackboard Action Task] {task.title}\n{task.description}".strip(),
         force_target_ids=target_ids,
+        mode="trunk",
     )
     return {"ok": True}
 

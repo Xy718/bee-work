@@ -23,6 +23,14 @@ from app.models.collaboration import Blackboard, WorkspaceMessage, WorkspaceTask
 from app.models.device import BridgeDevice
 from app.models.usage import UsageLog
 from app.models.workspace import Workspace
+from app.services.blackboard_service import (
+    append_decision_entry,
+    ensure_blackboard,
+    serialize_blackboard,
+    snapshot_blackboard_history,
+    upsert_deliverable_entry,
+    upsert_markdown_section,
+)
 from app.services.session_watch_service import sync_device_watched_sessions
 from app.services.topology_service import WorkspaceTopology, build_workspace_topology
 
@@ -210,10 +218,12 @@ class Orchestrator:
         parts.append(
             "[Station Identity & 3D Corridor Protocol]\n"
             f"Your handle: @{agent.slug} ({agent.display_name})\n"
-            "Your live 3D hexagonal corridor neighbors and Workspace Blackboard snapshot (when connected to (0, 0)) "
-            "are synced at `.bee/corridor-context.json` inside your working directory, and accessible via "
-            "`bee_corridor_neighbors`, `bee_consult_peer`, and `bee_handoff_task` MCP tools.\n"
-            "To escalate a blocker to the human operator, put `escalate:human <reason>` on its own line."
+            "Your live 3D hexagonal corridor neighbors, Human Guardrails, and Central Blackboard Ledger (when connected "
+            "to (0, 0)) are synced at `.bee/corridor-context.json` inside your working directory, and accessible via "
+            "`bee_corridor_neighbors`, `bee_consult_peer`, `bee_handoff_task`, `bee_blackboard_update`, and "
+            "`bee_blackboard_raise_decision` MCP tools.\n"
+            "Human Guardrails are read-only rules set by the human operator; if a task conflicts with a guardrail or "
+            "needs human sign-off, call `bee_blackboard_raise_decision` (or put `escalate:human <reason>` on its own line)."
         )
         return "\n\n".join(parts)
 
@@ -247,6 +257,27 @@ class Orchestrator:
         ).scalars().all()
 
         reachable_peers = topology.reachable_peers_for(agent.id)
+        bb_state = dict(bb.state_json or {}) if (connected_to_bb and bb) else {}
+        guardrails = [
+            {"key": g.get("key"), "value": g.get("value")}
+            for g in (bb_state.get("guardrails") or [])
+            if isinstance(g, dict) and g.get("key")
+        ]
+        deliverables = [
+            {
+                "title": d.get("title"),
+                "path": d.get("path"),
+                "agent_slug": d.get("agent_slug"),
+                "summary": d.get("summary"),
+            }
+            for d in (bb_state.get("deliverables") or [])[:15]
+            if isinstance(d, dict)
+        ]
+        open_decisions = [
+            {"id": d.get("id"), "question": d.get("question"), "raised_by_slug": d.get("raised_by_slug")}
+            for d in (bb_state.get("decisions") or [])
+            if isinstance(d, dict) and d.get("status") == "open"
+        ]
         return {
             "workspace_id": workspace.id,
             "workspace_name": workspace.name,
@@ -256,7 +287,10 @@ class Orchestrator:
             "hex_r": int(agent.hex_r or 0),
             "connected_to_blackboard": connected_to_bb,
             "blackboard_version": int(bb.version) if (connected_to_bb and bb) else 0,
+            "human_guardrails": guardrails,
             "blackboard_content": (bb.content or "")[:4000] if (connected_to_bb and bb) else "",
+            "blackboard_deliverables": deliverables,
+            "open_decisions": open_decisions,
             "assigned_tasks": [
                 {"id": t.id, "status": t.status, "title": t.title, "description": (t.description or "")[:300]}
                 for t in tasks
@@ -355,8 +389,17 @@ class Orchestrator:
             sections.append(
                 "Self-selection rule: if this question is outside your domain or needs no input from you, output ONLY `[PASS]`."
             )
-        if bb and (bb.content or "").strip():
-            sections.append(f"[Blackboard Snapshot v{bb.version}]\n{bb.content.strip()[:1200]}")
+        if bb:
+            bb_state = dict(bb.state_json or {})
+            g_lines = [
+                f"- {g.get('key')}: {g.get('value')}"
+                for g in (bb_state.get("guardrails") or [])
+                if isinstance(g, dict) and g.get("key")
+            ]
+            if g_lines:
+                sections.append("[Human Guardrails]\n" + "\n".join(g_lines))
+            if (bb.content or "").strip():
+                sections.append(f"[Blackboard Shared Ledger v{bb.version}]\n{bb.content.strip()[:1200]}")
         if recent_lines:
             sections.append("[Recent Roundtable Context]\n" + "\n".join(recent_lines[-4:]))
         sections.append(f"[Current Roundtable Topic]\n{human_content}")
@@ -803,6 +846,112 @@ class Orchestrator:
                     "ok": True,
                     "result": ctx,
                     "text": json.dumps(ctx, ensure_ascii=False, indent=2),
+                }
+
+            if tool_name == "bee_blackboard_update":
+                if caller_mode == "shadow_fork":
+                    return {
+                        "ok": False,
+                        "error": "Read-only Shadow Fork cannot mutate the Central Blackboard; propose conclusions in Roundtable chat.",
+                    }
+                if not topology.is_connected_to_blackboard(caller.id):
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"Station @{caller.slug} is physically isolated from the (0, 0) Central Blackboard. "
+                            "Ask the human operator to lay a 3D corridor connecting your station first."
+                        ),
+                    }
+                sec_title = str(arguments.get("section_title") or "").strip()
+                sec_content = str(arguments.get("content") or "").strip()
+                if not sec_title or not sec_content:
+                    return {"ok": False, "error": "section_title and content are required"}
+
+                summary = str(arguments.get("summary") or f"Updated section '{sec_title}'").strip()
+                deliv_path = str(arguments.get("deliverable_path") or "").strip()
+                deliv_title = str(arguments.get("deliverable_title") or "").strip()
+
+                bb = await ensure_blackboard(db, workspace.id)
+                st = snapshot_blackboard_history(bb, actor_type="agent", summary=summary)
+                # 严守主权边界：工蜂仅可更新共享账本与产出索引，绝不触碰 st["guardrails"]
+                bb.content = upsert_markdown_section(bb.content or "", sec_title, sec_content)
+                if deliv_path:
+                    st = upsert_deliverable_entry(
+                        st,
+                        title=deliv_title or sec_title,
+                        path=deliv_path,
+                        agent=caller,
+                        summary=summary,
+                    )
+                bb.state_json = st
+                bb.version = int(bb.version or 1) + 1
+                bb.updated_by = f"@{caller.slug}"
+                await db.commit()
+                await db.refresh(bb)
+
+                serialized = serialize_blackboard(bb)
+                path_to_bb = topology.shortest_path_coords((int(caller.hex_q or 0), int(caller.hex_r or 0)), (0, 0))
+                await event_bus.publish("blackboard.updated", serialized, workspace_id=workspace.id)
+                await event_bus.publish(
+                    "corridor.pulse",
+                    {"kind": "consult_reply", "from_slug": caller.slug, "to_slug": "blackboard", "path": path_to_bb},
+                    workspace_id=workspace.id,
+                )
+                await self.push_workspace_corridor_contexts(db, workspace.id)
+                return {
+                    "ok": True,
+                    "text": f"Updated Central Blackboard Ledger to v{bb.version} (section '{sec_title}').",
+                }
+
+            if tool_name == "bee_blackboard_raise_decision":
+                if caller_mode == "shadow_fork":
+                    return {
+                        "ok": False,
+                        "error": "Read-only Shadow Fork cannot mutate the Central Blackboard; raise the question directly in your Roundtable reply.",
+                    }
+                if not topology.is_connected_to_blackboard(caller.id):
+                    return {
+                        "ok": False,
+                        "error": f"Station @{caller.slug} is isolated from (0, 0) Central Blackboard.",
+                    }
+                question = str(arguments.get("question") or "").strip()
+                if not question:
+                    return {"ok": False, "error": "question is required"}
+                context_text = str(arguments.get("context") or "").strip()
+                raw_opts = arguments.get("options") if isinstance(arguments.get("options"), list) else []
+
+                bb = await ensure_blackboard(db, workspace.id)
+                st = dict(bb.state_json or {})
+                st, dec = append_decision_entry(
+                    st,
+                    question=question,
+                    context=context_text,
+                    options=[str(o) for o in raw_opts],
+                    agent=caller,
+                )
+                bb.state_json = st
+                bb.version = int(bb.version or 1) + 1
+                bb.updated_by = f"@{caller.slug}"
+                await db.commit()
+                await db.refresh(bb)
+
+                serialized = serialize_blackboard(bb)
+                path_to_bb = topology.shortest_path_coords((int(caller.hex_q or 0), int(caller.hex_r or 0)), (0, 0))
+                await event_bus.publish("blackboard.updated", serialized, workspace_id=workspace.id)
+                await event_bus.publish(
+                    "agent.escalated",
+                    {"agent_id": caller.id, "slug": caller.slug, "reason": question, "decision_id": dec["id"]},
+                    workspace_id=workspace.id,
+                )
+                await event_bus.publish(
+                    "corridor.pulse",
+                    {"kind": "commit_contract", "from_slug": caller.slug, "to_slug": "blackboard", "path": path_to_bb},
+                    workspace_id=workspace.id,
+                )
+                await self.push_workspace_corridor_contexts(db, workspace.id)
+                return {
+                    "ok": True,
+                    "text": f"Posted open decision '{dec['id'][:8]}' onto Central Blackboard for human ruling.",
                 }
 
             raw_peer_slug = str(arguments.get("peer_slug") or "").strip().lstrip("@").lower()
@@ -1534,9 +1683,18 @@ class Orchestrator:
             if not is_shadow:
                 delegates, escalate_reason = parse_collaboration_directives(full_text)
                 if escalate_reason:
+                    bb = await ensure_blackboard(db, workspace_id)
+                    st = dict(bb.state_json or {})
+                    st, dec = append_decision_entry(st, question=escalate_reason, agent=agent)
+                    bb.state_json = st
+                    bb.version = int(bb.version or 1) + 1
+                    bb.updated_by = f"@{agent.slug}"
+                    await db.commit()
+                    await db.refresh(bb)
+                    await event_bus.publish("blackboard.updated", serialize_blackboard(bb), workspace_id=workspace_id)
                     await event_bus.publish(
                         "agent.escalated",
-                        {"agent_id": agent.id, "slug": agent.slug, "reason": escalate_reason},
+                        {"agent_id": agent.id, "slug": agent.slug, "reason": escalate_reason, "decision_id": dec["id"]},
                         workspace_id=workspace_id,
                     )
 
