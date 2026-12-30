@@ -135,7 +135,7 @@ def test_permission_mode_command_builders():
             permission_mode="acceptEdits",
         ),
     )
-    assert "-s" in codex_exec_args and "--approve-for-me" in codex_exec_args
+    assert "-s" not in codex_exec_args and "--approve-for-me" in codex_exec_args
 
     codex_resume_args, _ = _build_codex_cmd(
         "codex",

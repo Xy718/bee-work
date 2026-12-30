@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -23,7 +23,6 @@ from app.services.blackboard_service import (
     upsert_markdown_section,
 )
 from app.services.orchestrator import orchestrator
-from app.services.topology_service import build_workspace_topology
 
 router = APIRouter(tags=["blackboard"])
 
@@ -96,7 +95,19 @@ class UpdateTaskRequest(BaseModel):
     description: str | None = None
     status: str | None = None
     priority: str | None = None
+    objective_id: str | None = None
     assignee_agent_id: str | None = None
+    clear_assignee: bool = False
+
+
+class DispatchTaskRequest(BaseModel):
+    assignee_agent_id: str | None = None
+
+
+class ResolveTaskBlockerRequest(BaseModel):
+    resolution: str = Field(min_length=1, max_length=1000)
+    dispatch: bool = True
+    mark_done: bool = False
 
 
 class UploadAttachmentRequest(BaseModel):
@@ -266,7 +277,6 @@ async def create_blackboard_decision(
         author_name=actor,
     )
     bb.state_json = st
-    bb.version = int(bb.version or 1) + 1
     bb.updated_by = actor
     await db.commit()
     await db.refresh(bb)
@@ -324,10 +334,30 @@ async def resolve_blackboard_decision(
     bb.state_json = st
     bb.version = int(bb.version or 1) + 1
     bb.updated_by = actor
+
+    linked_tid = str(target.get("task_id") or "").strip()
+    if linked_tid:
+        linked_task = (
+            await db.execute(
+                select(WorkspaceTask).where(
+                    WorkspaceTask.id == linked_tid,
+                    WorkspaceTask.workspace_id == workspace_id,
+                    WorkspaceTask.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if linked_task and linked_task.status == "blocked":
+            linked_task.status = (
+                "in_progress" if (payload.dispatch_to_agent and target.get("agent_id")) else "todo"
+            )
+            linked_task.description = payload.resolution.strip()
+
     await db.commit()
     await db.refresh(bb)
     serialized = serialize_blackboard(bb)
     await _broadcast_blackboard_update(db, workspace_id, serialized)
+    if linked_tid:
+        await event_bus.publish("task.updated", {"action": "unblocked", "task_id": linked_tid}, workspace_id=workspace_id)
 
     target_agent_id = str(target.get("agent_id") or "").strip()
     if payload.dispatch_to_agent and target_agent_id:
@@ -375,6 +405,72 @@ async def rollback_blackboard(
     return serialized
 
 
+def _serialize_objective(o: WorkspaceObjective) -> dict:
+    return {
+        "id": o.id,
+        "title": o.title,
+        "description": o.description,
+        "progress": o.progress,
+        "status": o.status,
+        "created_at": o.created_at.isoformat() if o.created_at else "",
+    }
+
+
+def _extract_inline_assignee(agents: list[AgentProfile], raw_title: str) -> tuple[str, str | None]:
+    text = raw_title.strip()
+    if "@" not in text or not agents:
+        return text, None
+    candidates: list[tuple[str, str]] = []
+    for ag in agents:
+        if ag.display_name and ag.display_name.strip():
+            candidates.append((f"@{ag.display_name.strip()}", ag.id))
+        if ag.slug and ag.slug.strip():
+            candidates.append((f"@{ag.slug.strip()}", ag.id))
+    candidates.sort(key=lambda pair: len(pair[0]), reverse=True)
+    lowered = text.lower()
+    for token, aid in candidates:
+        idx = lowered.find(token.lower())
+        if idx >= 0:
+            cleaned = (text[:idx] + " " + text[idx + len(token) :]).strip()
+            cleaned = " ".join(cleaned.split())
+            return (cleaned or text), aid
+    return text, None
+
+
+async def _sync_objective_progress(db: AsyncSession, workspace_id: str, objective_id: str | None) -> bool:
+    if not objective_id:
+        return False
+    obj = (
+        await db.execute(
+            select(WorkspaceObjective).where(
+                WorkspaceObjective.id == objective_id,
+                WorkspaceObjective.workspace_id == workspace_id,
+                WorkspaceObjective.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if not obj:
+        return False
+    rows = (
+        await db.execute(
+            select(WorkspaceTask).where(
+                WorkspaceTask.workspace_id == workspace_id,
+                WorkspaceTask.objective_id == objective_id,
+                WorkspaceTask.deleted_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    if not rows:
+        next_prog = 0
+    else:
+        done_cnt = sum(1 for r in rows if r.status == "done")
+        next_prog = int(round(done_cnt * 100 / len(rows)))
+    if obj.progress != next_prog:
+        obj.progress = next_prog
+        return True
+    return False
+
+
 @router.get("/workspaces/{workspace_id}/objectives")
 async def list_objectives(
     workspace_id: str,
@@ -385,15 +481,10 @@ async def list_objectives(
         await db.execute(
             select(WorkspaceObjective)
             .where(WorkspaceObjective.workspace_id == workspace_id, WorkspaceObjective.deleted_at.is_(None))
-            .order_by(WorkspaceObjective.created_at.desc())
+            .order_by(WorkspaceObjective.created_at.asc())
         )
     ).scalars().all()
-    return {
-        "items": [
-            {"id": o.id, "title": o.title, "description": o.description, "progress": o.progress, "status": o.status}
-            for o in rows
-        ]
-    }
+    return {"items": [_serialize_objective(o) for o in rows]}
 
 
 @router.post("/workspaces/{workspace_id}/objectives", status_code=status.HTTP_201_CREATED)
@@ -412,7 +503,10 @@ async def create_objective(
     db.add(obj)
     await db.commit()
     await db.refresh(obj)
-    return {"id": obj.id, "title": obj.title, "progress": obj.progress, "status": obj.status}
+    serialized = _serialize_objective(obj)
+    await event_bus.publish("objective.updated", {"action": "created", "objective": serialized}, workspace_id=workspace_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+    return serialized
 
 
 @router.patch("/workspaces/{workspace_id}/objectives/{objective_id}")
@@ -437,9 +531,13 @@ async def update_objective(
     for k in ("title", "description", "progress", "status"):
         v = getattr(payload, k)
         if v is not None:
-            setattr(obj, k, v)
+            setattr(obj, k, v.strip() if isinstance(v, str) else v)
     await db.commit()
-    return {"ok": True}
+    await db.refresh(obj)
+    serialized = _serialize_objective(obj)
+    await event_bus.publish("objective.updated", {"action": "updated", "objective": serialized}, workspace_id=workspace_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+    return {"ok": True, **serialized}
 
 
 @router.delete("/workspaces/{workspace_id}/objectives/{objective_id}")
@@ -460,8 +558,24 @@ async def delete_objective(
     ).scalar_one_or_none()
     if not obj:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Objective not found")
-    obj.deleted_at = utc_now()
+    now = utc_now()
+    obj.deleted_at = now
+    child_tasks = (
+        await db.execute(
+            select(WorkspaceTask).where(
+                WorkspaceTask.workspace_id == workspace_id,
+                WorkspaceTask.objective_id == objective_id,
+                WorkspaceTask.deleted_at.is_(None),
+            )
+        )
+    ).scalars().all()
+    for ct in child_tasks:
+        ct.deleted_at = now
     await db.commit()
+    await event_bus.publish("objective.updated", {"action": "deleted", "objective_id": objective_id}, workspace_id=workspace_id)
+    if child_tasks:
+        await event_bus.publish("task.updated", {"action": "deleted_objective", "objective_id": objective_id}, workspace_id=workspace_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return {"ok": True}
 
 
@@ -475,7 +589,7 @@ async def list_tasks(
         await db.execute(
             select(WorkspaceTask)
             .where(WorkspaceTask.workspace_id == workspace_id, WorkspaceTask.deleted_at.is_(None))
-            .order_by(WorkspaceTask.created_at.desc())
+            .order_by(WorkspaceTask.created_at.asc())
         )
     ).scalars().all()
     return {
@@ -502,21 +616,48 @@ async def create_task(
     _ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
+    clean_title = payload.title.strip()
+    assignee_id = payload.assignee_agent_id or None
+    if not assignee_id and "@" in clean_title:
+        agents = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace_id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        clean_title, assignee_id = _extract_inline_assignee(agents, clean_title)
+
     task = WorkspaceTask(
         workspace_id=workspace_id,
-        title=payload.title.strip(),
+        title=clean_title,
         description=payload.description.strip(),
         status=payload.status,
         priority=payload.priority,
-        objective_id=payload.objective_id,
-        assignee_agent_id=payload.assignee_agent_id,
+        objective_id=payload.objective_id or None,
+        assignee_agent_id=assignee_id,
     )
     db.add(task)
+    await db.flush()
+    prog_changed = await _sync_objective_progress(db, workspace_id, task.objective_id)
     await db.commit()
     await db.refresh(task)
     await event_bus.publish("task.updated", {"action": "created", "task_id": task.id}, workspace_id=workspace_id)
+    if prog_changed:
+        await event_bus.publish("objective.updated", {"objective_id": task.objective_id}, workspace_id=workspace_id)
     await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
-    return {"id": task.id, "title": task.title, "status": task.status, "priority": task.priority}
+    return {
+        "id": task.id,
+        "title": task.title,
+        "description": task.description,
+        "status": task.status,
+        "priority": task.priority,
+        "objective_id": task.objective_id,
+        "assignee_agent_id": task.assignee_agent_id,
+    }
 
 
 @router.patch("/workspaces/{workspace_id}/tasks/{task_id}")
@@ -538,12 +679,30 @@ async def update_task(
     ).scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
-    for k in ("title", "description", "status", "priority", "assignee_agent_id"):
+    prev_obj_id = task.objective_id
+    for k in ("title", "description", "status", "priority", "objective_id"):
         v = getattr(payload, k)
         if v is not None:
-            setattr(task, k, v)
+            setattr(task, k, v.strip() if isinstance(v, str) else v)
+    if payload.clear_assignee:
+        task.assignee_agent_id = None
+    elif payload.assignee_agent_id is not None:
+        task.assignee_agent_id = payload.assignee_agent_id or None
+    await db.flush()
+    c1 = await _sync_objective_progress(db, workspace_id, prev_obj_id)
+    c2 = (
+        await _sync_objective_progress(db, workspace_id, task.objective_id)
+        if task.objective_id != prev_obj_id
+        else False
+    )
     await db.commit()
     await event_bus.publish("task.updated", {"action": "updated", "task_id": task.id}, workspace_id=workspace_id)
+    if c1 or c2:
+        await event_bus.publish(
+            "objective.updated",
+            {"objective_id": task.objective_id or prev_obj_id},
+            workspace_id=workspace_id,
+        )
     await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return {"ok": True}
 
@@ -566,9 +725,14 @@ async def delete_task(
     ).scalar_one_or_none()
     if not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task not found")
+    obj_id = task.objective_id
     task.deleted_at = utc_now()
+    await db.flush()
+    prog_changed = await _sync_objective_progress(db, workspace_id, obj_id)
     await db.commit()
     await event_bus.publish("task.updated", {"action": "deleted", "task_id": task.id}, workspace_id=workspace_id)
+    if prog_changed:
+        await event_bus.publish("objective.updated", {"objective_id": obj_id}, workspace_id=workspace_id)
     await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return {"ok": True}
 
@@ -577,6 +741,7 @@ async def delete_task(
 async def dispatch_task(
     workspace_id: str,
     task_id: str,
+    payload: DispatchTaskRequest | None = Body(default=None),
     ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
@@ -594,42 +759,101 @@ async def dispatch_task(
     ).scalar_one_or_none()
     if not ws or not task:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task or workspace not found")
-    target_ids = [task.assignee_agent_id] if task.assignee_agent_id else None
+    if payload and payload.assignee_agent_id:
+        task.assignee_agent_id = payload.assignee_agent_id
     task.status = "in_progress"
+    await db.flush()
+    await _sync_objective_progress(db, workspace_id, task.objective_id)
     await db.commit()
     await event_bus.publish("task.updated", {"action": "dispatched", "task_id": task.id}, workspace_id=workspace_id)
-    if task.assignee_agent_id:
-        agents = list(
-            (
-                await db.execute(
-                    select(AgentProfile).where(
-                        AgentProfile.workspace_id == workspace_id,
-                        AgentProfile.deleted_at.is_(None),
-                    )
-                )
-            ).scalars().all()
-        )
-        assignee = next((a for a in agents if a.id == task.assignee_agent_id), None)
-        if assignee:
-            cfg = ws.layout_config or {}
-            corridors = cfg.get("corridors") if isinstance(cfg, dict) else []
-            topo = build_workspace_topology(agents, corridors if isinstance(corridors, list) else [])
-            path_coords = topo.shortest_path_coords((0, 0), (int(assignee.hex_q or 0), int(assignee.hex_r or 0)))
-            await event_bus.publish(
-                "corridor.pulse",
-                {"kind": "trunk_dispatch", "from_slug": "blackboard", "to_slug": assignee.slug, "path": path_coords},
-                workspace_id=workspace_id,
-            )
-    await orchestrator.handle_user_chat(
+    await orchestrator.dispatch_blackboard_task(
         db=db,
         workspace=ws,
+        task=task,
         sender_name=ctx.display_name or ctx.username,
         sender_id=ctx.user_id,
-        content=f"[Blackboard Action Task] {task.title}\n{task.description}".strip(),
-        force_target_ids=target_ids,
-        mode="trunk",
     )
-    return {"ok": True}
+    return {"ok": True, "status": task.status}
+
+
+@router.post("/workspaces/{workspace_id}/tasks/{task_id}/resolve-blocker")
+async def resolve_task_blocker(
+    workspace_id: str,
+    task_id: str,
+    payload: ResolveTaskBlockerRequest,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    ws = (
+        await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    task = (
+        await db.execute(
+            select(WorkspaceTask).where(
+                WorkspaceTask.id == task_id,
+                WorkspaceTask.workspace_id == workspace_id,
+                WorkspaceTask.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if not ws or not task:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task or workspace not found")
+
+    actor = ctx.display_name or ctx.username
+    ruling = payload.resolution.strip()
+    prior_note = (task.description or "").strip()
+
+    #同步关闭关联的待裁决记录，防止旧结构残留未关闭状态
+    bb = await ensure_blackboard(db, workspace_id)
+    st = dict(bb.state_json or {})
+    decisions = [dict(d) for d in (st.get("decisions") or []) if isinstance(d, dict)]
+    dec_changed = False
+    for dec in decisions:
+        if dec.get("status") != "open":
+            continue
+        if dec.get("task_id") == task.id or (task.assignee_agent_id and dec.get("agent_id") == task.assignee_agent_id):
+            dec["status"] = "resolved"
+            dec["resolution"] = ruling
+            dec["resolved_by"] = actor
+            dec["resolved_at"] = utc_now().isoformat()
+            dec_changed = True
+    if dec_changed:
+        st["decisions"] = decisions
+        bb.state_json = st
+        bb.updated_by = actor
+
+    should_dispatch = payload.dispatch and not payload.mark_done and bool(task.assignee_agent_id)
+    if payload.mark_done:
+        task.status = "done"
+    elif should_dispatch:
+        task.status = "in_progress"
+    else:
+        task.status = "todo"
+    task.description = ruling
+
+    await db.flush()
+    prog_changed = await _sync_objective_progress(db, workspace_id, task.objective_id)
+    await db.commit()
+    if dec_changed:
+        await db.refresh(bb)
+        await _broadcast_blackboard_update(db, workspace_id, serialize_blackboard(bb))
+    await event_bus.publish("task.updated", {"action": "unblocked", "task_id": task.id}, workspace_id=workspace_id)
+    if prog_changed:
+        await event_bus.publish("objective.updated", {"objective_id": task.objective_id}, workspace_id=workspace_id)
+
+    if should_dispatch:
+        await orchestrator.dispatch_blackboard_task(
+            db=db,
+            workspace=ws,
+            task=task,
+            sender_name=actor,
+            sender_id=ctx.user_id,
+            human_ruling=ruling,
+            blocker_context=prior_note,
+        )
+    else:
+        await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+    return {"ok": True, "status": task.status}
 
 
 @router.get("/workspaces/{workspace_id}/files")

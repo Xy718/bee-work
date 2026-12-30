@@ -19,7 +19,7 @@ from app.bridge_hub.hub import bridge_hub
 from app.core.database import get_session_factory
 from app.core.events import event_bus
 from app.models.agent import AgentProfile, AgentSession
-from app.models.collaboration import Blackboard, WorkspaceMessage, WorkspaceTask
+from app.models.collaboration import Blackboard, WorkspaceMessage, WorkspaceObjective, WorkspaceTask
 from app.models.device import BridgeDevice
 from app.models.usage import UsageLog
 from app.models.workspace import Workspace
@@ -27,9 +27,6 @@ from app.services.blackboard_service import (
     append_decision_entry,
     ensure_blackboard,
     serialize_blackboard,
-    snapshot_blackboard_history,
-    upsert_deliverable_entry,
-    upsert_markdown_section,
 )
 from app.services.session_watch_service import sync_device_watched_sessions
 from app.services.topology_service import WorkspaceTopology, build_workspace_topology
@@ -218,14 +215,93 @@ class Orchestrator:
         parts.append(
             "[Station Identity & 3D Corridor Protocol]\n"
             f"Your handle: @{agent.slug} ({agent.display_name})\n"
-            "Your live 3D hexagonal corridor neighbors, Human Guardrails, and Central Blackboard Ledger (when connected "
-            "to (0, 0)) are synced at `.bee/corridor-context.json` inside your working directory, and accessible via "
-            "`bee_corridor_neighbors`, `bee_consult_peer`, `bee_handoff_task`, `bee_blackboard_update`, and "
-            "`bee_blackboard_raise_decision` MCP tools.\n"
-            "Human Guardrails are read-only rules set by the human operator; if a task conflicts with a guardrail or "
-            "needs human sign-off, call `bee_blackboard_raise_decision` (or put `escalate:human <reason>` on its own line)."
+            "Your live 3D hexagonal corridor neighbors, Office Rules, and Central Blackboard Objectives/Tasks (when "
+            "connected to (0, 0)) are synced at `.bee/corridor-context.json` inside your working directory, and "
+            "accessible via `bee_corridor_neighbors`, `bee_consult_peer`, `bee_handoff_task`, `bee_blackboard_update`, "
+            "and `bee_blackboard_raise_decision` MCP tools.\n"
+            "Office Rules are read-only rules owned by the human operator; if a task conflicts with Office Rules or "
+            "needs human decision, call `bee_blackboard_raise_decision` (or put `escalate:human <reason>` on its own line)."
         )
         return "\n\n".join(parts)
+
+    async def _recompute_objective_progress(
+        self,
+        db: AsyncSession,
+        workspace_id: str,
+        objective_id: str | None,
+    ) -> bool:
+        if not objective_id:
+            return False
+        obj = (
+            await db.execute(
+                select(WorkspaceObjective).where(
+                    WorkspaceObjective.id == objective_id,
+                    WorkspaceObjective.workspace_id == workspace_id,
+                    WorkspaceObjective.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if not obj:
+            return False
+        rows = (
+            await db.execute(
+                select(WorkspaceTask).where(
+                    WorkspaceTask.workspace_id == workspace_id,
+                    WorkspaceTask.objective_id == objective_id,
+                    WorkspaceTask.deleted_at.is_(None),
+                )
+            )
+        ).scalars().all()
+        next_prog = int(round(sum(1 for r in rows if r.status == "done") * 100 / len(rows))) if rows else 0
+        if obj.progress != next_prog:
+            obj.progress = next_prog
+            return True
+        return False
+
+    async def _finalize_linked_task(
+        self,
+        db: AsyncSession,
+        workspace_id: str,
+        task_id: str | None,
+        *,
+        failed_reason: str = "",
+        escalated_reason: str = "",
+    ) -> None:
+        if not task_id:
+            return
+        task = (
+            await db.execute(
+                select(WorkspaceTask).where(
+                    WorkspaceTask.id == task_id,
+                    WorkspaceTask.workspace_id == workspace_id,
+                    WorkspaceTask.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if not task:
+            return
+
+        if escalated_reason or failed_reason:
+            task.status = "blocked"
+            task.description = (escalated_reason or failed_reason)[:1000]
+        elif task.status != "blocked":
+            #工蜂在回合内若未主动挂起阻塞，主干回合正常收敛后自动勾为完成
+            task.status = "done"
+
+        prog_changed = await self._recompute_objective_progress(db, workspace_id, task.objective_id)
+        await db.commit()
+        await event_bus.publish(
+            "task.updated",
+            {"action": "auto_transition", "task_id": task.id, "status": task.status},
+            workspace_id=workspace_id,
+        )
+        if prog_changed:
+            await event_bus.publish(
+                "objective.updated",
+                {"objective_id": task.objective_id},
+                workspace_id=workspace_id,
+            )
+        await self.push_workspace_corridor_contexts(db, workspace_id)
 
     async def _build_corridor_context(
         self,
@@ -236,6 +312,7 @@ class Orchestrator:
     ) -> dict[str, Any]:
         connected_to_bb = topology.is_connected_to_blackboard(agent.id)
         bb: Blackboard | None = None
+        objectives_payload: list[dict[str, Any]] = []
         if connected_to_bb:
             bb = (
                 await db.execute(
@@ -244,13 +321,57 @@ class Orchestrator:
                     .limit(1)
                 )
             ).scalar_one_or_none()
+            objs = (
+                await db.execute(
+                    select(WorkspaceObjective)
+                    .where(
+                        WorkspaceObjective.workspace_id == workspace.id,
+                        WorkspaceObjective.deleted_at.is_(None),
+                    )
+                    .order_by(WorkspaceObjective.created_at.asc())
+                )
+            ).scalars().all()
+            all_tasks = (
+                await db.execute(
+                    select(WorkspaceTask)
+                    .where(
+                        WorkspaceTask.workspace_id == workspace.id,
+                        WorkspaceTask.deleted_at.is_(None),
+                    )
+                    .order_by(WorkspaceTask.created_at.asc())
+                )
+            ).scalars().all()
+            tasks_by_obj: dict[str, list[WorkspaceTask]] = {}
+            for tk in all_tasks:
+                if tk.objective_id:
+                    tasks_by_obj.setdefault(tk.objective_id, []).append(tk)
+            for o in objs:
+                if o.status == "done":
+                    continue
+                objectives_payload.append(
+                    {
+                        "id": o.id,
+                        "title": o.title,
+                        "progress": o.progress,
+                        "status": o.status,
+                        "steps": [
+                            {
+                                "id": st_row.id,
+                                "title": st_row.title,
+                                "status": st_row.status,
+                                "description": (st_row.description or "")[:240],
+                            }
+                            for st_row in tasks_by_obj.get(o.id, [])
+                        ],
+                    }
+                )
 
         tasks = (
             await db.execute(
                 select(WorkspaceTask).where(
                     WorkspaceTask.workspace_id == workspace.id,
                     WorkspaceTask.assignee_agent_id == agent.id,
-                    WorkspaceTask.status.in_(["todo", "in_progress", "review"]),
+                    WorkspaceTask.status.in_(["todo", "in_progress", "blocked", "review"]),
                     WorkspaceTask.deleted_at.is_(None),
                 )
             )
@@ -263,21 +384,7 @@ class Orchestrator:
             for g in (bb_state.get("guardrails") or [])
             if isinstance(g, dict) and g.get("key")
         ]
-        deliverables = [
-            {
-                "title": d.get("title"),
-                "path": d.get("path"),
-                "agent_slug": d.get("agent_slug"),
-                "summary": d.get("summary"),
-            }
-            for d in (bb_state.get("deliverables") or [])[:15]
-            if isinstance(d, dict)
-        ]
-        open_decisions = [
-            {"id": d.get("id"), "question": d.get("question"), "raised_by_slug": d.get("raised_by_slug")}
-            for d in (bb_state.get("decisions") or [])
-            if isinstance(d, dict) and d.get("status") == "open"
-        ]
+        office_rules = (bb.content or "")[:4000] if (connected_to_bb and bb) else ""
         return {
             "workspace_id": workspace.id,
             "workspace_name": workspace.name,
@@ -287,10 +394,10 @@ class Orchestrator:
             "hex_r": int(agent.hex_r or 0),
             "connected_to_blackboard": connected_to_bb,
             "blackboard_version": int(bb.version) if (connected_to_bb and bb) else 0,
+            "office_rules": office_rules,
             "human_guardrails": guardrails,
-            "blackboard_content": (bb.content or "")[:4000] if (connected_to_bb and bb) else "",
-            "blackboard_deliverables": deliverables,
-            "open_decisions": open_decisions,
+            "blackboard_content": office_rules,
+            "objectives": objectives_payload,
             "assigned_tasks": [
                 {"id": t.id, "status": t.status, "title": t.title, "description": (t.description or "")[:300]}
                 for t in tasks
@@ -397,9 +504,9 @@ class Orchestrator:
                 if isinstance(g, dict) and g.get("key")
             ]
             if g_lines:
-                sections.append("[Human Guardrails]\n" + "\n".join(g_lines))
+                sections.append("[Office Rules]\n" + "\n".join(g_lines))
             if (bb.content or "").strip():
-                sections.append(f"[Blackboard Shared Ledger v{bb.version}]\n{bb.content.strip()[:1200]}")
+                sections.append(f"[Office Rules]\n{bb.content.strip()[:1200]}")
         if recent_lines:
             sections.append("[Recent Roundtable Context]\n" + "\n".join(recent_lines[-4:]))
         sections.append(f"[Current Roundtable Topic]\n{human_content}")
@@ -798,6 +905,133 @@ class Orchestrator:
             )
         return msg
 
+    async def dispatch_blackboard_task(
+        self,
+        *,
+        db: AsyncSession,
+        workspace: Workspace,
+        task: WorkspaceTask,
+        sender_name: str,
+        sender_id: str | None,
+        human_ruling: str = "",
+        blocker_context: str = "",
+    ) -> WorkspaceMessage | None:
+        """从中央黑板派发步骤或下发解除阻塞裁决，回合结束后自动流转任务状态为已完成或阻塞。"""
+        agents = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace.id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        if not agents:
+            return None
+
+        topology = build_workspace_topology(agents, _extract_corridors(workspace))
+        target: AgentProfile | None = None
+        if task.assignee_agent_id:
+            target = next((a for a in agents if a.id == task.assignee_agent_id), None)
+        if target is None:
+            bb_ids = set(topology.blackboard_agent_ids())
+            seated = [a for a in agents if a.id in bb_ids]
+            target = seated[0] if seated else agents[0]
+            task.assignee_agent_id = target.id
+            await db.commit()
+
+        obj_title = ""
+        if task.objective_id:
+            obj = (
+                await db.execute(
+                    select(WorkspaceObjective).where(
+                        WorkspaceObjective.id == task.objective_id,
+                        WorkspaceObjective.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if obj:
+                obj_title = obj.title.strip()
+
+        if human_ruling:
+            display_content = f"@{target.slug} [{task.title}] {human_ruling}"
+            prompt_lines = [f"[Blackboard Task Unblocked for @{target.slug}]"]
+            if obj_title:
+                prompt_lines.append(f"Objective: {obj_title}")
+            prompt_lines.append(f"Step: {task.title}")
+            if blocker_context and blocker_context != human_ruling:
+                prompt_lines.append(f"Previous Blocker: {blocker_context}")
+            prompt_lines.append(f"Human Decision: {human_ruling}")
+            trunk_prompt = "\n".join(prompt_lines)
+        else:
+            desc = (task.description or "").strip()
+            display_content = f"@{target.slug} {task.title}" + (f"\n{desc}" if desc else "")
+            prompt_lines = [f"[Blackboard Objective Step for @{target.slug}]"]
+            if obj_title:
+                prompt_lines.append(f"Objective: {obj_title}")
+            prompt_lines.append(f"Step: {task.title}")
+            if desc:
+                prompt_lines.append(f"Details: {desc}")
+            trunk_prompt = "\n".join(prompt_lines)
+
+        msg = WorkspaceMessage(
+            workspace_id=workspace.id,
+            sender_type="human",
+            sender_id=sender_id,
+            sender_name=sender_name,
+            content=display_content,
+            mentions=[target.slug.lower()],
+            collaboration_depth=0,
+            status="done",
+            meta={
+                "routing_mode": "trunk",
+                "turn_source": "blackboard_task",
+                "task_id": task.id,
+            },
+        )
+        db.add(msg)
+        await db.commit()
+        await db.refresh(msg)
+
+        await event_bus.publish(
+            "message.created",
+            {
+                "id": msg.id,
+                "sender_type": msg.sender_type,
+                "sender_id": msg.sender_id,
+                "sender_name": msg.sender_name,
+                "content": msg.content,
+                "mentions": msg.mentions,
+                "meta": msg.meta,
+                "created_at": msg.created_at.isoformat(),
+            },
+            workspace_id=workspace.id,
+        )
+
+        path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
+        await event_bus.publish(
+            "corridor.pulse",
+            {"kind": "trunk_dispatch", "from_slug": "blackboard", "to_slug": target.slug, "path": path_coords},
+            workspace_id=workspace.id,
+        )
+
+        asyncio.create_task(
+            self._run_agent_turn(
+                workspace_id=workspace.id,
+                agent_id=target.id,
+                prompt=trunk_prompt,
+                causation_id=msg.id,
+                collaboration_depth=0,
+                visited_slugs={target.slug.lower()},
+                allow_pass=False,
+                execution_mode="trunk",
+                turn_source="blackboard_task",
+                linked_task_id=task.id,
+            )
+        )
+        return msg
+
     async def handle_corridor_mcp_call(self, device_id: str, msg: dict[str, Any]) -> dict[str, Any]:
         """处理工蜂通过本地 stdio MCP 发起的跨 3D 过道邻居查询、无痕分身请教与正式主干派单。"""
         caller_id = str(msg.get("agent_profile_id") or "").strip()
@@ -862,36 +1096,125 @@ class Orchestrator:
                             "Ask the human operator to lay a 3D corridor connecting your station first."
                         ),
                     }
+                task_id_arg = str(arguments.get("task_id") or "").strip()
                 sec_title = str(arguments.get("section_title") or "").strip()
                 sec_content = str(arguments.get("content") or "").strip()
-                if not sec_title or not sec_content:
-                    return {"ok": False, "error": "section_title and content are required"}
+                req_status = str(arguments.get("status") or "").strip().lower()
+                valid_statuses = {"todo", "in_progress", "blocked", "done"}
+                if not sec_content and not req_status:
+                    return {"ok": False, "error": "content or status is required"}
 
-                summary = str(arguments.get("summary") or f"Updated section '{sec_title}'").strip()
-                deliv_path = str(arguments.get("deliverable_path") or "").strip()
-                deliv_title = str(arguments.get("deliverable_title") or "").strip()
+                #严守主权边界：办公室规则(bb.content)仅限人类编辑，工蜂调用此工具只更新黑板进展目标与步骤
+                target_task: WorkspaceTask | None = None
+                obj_changed = False
+                if task_id_arg:
+                    target_task = (
+                        await db.execute(
+                            select(WorkspaceTask).where(
+                                WorkspaceTask.id == task_id_arg,
+                                WorkspaceTask.workspace_id == workspace.id,
+                                WorkspaceTask.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalar_one_or_none()
 
-                bb = await ensure_blackboard(db, workspace.id)
-                st = snapshot_blackboard_history(bb, actor_type="agent", summary=summary)
-                # 严守主权边界：工蜂仅可更新共享账本与产出索引，绝不触碰 st["guardrails"]
-                bb.content = upsert_markdown_section(bb.content or "", sec_title, sec_content)
-                if deliv_path:
-                    st = upsert_deliverable_entry(
-                        st,
-                        title=deliv_title or sec_title,
-                        path=deliv_path,
-                        agent=caller,
-                        summary=summary,
+                if target_task is None and sec_title:
+                    obj = (
+                        await db.execute(
+                            select(WorkspaceObjective).where(
+                                WorkspaceObjective.workspace_id == workspace.id,
+                                WorkspaceObjective.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalars().all()
+                    matched_obj = next((o for o in obj if o.title.strip().lower() == sec_title.lower()), None)
+                    if matched_obj is None:
+                        matched_obj = WorkspaceObjective(
+                            workspace_id=workspace.id,
+                            title=sec_title[:256],
+                            status="active",
+                        )
+                        db.add(matched_obj)
+                        await db.flush()
+                        obj_changed = True
+                    existing_tasks = (
+                        await db.execute(
+                            select(WorkspaceTask).where(
+                                WorkspaceTask.workspace_id == workspace.id,
+                                WorkspaceTask.objective_id == matched_obj.id,
+                                WorkspaceTask.assignee_agent_id == caller.id,
+                                WorkspaceTask.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalars().all()
+                    target_task = next((t for t in existing_tasks if t.status != "done"), None) or (
+                        existing_tasks[-1] if existing_tasks else None
                     )
-                bb.state_json = st
-                bb.version = int(bb.version or 1) + 1
-                bb.updated_by = f"@{caller.slug}"
-                await db.commit()
-                await db.refresh(bb)
+                    first_line = (sec_content.splitlines()[0] if sec_content else sec_title).lstrip("-*# ").strip()
+                    step_title = (first_line or sec_title)[:240]
+                    if target_task is None:
+                        target_task = WorkspaceTask(
+                            workspace_id=workspace.id,
+                            objective_id=matched_obj.id,
+                            assignee_agent_id=caller.id,
+                            title=step_title,
+                            description=sec_content[:1000],
+                            status=req_status if req_status in valid_statuses else "in_progress",
+                        )
+                        db.add(target_task)
+                    else:
+                        if sec_content:
+                            target_task.title = step_title
+                            target_task.description = sec_content[:1000]
+                        if req_status in valid_statuses:
+                            target_task.status = req_status
 
-                serialized = serialize_blackboard(bb)
+                if target_task is None:
+                    active_rows = (
+                        await db.execute(
+                            select(WorkspaceTask).where(
+                                WorkspaceTask.workspace_id == workspace.id,
+                                WorkspaceTask.assignee_agent_id == caller.id,
+                                WorkspaceTask.status.in_(["in_progress", "todo", "blocked"]),
+                                WorkspaceTask.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalars().all()
+                    if active_rows:
+                        target_task = active_rows[0]
+                    else:
+                        first_line = (sec_content.splitlines()[0] if sec_content else "Progress Update").lstrip("-*# ").strip()
+                        target_task = WorkspaceTask(
+                            workspace_id=workspace.id,
+                            assignee_agent_id=caller.id,
+                            title=(first_line or "Progress Update")[:240],
+                            description=sec_content[:1000],
+                            status=req_status if req_status in valid_statuses else "in_progress",
+                        )
+                        db.add(target_task)
+                else:
+                    if sec_content and not sec_title:
+                        target_task.description = sec_content[:1000]
+                    if req_status in valid_statuses:
+                        target_task.status = req_status
+
+                await db.flush()
+                prog_changed = await self._recompute_objective_progress(db, workspace.id, target_task.objective_id)
+                await db.commit()
+                await db.refresh(target_task)
+
                 path_to_bb = topology.shortest_path_coords((int(caller.hex_q or 0), int(caller.hex_r or 0)), (0, 0))
-                await event_bus.publish("blackboard.updated", serialized, workspace_id=workspace.id)
+                await event_bus.publish(
+                    "task.updated",
+                    {"action": "agent_updated", "task_id": target_task.id, "status": target_task.status},
+                    workspace_id=workspace.id,
+                )
+                if obj_changed or prog_changed:
+                    await event_bus.publish(
+                        "objective.updated",
+                        {"objective_id": target_task.objective_id},
+                        workspace_id=workspace.id,
+                    )
                 await event_bus.publish(
                     "corridor.pulse",
                     {"kind": "consult_reply", "from_slug": caller.slug, "to_slug": "blackboard", "path": path_to_bb},
@@ -900,7 +1223,7 @@ class Orchestrator:
                 await self.push_workspace_corridor_contexts(db, workspace.id)
                 return {
                     "ok": True,
-                    "text": f"Updated Central Blackboard Ledger to v{bb.version} (section '{sec_title}').",
+                    "text": f"Updated Blackboard progress step '{target_task.title}' ({target_task.status}).",
                 }
 
             if tool_name == "bee_blackboard_raise_decision":
@@ -918,7 +1241,67 @@ class Orchestrator:
                 if not question:
                     return {"ok": False, "error": "question is required"}
                 context_text = str(arguments.get("context") or "").strip()
+                task_id_arg = str(arguments.get("task_id") or "").strip()
+                obj_id_arg = str(arguments.get("objective_id") or "").strip()
                 raw_opts = arguments.get("options") if isinstance(arguments.get("options"), list) else []
+
+                #同步将当前步骤或新增步骤标记为阻塞态，直接在黑板进展一级视图透出
+                blocked_task: WorkspaceTask | None = None
+                if task_id_arg:
+                    blocked_task = (
+                        await db.execute(
+                            select(WorkspaceTask).where(
+                                WorkspaceTask.id == task_id_arg,
+                                WorkspaceTask.workspace_id == workspace.id,
+                                WorkspaceTask.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalar_one_or_none()
+                if blocked_task is None:
+                    active_rows = (
+                        await db.execute(
+                            select(WorkspaceTask).where(
+                                WorkspaceTask.workspace_id == workspace.id,
+                                WorkspaceTask.assignee_agent_id == caller.id,
+                                WorkspaceTask.status == "in_progress",
+                                WorkspaceTask.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalars().all()
+                    if active_rows:
+                        blocked_task = active_rows[0]
+
+                blocker_desc = f"{question}\n{context_text}".strip() if context_text else question
+                if blocked_task is None:
+                    target_obj_id: str | None = obj_id_arg or None
+                    if not target_obj_id:
+                        first_obj = (
+                            await db.execute(
+                                select(WorkspaceObjective)
+                                .where(
+                                    WorkspaceObjective.workspace_id == workspace.id,
+                                    WorkspaceObjective.status != "done",
+                                    WorkspaceObjective.deleted_at.is_(None),
+                                )
+                                .order_by(WorkspaceObjective.created_at.asc())
+                                .limit(1)
+                            )
+                        ).scalar_one_or_none()
+                        if first_obj:
+                            target_obj_id = first_obj.id
+                    blocked_task = WorkspaceTask(
+                        workspace_id=workspace.id,
+                        objective_id=target_obj_id,
+                        assignee_agent_id=caller.id,
+                        title=question[:240],
+                        description=blocker_desc[:1000],
+                        status="blocked",
+                    )
+                    db.add(blocked_task)
+                    await db.flush()
+                else:
+                    blocked_task.status = "blocked"
+                    blocked_task.description = blocker_desc[:1000]
 
                 bb = await ensure_blackboard(db, workspace.id)
                 st = dict(bb.state_json or {})
@@ -929,9 +1312,10 @@ class Orchestrator:
                     options=[str(o) for o in raw_opts],
                     agent=caller,
                 )
+                dec["task_id"] = blocked_task.id
                 bb.state_json = st
-                bb.version = int(bb.version or 1) + 1
                 bb.updated_by = f"@{caller.slug}"
+                await self._recompute_objective_progress(db, workspace.id, blocked_task.objective_id)
                 await db.commit()
                 await db.refresh(bb)
 
@@ -939,8 +1323,19 @@ class Orchestrator:
                 path_to_bb = topology.shortest_path_coords((int(caller.hex_q or 0), int(caller.hex_r or 0)), (0, 0))
                 await event_bus.publish("blackboard.updated", serialized, workspace_id=workspace.id)
                 await event_bus.publish(
+                    "task.updated",
+                    {"action": "blocked", "task_id": blocked_task.id},
+                    workspace_id=workspace.id,
+                )
+                await event_bus.publish(
                     "agent.escalated",
-                    {"agent_id": caller.id, "slug": caller.slug, "reason": question, "decision_id": dec["id"]},
+                    {
+                        "agent_id": caller.id,
+                        "slug": caller.slug,
+                        "reason": question,
+                        "decision_id": dec["id"],
+                        "task_id": blocked_task.id,
+                    },
                     workspace_id=workspace.id,
                 )
                 await event_bus.publish(
@@ -951,7 +1346,7 @@ class Orchestrator:
                 await self.push_workspace_corridor_contexts(db, workspace.id)
                 return {
                     "ok": True,
-                    "text": f"Posted open decision '{dec['id'][:8]}' onto Central Blackboard for human ruling.",
+                    "text": f"Marked step '{blocked_task.title}' as blocked on Central Blackboard awaiting human decision.",
                 }
 
             raw_peer_slug = str(arguments.get("peer_slug") or "").strip().lstrip("@").lower()
@@ -1136,6 +1531,7 @@ class Orchestrator:
         turn_source: str = "direct",
         round_id: str | None = None,
         peer_origin_slug: str | None = None,
+        linked_task_id: str | None = None,
     ) -> AgentTurnOutcome:
         is_shadow = execution_mode == "shadow_fork"
         factory = get_session_factory()
@@ -1147,6 +1543,8 @@ class Orchestrator:
                 )
             ).scalar_one_or_none()
             if not pre_agent:
+                if not is_shadow and linked_task_id:
+                    await self._finalize_linked_task(pre_db, workspace_id, linked_task_id, failed_reason="Agent not found")
                 return AgentTurnOutcome(ok=False, error="Agent not found")
             pre_slug = pre_agent.slug
             lock = None if is_shadow else self._get_execution_lock(pre_agent)
@@ -1206,6 +1604,7 @@ class Orchestrator:
                 turn_source=turn_source,
                 round_id=round_id,
                 peer_origin_slug=peer_origin_slug,
+                linked_task_id=linked_task_id,
             )
         finally:
             if lock is not None and lock.locked():
@@ -1226,6 +1625,7 @@ class Orchestrator:
         turn_source: str,
         round_id: str | None,
         peer_origin_slug: str | None,
+        linked_task_id: str | None = None,
     ) -> AgentTurnOutcome:
         is_shadow = execution_mode == "shadow_fork"
 
@@ -1260,6 +1660,10 @@ class Orchestrator:
                         "agent.state",
                         {"agent_id": agent.id, "slug": agent.slug, "state": "offline", "error": agent.last_error},
                         workspace_id=workspace_id,
+                    )
+                if not is_shadow and linked_task_id:
+                    await self._finalize_linked_task(
+                        db, workspace_id, linked_task_id, failed_reason="Bound bridge device is offline"
                     )
                 return AgentTurnOutcome(ok=False, error="Bound bridge device is offline")
 
@@ -1348,6 +1752,10 @@ class Orchestrator:
                     agent.runtime_state = "offline"
                     agent.last_error = "Failed to send turn to bridge"
                     await db.commit()
+                if not is_shadow and linked_task_id:
+                    await self._finalize_linked_task(
+                        db, workspace_id, linked_task_id, failed_reason="Failed to send turn to bridge"
+                    )
                 return AgentTurnOutcome(ok=False, error="Failed to send turn to bridge")
 
             t0 = time.monotonic()
@@ -1611,6 +2019,8 @@ class Orchestrator:
                         },
                         workspace_id=workspace_id,
                     )
+                if not is_shadow and linked_task_id:
+                    await self._finalize_linked_task(db, workspace_id, linked_task_id, failed_reason=error_msg)
                 return AgentTurnOutcome(ok=False, error=error_msg)
 
             reply_meta: dict[str, Any] = {
@@ -1683,19 +2093,60 @@ class Orchestrator:
             if not is_shadow:
                 delegates, escalate_reason = parse_collaboration_directives(full_text)
                 if escalate_reason:
+                    esc_task_id = linked_task_id
+                    if not esc_task_id:
+                        active_t = (
+                            await db.execute(
+                                select(WorkspaceTask)
+                                .where(
+                                    WorkspaceTask.workspace_id == workspace_id,
+                                    WorkspaceTask.assignee_agent_id == agent.id,
+                                    WorkspaceTask.status == "in_progress",
+                                    WorkspaceTask.deleted_at.is_(None),
+                                )
+                                .limit(1)
+                            )
+                        ).scalar_one_or_none()
+                        if active_t:
+                            esc_task_id = active_t.id
+                        else:
+                            new_blk = WorkspaceTask(
+                                workspace_id=workspace_id,
+                                assignee_agent_id=agent.id,
+                                title=escalate_reason[:240],
+                                description=escalate_reason[:1000],
+                                status="blocked",
+                            )
+                            db.add(new_blk)
+                            await db.flush()
+                            esc_task_id = new_blk.id
+
                     bb = await ensure_blackboard(db, workspace_id)
                     st = dict(bb.state_json or {})
                     st, dec = append_decision_entry(st, question=escalate_reason, agent=agent)
+                    dec["task_id"] = esc_task_id
                     bb.state_json = st
-                    bb.version = int(bb.version or 1) + 1
                     bb.updated_by = f"@{agent.slug}"
                     await db.commit()
                     await db.refresh(bb)
                     await event_bus.publish("blackboard.updated", serialize_blackboard(bb), workspace_id=workspace_id)
                     await event_bus.publish(
                         "agent.escalated",
-                        {"agent_id": agent.id, "slug": agent.slug, "reason": escalate_reason, "decision_id": dec["id"]},
+                        {
+                            "agent_id": agent.id,
+                            "slug": agent.slug,
+                            "reason": escalate_reason,
+                            "decision_id": dec["id"],
+                            "task_id": esc_task_id,
+                        },
                         workspace_id=workspace_id,
+                    )
+                    await self._finalize_linked_task(
+                        db, workspace_id, esc_task_id, escalated_reason=escalate_reason
+                    )
+                elif linked_task_id:
+                    await self._finalize_linked_task(
+                        db, workspace_id, linked_task_id, failed_reason=error_msg
                     )
 
                 if delegates and collaboration_depth < workspace.max_collaboration_depth:

@@ -95,7 +95,8 @@ def _build_codex_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]
     elif req.permission_mode == "plan":
         args.extend(["-s", "read-only"])
     elif req.permission_mode == "acceptEdits":
-        args.extend(["-s", "workspace-write", "--approve-for-me"])
+        #codex-cli的--approve-for-me已内置workspace-write沙箱，不可与-s重复传入
+        args.append("--approve-for-me")
     args.extend(mcp_args)
     args.extend(model_args)
     args.append("-")

@@ -91,59 +91,63 @@ def build_mcp_tools_list(working_dir: str = "") -> list[dict[str, Any]]:
         {
             "name": "bee_blackboard_update",
             "description": (
-                "Write or update a section in the shared (0, 0) Central Blackboard Ledger and optionally register "
-                "a key deliverable file path from your working directory so the human operator and connected peers "
-                "have a single source of truth. Note: Human Guardrails cannot be modified by workers."
+                "Update progress on an objective or step on the shared (0, 0) Central Blackboard Progress view. "
+                "Note: Office Rules are owned exclusively by the human operator and cannot be modified by workers."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "task_id": {
+                        "type": "string",
+                        "description": "Optional ID of an assigned task step to update directly.",
+                    },
                     "section_title": {
                         "type": "string",
-                        "description": "Section heading to add or update in the Shared Ledger (e.g. 'FOB Tiered Quote').",
+                        "description": "Objective title to create or update under Progress (e.g. 'DE 500pcs Quotation').",
                     },
                     "content": {
                         "type": "string",
-                        "description": "Concise Markdown facts, agreed contract table, or milestone status.",
+                        "description": "Concise step title or progress note.",
                     },
-                    "summary": {
+                    "status": {
                         "type": "string",
-                        "description": "One-line version history summary describing what changed.",
-                    },
-                    "deliverable_path": {
-                        "type": "string",
-                        "description": "Optional relative file path in your working directory to index on the Blackboard.",
-                    },
-                    "deliverable_title": {
-                        "type": "string",
-                        "description": "Optional short label for the indexed deliverable file.",
+                        "enum": ["todo", "in_progress", "blocked", "done"],
+                        "description": "Optional step status transition.",
                     },
                 },
-                "required": ["section_title", "content"],
+                "required": ["content"],
                 "additionalProperties": False,
             },
         },
         {
             "name": "bee_blackboard_raise_decision",
             "description": (
-                "Escalate an open decision, guardrail exception, or blocker to the human operator on the (0, 0) "
-                "Central Blackboard (for example when a request conflicts with Human Guardrails or needs a ruling)."
+                "Flag a blocker or open decision requiring human ruling on the (0, 0) Central Blackboard "
+                "(for example when a request conflicts with Office Rules or needs human sign-off)."
             ),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "question": {
                         "type": "string",
-                        "description": "Clear decision question requiring human ruling.",
+                        "description": "Clear blocker or decision question requiring human ruling.",
                     },
                     "context": {
                         "type": "string",
-                        "description": "Supporting numbers, trade-offs, or guardrail conflict details.",
+                        "description": "Supporting numbers, trade-offs, or rule conflict details.",
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Optional task step ID that is blocked by this decision.",
+                    },
+                    "objective_id": {
+                        "type": "string",
+                        "description": "Optional objective ID to attach the blocker under.",
                     },
                     "options": {
                         "type": "array",
                         "items": {"type": "string"},
-                        "description": "Optional 2-4 concrete choices for one-click human approval.",
+                        "description": "Optional 2-4 concrete choices for human approval.",
                     },
                 },
                 "required": ["question"],

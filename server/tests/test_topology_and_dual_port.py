@@ -301,7 +301,7 @@ async def test_roundtable_shadow_fork_vs_isolated_and_corridor_mcp_and_fifo_queu
         await event_bus.unsubscribe_workspace(ws_id, ev_q)
 
 
-async def test_blackboard_human_guardrails_agent_ledger_decisions_and_rollback(
+async def test_blackboard_multi_objective_auto_flow_blocker_and_human_rules(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -310,10 +310,33 @@ async def test_blackboard_human_guardrails_agent_ledger_decisions_and_rollback(
     device_id = dev_resp.json()["device"]["id"]
     monkeypatch.setattr(bridge_hub, "is_online", lambda did: did == device_id)
 
-    async def _noop_send(did: str, payload: dict[str, Any]) -> bool:
+    turn_mode = {"reply": "Completed FOB quotation sheet."}
+
+    async def _fake_send(did: str, payload: dict[str, Any]) -> bool:
+        if payload.get("type") == "turn.start":
+            tid = payload["turn_id"]
+
+            async def _emit() -> None:
+                await asyncio.sleep(0.02)
+                await bridge_hub.dispatch_turn_event(
+                    {
+                        "turn_id": tid,
+                        "driver_id": "codex.cli",
+                        "event": {"type": "text_delta", "content": turn_mode["reply"]},
+                    }
+                )
+                await bridge_hub.dispatch_turn_event(
+                    {
+                        "turn_id": tid,
+                        "driver_id": "codex.cli",
+                        "event": {"type": "done"},
+                    }
+                )
+
+            asyncio.create_task(_emit())
         return True
 
-    monkeypatch.setattr(bridge_hub, "send_json", _noop_send)
+    monkeypatch.setattr(bridge_hub, "send_json", _fake_send)
 
     ws_resp = await client.post("/api/v1/workspaces", json={"slug": "bb-desk", "name": "BB Desk"}, headers=headers)
     ws_id = ws_resp.json()["id"]
@@ -350,30 +373,23 @@ async def test_blackboard_human_guardrails_agent_ledger_decisions_and_rollback(
         )
     ).json()
 
-    # 1. Human sets Charter Guardrails & initial Shared Ledger
+    # 1. Human sets Office Rules (bb.content) — strictly human-owned
+    rules_md = "# Office Rules\n\n- Payment: 30% T/T deposit + 70% before shipment\n- Quote validity: 15 days"
     r1 = await client.put(
         f"/api/v1/workspaces/{ws_id}/blackboard",
-        json={
-            "content": "# Ledger\n\n- [ ] Check buyer domain",
-            "guardrails": [
-                {"key": "Payment", "value": "30% T/T deposit"},
-                {"key": "FX Baseline", "value": "7.18"},
-            ],
-            "summary": "Init charter",
-        },
+        json={"content": rules_md, "summary": "Init office rules"},
         headers=headers,
     )
     assert r1.status_code == 200
     v_init = r1.json()["version"]
-    assert len(r1.json()["guardrails"]) == 2
 
-    # 2. Isolated worker is blocked from mutating Blackboard; seated worker can update Ledger & register Deliverable
+    # 2. Isolated worker is blocked from updating Blackboard; seated worker updates Progress WITHOUT touching Office Rules
     iso_res = await orchestrator.handle_corridor_mcp_call(
         device_id,
         {
             "agent_profile_id": isolated["id"],
             "tool": "bee_blackboard_update",
-            "arguments": {"section_title": "Quote", "content": "FOB $11"},
+            "arguments": {"section_title": "DE 500pcs Quote", "content": "FOB $11"},
             "execution_mode": "trunk",
         },
     )
@@ -386,76 +402,89 @@ async def test_blackboard_human_guardrails_agent_ledger_decisions_and_rollback(
             "tool": "bee_blackboard_update",
             "arguments": {
                 "section_title": "DE 500pcs Quote",
-                "content": "- FOB Shenzhen: $11.40/pc",
-                "summary": "Added DE 500pcs FOB quote",
-                "deliverable_path": "quotations/de-500pcs.md",
-                "deliverable_title": "DE 500pcs Quotation",
+                "content": "Calculate FOB Shenzhen tiered pricing",
+                "status": "in_progress",
             },
             "execution_mode": "trunk",
         },
     )
     assert upd_res["ok"] is True
 
-    # Re-updating same section_title updates in place without duplicating headings, and preserves Human Guardrails!
-    await orchestrator.handle_corridor_mcp_call(
-        device_id,
-        {
-            "agent_profile_id": seated["id"],
-            "tool": "bee_blackboard_update",
-            "arguments": {
-                "section_title": "DE 500pcs Quote",
-                "content": "- FOB Shenzhen: $11.15/pc (revised)",
-            },
-            "execution_mode": "trunk",
-        },
-    )
     bb_now = (await client.get(f"/api/v1/workspaces/{ws_id}/blackboard", headers=headers)).json()
-    assert bb_now["content"].count("## DE 500pcs Quote") == 1
-    assert "$11.15/pc" in bb_now["content"]
-    assert len(bb_now["guardrails"]) == 2
-    assert bb_now["deliverables"][0]["path"] == "quotations/de-500pcs.md"
-    assert bb_now["updated_by"] == "@quoter"
+    assert bb_now["content"] == rules_md  # Office Rules remain 100% untouched by AI progress updates!
 
-    # 3. Worker raises Decision -> Human resolves & promotes to Guardrail
+    objs = (await client.get(f"/api/v1/workspaces/{ws_id}/objectives", headers=headers)).json()["items"]
+    assert len(objs) == 1
+    assert objs[0]["title"] == "DE 500pcs Quote"
+
+    # 3. Create second concurrent Objective + inline @Quoter step -> dispatch -> auto-transitions to done!
+    obj2 = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/objectives",
+            json={"title": "US Sample Follow-up"},
+            headers=headers,
+        )
+    ).json()
+    t2 = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/tasks",
+            json={"title": "Prepare sample proforma invoice @Quoter", "objective_id": obj2["id"]},
+            headers=headers,
+        )
+    ).json()
+    assert t2["title"] == "Prepare sample proforma invoice"
+    assert t2["assignee_agent_id"] == seated["id"]
+
+    disp = await client.post(f"/api/v1/workspaces/{ws_id}/tasks/{t2['id']}/dispatch", headers=headers)
+    assert disp.status_code == 200
+    assert disp.json()["status"] == "in_progress"
+
+    await asyncio.sleep(0.12)
+    tasks_after = (await client.get(f"/api/v1/workspaces/{ws_id}/tasks", headers=headers)).json()["items"]
+    t2_now = next(t for t in tasks_after if t["id"] == t2["id"])
+    assert t2_now["status"] == "done"
+    objs_after = (await client.get(f"/api/v1/workspaces/{ws_id}/objectives", headers=headers)).json()["items"]
+    obj2_now = next(o for o in objs_after if o["id"] == obj2["id"])
+    assert obj2_now["progress"] == 100
+
+    # 4. Worker raises Blocker -> step becomes blocked -> Human resolves blocker -> dispatches & completes!
     dec_res = await orchestrator.handle_corridor_mcp_call(
         device_id,
         {
             "agent_profile_id": seated["id"],
             "tool": "bee_blackboard_raise_decision",
             "arguments": {
-                "question": "Buyer requests 60d OA terms; allow exception?",
+                "question": "Buyer requests 60d OA terms; allow Sight L/C?",
                 "context": "Order value $28,000",
-                "options": ["Keep 30% T/T", "Offer Sight L/C"],
             },
             "execution_mode": "trunk",
         },
     )
     assert dec_res["ok"] is True
-    bb_with_dec = (await client.get(f"/api/v1/workspaces/{ws_id}/blackboard", headers=headers)).json()
-    dec_id = bb_with_dec["decisions"][0]["id"]
-    assert bb_with_dec["decisions"][0]["status"] == "open"
+    tasks_blocked = (await client.get(f"/api/v1/workspaces/{ws_id}/tasks", headers=headers)).json()["items"]
+    blocked_item = next(t for t in tasks_blocked if t["status"] == "blocked")
+    assert "60d OA" in blocked_item["description"]
 
-    resolved = await client.post(
-        f"/api/v1/workspaces/{ws_id}/blackboard/decisions/{dec_id}/resolve",
-        json={
-            "resolution": "Offer Sight L/C for orders > $25k",
-            "save_as_guardrail_key": "Large Order Exception",
-            "dispatch_to_agent": False,
-        },
+    unblock_resp = await client.post(
+        f"/api/v1/workspaces/{ws_id}/tasks/{blocked_item['id']}/resolve-blocker",
+        json={"resolution": "Approve Sight L/C for orders above $25k", "dispatch": True},
         headers=headers,
     )
-    assert resolved.status_code == 200
-    assert resolved.json()["decisions"][0]["status"] == "resolved"
-    assert any(g["key"] == "Large Order Exception" for g in resolved.json()["guardrails"])
+    assert unblock_resp.status_code == 200
+    assert unblock_resp.json()["status"] == "in_progress"
 
-    # 4. Pin message & Rollback to v_init
+    await asyncio.sleep(0.12)
+    tasks_resolved = (await client.get(f"/api/v1/workspaces/{ws_id}/tasks", headers=headers)).json()["items"]
+    assert next(t for t in tasks_resolved if t["id"] == blocked_item["id"])["status"] == "done"
+
+    # 5. Pin rule section & Rollback Office Rules to v_init
     pinned = await client.post(
         f"/api/v1/workspaces/{ws_id}/blackboard/pin",
-        json={"title": "Shipping Note", "content": "Use Yantian port", "source_author": "Quoter"},
+        json={"title": "Shipping Port", "content": "Default FOB Yantian", "source_author": "Admin"},
         headers=headers,
     )
     assert pinned.status_code == 200
-    assert "Use Yantian port" in pinned.json()["content"]
+    assert "Default FOB Yantian" in pinned.json()["content"]
 
     rolled = await client.post(
         f"/api/v1/workspaces/{ws_id}/blackboard/rollback",
@@ -463,5 +492,4 @@ async def test_blackboard_human_guardrails_agent_ledger_decisions_and_rollback(
         headers=headers,
     )
     assert rolled.status_code == 200
-    assert "Use Yantian port" not in rolled.json()["content"]
-    assert len(rolled.json()["guardrails"]) == 2
+    assert rolled.json()["content"] == rules_md

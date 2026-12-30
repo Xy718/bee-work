@@ -40,8 +40,9 @@ import {
 import { api, extractApiError, getStoredToken } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import BlackboardCommandDialog, {
-  type BlackboardDeliverable,
   type BlackboardFullState,
+  type BlackboardObjectiveItem,
+  type BlackboardTaskItem,
 } from '@/components/BlackboardCommandDialog.vue'
 import ChatMarkdown from '@/components/ChatMarkdown.vue'
 import HexWorkspace3D, {
@@ -159,15 +160,6 @@ interface AggregatedProviderOption {
   resume_cmd_template?: string
   supports_session_discovery?: boolean
   targets: AggregatedProviderTarget[]
-}
-
-interface TaskItem {
-  id: string
-  title: string
-  description: string
-  status: string
-  priority: string
-  assignee_agent_id: string | null
 }
 
 interface ScheduleItem {
@@ -333,50 +325,86 @@ const blackboardDialogOpen = ref(false)
 const scheduleDialogOpen = ref(false)
 const fileDrawerOpen = ref(false)
 
-// Blackboard co-governed structured state
+// Blackboard state (Office Rules + version snapshots) & Multi-Objective Progress
 const blackboardState = ref<BlackboardFullState>({
   content: '',
   version: 1,
   updated_by: 'system',
   updated_at: null,
   guardrails: [],
-  deliverables: [],
   decisions: [],
   history: [],
 })
+
+const objectives = ref<BlackboardObjectiveItem[]>([])
+const tasks = ref<BlackboardTaskItem[]>([])
 
 // Pin-to-Blackboard inline state on chat bubbles
 const pinningMessageId = ref<string | null>(null)
 const pinTitleDraft = ref('')
 const savingPin = ref(false)
 
-const openDecisionCount = computed(
-  () => (blackboardState.value.decisions || []).filter((d) => d.status === 'open').length,
+const totalBlockedCount = computed(
+  () => tasks.value.filter((tk) => tk.status === 'blocked').length,
 )
 
-const blackboardHudGuardrails = computed(() =>
-  (blackboardState.value.guardrails || []).slice(0, 3),
+const completedObjectiveCount = computed(
+  () => objectives.value.filter((o) => o.status === 'done').length,
 )
 
-const blackboardHudLines = computed(() => {
-  const raw = (blackboardState.value.content || '').trim()
-  if (!raw) return []
-  return raw
-    .split(/\r?\n/)
-    .map((line) =>
-      line
-        .replace(/^#{1,6}\s*/, '')
-        .replace(/^[-*+]\s+\[[xX]\]\s*/, '☑ ')
-        .replace(/^[-*+]\s+\[\s\]\s*/, '☐ ')
-        .trim(),
-    )
-    .filter(Boolean)
-    .slice(0, blackboardHudGuardrails.value.length > 0 ? 2 : 4)
+const hudObjectiveRows = computed(() => {
+  const activeObjs = objectives.value.filter((o) => o.status !== 'done')
+  const validObjIds = new Set(objectives.value.map((o) => o.id))
+  const byObj = new Map<string, BlackboardTaskItem[]>()
+  const orphans: BlackboardTaskItem[] = []
+
+  for (const tk of tasks.value) {
+    if (tk.objective_id && validObjIds.has(tk.objective_id)) {
+      const arr = byObj.get(tk.objective_id) || []
+      arr.push(tk)
+      byObj.set(tk.objective_id, arr)
+    } else if (tk.status !== 'done') {
+      orphans.push(tk)
+    }
+  }
+
+  const enriched = activeObjs.map((o) => {
+    const child = byObj.get(o.id) || []
+    const blockedCount = child.filter((c) => c.status === 'blocked').length
+    const activeCount = child.filter((c) => c.status === 'in_progress').length
+    const doneCount = child.filter((c) => c.status === 'done').length
+    return {
+      id: o.id,
+      title: o.title,
+      blockedCount,
+      activeCount,
+      doneCount,
+      totalCount: child.length,
+    }
+  })
+
+  if (orphans.length > 0) {
+    enriched.push({
+      id: '__unclassified__',
+      title: t('workspace.bbUnclassifiedGroup'),
+      blockedCount: orphans.filter((c) => c.status === 'blocked').length,
+      activeCount: orphans.filter((c) => c.status === 'in_progress').length,
+      doneCount: 0,
+      totalCount: orphans.length,
+    })
+  }
+
+  enriched.sort((a, b) => {
+    if ((b.blockedCount > 0) !== (a.blockedCount > 0)) return b.blockedCount > 0 ? 1 : -1
+    if ((b.activeCount > 0) !== (a.activeCount > 0)) return b.activeCount > 0 ? 1 : -1
+    return 0
+  })
+
+  return enriched
 })
 
-// Tasks (consolidated inside Central Blackboard Action Board)
-const tasks = ref<TaskItem[]>([])
-const openTaskCount = computed(() => tasks.value.filter((t) => t.status !== 'done').length)
+const hudVisibleObjectives = computed(() => hudObjectiveRows.value.slice(0, 3))
+const hudOverflowObjectiveCount = computed(() => Math.max(0, hudObjectiveRows.value.length - 3))
 
 // Worker-bound Files Inspector
 const NOISE_ENTRY_NAMES = new Set([
@@ -1209,11 +1237,12 @@ watch(
 )
 
 async function loadWorkspace() {
-  const [wsResp, msgResp, devResp, bbResp, taskResp, schedResp] = await Promise.all([
+  const [wsResp, msgResp, devResp, bbResp, objResp, taskResp, schedResp] = await Promise.all([
     api.get(`/workspaces/${workspaceId.value}`),
     api.get(`/workspaces/${workspaceId.value}/messages`),
     api.get('/devices'),
     api.get(`/workspaces/${workspaceId.value}/blackboard`),
+    api.get(`/workspaces/${workspaceId.value}/objectives`),
     api.get(`/workspaces/${workspaceId.value}/tasks`),
     api.get(`/workspaces/${workspaceId.value}/schedules`),
   ])
@@ -1224,6 +1253,7 @@ async function loadWorkspace() {
   messages.value = msgResp.data.items || []
   devices.value = devResp.data.items || []
   applyBlackboardPayload(bbResp.data)
+  objectives.value = objResp.data.items || []
   tasks.value = taskResp.data.items || []
   schedules.value = schedResp.data.items || []
 
@@ -1239,12 +1269,14 @@ function applyBlackboardPayload(raw: Record<string, unknown> | BlackboardFullSta
     updated_by: String(rec.updated_by || 'system'),
     updated_at: (rec.updated_at as string | null) || null,
     guardrails: Array.isArray(rec.guardrails) ? (rec.guardrails as BlackboardFullState['guardrails']) : [],
-    deliverables: Array.isArray(rec.deliverables)
-      ? (rec.deliverables as BlackboardFullState['deliverables'])
-      : [],
     decisions: Array.isArray(rec.decisions) ? (rec.decisions as BlackboardFullState['decisions']) : [],
     history: Array.isArray(rec.history) ? (rec.history as BlackboardFullState['history']) : [],
   }
+}
+
+async function reloadObjectives() {
+  const { data } = await api.get(`/workspaces/${workspaceId.value}/objectives`)
+  objectives.value = data.items || []
 }
 
 async function reloadTasks() {
@@ -1379,6 +1411,9 @@ async function connectSse() {
       applyBlackboardPayload(parsed.data)
     }
   })
+  eventSource.addEventListener('objective.updated', () => {
+    reloadObjectives()
+  })
   eventSource.addEventListener('task.updated', () => {
     reloadTasks()
   })
@@ -1405,6 +1440,26 @@ function startPinMessage(m: ChatMessage) {
   pinningMessageId.value = m.id
 }
 
+async function confirmPinAsObjective(m: ChatMessage) {
+  const cleanTitle = pinTitleDraft.value.trim()
+  if (!cleanTitle || savingPin.value) return
+  savingPin.value = true
+  composerError.value = ''
+  try {
+    await api.post(`/workspaces/${workspaceId.value}/objectives`, {
+      title: cleanTitle,
+      description: (m.content || '').slice(0, 800),
+    })
+    await reloadObjectives()
+    pinningMessageId.value = null
+    pinTitleDraft.value = ''
+  } catch (err: unknown) {
+    composerError.value = extractApiError(err, t('common.requestFailed'))
+  } finally {
+    savingPin.value = false
+  }
+}
+
 async function confirmPinMessage(m: ChatMessage) {
   const cleanTitle = pinTitleDraft.value.trim()
   if (!cleanTitle || savingPin.value) return
@@ -1423,24 +1478,6 @@ async function confirmPinMessage(m: ChatMessage) {
     composerError.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
   } finally {
     savingPin.value = false
-  }
-}
-
-async function onLocateDeliverable(item: BlackboardDeliverable) {
-  const target = agents.value.find((a) => a.id === item.agent_id)
-  if (!target) return
-  blackboardDialogOpen.value = false
-  selectedAgentId.value = target.id
-  inspectorTab.value = 'files'
-  fileDrawerOpen.value = true
-  syncWorkerFileContext(target)
-  const root = (target.working_dir || '').replace(/\/+$/, '')
-  if (target.device_id && root && item.path) {
-    const fullPath = item.path.startsWith('/') ? item.path : `${root}/${item.path}`
-    const slashIdx = fullPath.lastIndexOf('/')
-    const parentDir = slashIdx > root.length ? fullPath.slice(0, slashIdx) : root
-    await loadFiles(parentDir)
-    await openEntry({ name: item.path.split('/').pop() || item.path, path: fullPath, is_dir: false, size: 0 })
   }
 }
 
@@ -2185,51 +2222,74 @@ onUnmounted(() => {
         <button
           type="button"
           :title="t('workspace.editBlackboard')"
-          class="absolute top-3.5 left-3.5 z-10 max-w-[260px] sm:max-w-[330px] text-left px-3 py-2 rounded bg-zinc-950/65 hover:bg-zinc-950/90 border border-zinc-800/70 hover:border-amber-500/40 backdrop-blur-sm transition-colors cursor-pointer group select-none"
+          class="absolute top-3.5 left-3.5 z-10 max-w-[260px] sm:max-w-[330px] text-left px-3 py-2 rounded bg-zinc-950/65 hover:bg-zinc-950/90 border border-zinc-800/70 hover:border-amber-500/40 focus:outline-none focus-visible:outline-none backdrop-blur-sm transition-colors cursor-pointer group select-none"
           @click="openBlackboardDialog"
         >
           <div class="flex items-center gap-1.5 text-xs">
             <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
             <span class="font-medium text-zinc-200 group-hover:text-amber-300 transition-colors">{{ t('workspace.blackboard') }}</span>
-            <span class="text-[10px] font-mono text-zinc-500">v{{ blackboardState.version }}</span>
             <span
-              v-if="openDecisionCount > 0"
+              v-if="totalBlockedCount > 0"
               class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-amber-500/20 border border-amber-500/45 text-amber-200 animate-pulse"
             >
-              {{ t('workspace.bbPendingDecisionBadge', { count: openDecisionCount }) }}
+              {{ t('workspace.bbBlockedCountShort', { count: totalBlockedCount }) }}
             </span>
-            <span
-              v-if="tasks.length > 0"
-              class="px-1 py-0.5 rounded font-mono text-[10px] bg-zinc-900 border border-zinc-800 text-zinc-300"
-            >
-              {{ openTaskCount }}/{{ tasks.length }}
-            </span>
-            <Pencil class="w-3 h-3 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
+            <ChevronRight class="w-3.5 h-3.5 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
           </div>
-          <div v-if="blackboardHudGuardrails.length > 0" class="mt-1.5 space-y-0.5">
+
+          <div v-if="hudVisibleObjectives.length > 0" class="mt-1.5 space-y-1">
             <div
-              v-for="g in blackboardHudGuardrails"
-              :key="g.id"
-              class="text-[11px] leading-snug truncate font-mono"
+              v-for="row in hudVisibleObjectives"
+              :key="row.id"
+              class="flex items-center justify-between gap-2 text-[11px] leading-snug"
             >
-              <span class="text-amber-300/90">{{ g.key }}:</span>
-              <span class="text-zinc-300 ml-1">{{ g.value }}</span>
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span
+                  class="w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="
+                    row.blockedCount > 0
+                      ? 'bg-amber-400 animate-pulse'
+                      : row.activeCount > 0
+                        ? 'bg-amber-300'
+                        : row.totalCount > 0 && row.doneCount === row.totalCount
+                          ? 'bg-emerald-400'
+                          : 'bg-zinc-600'
+                  "
+                />
+                <span class="text-zinc-300 group-hover:text-zinc-100 truncate">{{ row.title }}</span>
+              </div>
+              <span
+                v-if="row.blockedCount > 0"
+                class="text-[10px] font-mono text-amber-300 shrink-0"
+              >
+                {{ t('workspace.statusBlocked') }}
+              </span>
+              <span
+                v-else-if="row.totalCount > 0"
+                class="text-[10px] font-mono shrink-0"
+                :class="row.doneCount === row.totalCount ? 'text-emerald-400' : 'text-zinc-500'"
+              >
+                {{ row.doneCount }}/{{ row.totalCount }}
+              </span>
             </div>
-          </div>
-          <div v-if="blackboardHudLines.length > 0" class="mt-1 space-y-0.5">
             <div
-              v-for="(line, idx) in blackboardHudLines"
-              :key="idx"
-              class="text-[11px] leading-snug text-zinc-400 group-hover:text-zinc-300 truncate font-mono"
+              v-if="hudOverflowObjectiveCount > 0"
+              class="text-[10px] font-mono text-zinc-500 pl-3"
             >
-              {{ line }}
+              +{{ hudOverflowObjectiveCount }}
             </div>
           </div>
           <div
-            v-if="blackboardHudGuardrails.length === 0 && blackboardHudLines.length === 0"
+            v-else-if="completedObjectiveCount > 0"
             class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400"
           >
-            {{ t('workspace.clickToEditGoals') }}
+            {{ t('workspace.bbAllObjectivesDone', { count: completedObjectiveCount }) }}
+          </div>
+          <div
+            v-else
+            class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400"
+          >
+            {{ t('workspace.bbHudEmptyHint') }}
           </div>
         </button>
 
@@ -3185,18 +3245,26 @@ onUnmounted(() => {
               <div v-if="pinningMessageId === m.id" class="flex items-center gap-1.5">
                 <Input
                   v-model="pinTitleDraft"
-                  :placeholder="t('workspace.pinSectionPlaceholder')"
+                  :placeholder="t('workspace.pinTitlePlaceholder')"
                   class="h-6 text-[11px] px-2 bg-zinc-950 border-amber-500/45 flex-1"
-                  @keydown.enter.prevent="confirmPinMessage(m)"
+                  @keydown.enter.prevent="confirmPinAsObjective(m)"
                   @keydown.esc.prevent="pinningMessageId = null"
                 />
                 <button
                   type="button"
                   class="h-6 px-2 rounded border border-amber-500/50 bg-amber-500/15 text-[11px] text-amber-200 hover:bg-amber-500/25 shrink-0"
                   :disabled="savingPin || !pinTitleDraft.trim()"
+                  @click="confirmPinAsObjective(m)"
+                >
+                  {{ t('workspace.pinAsObjectiveBtn') }}
+                </button>
+                <button
+                  type="button"
+                  class="h-6 px-2 rounded border border-zinc-800 bg-zinc-950 text-[11px] text-zinc-300 hover:border-amber-500/40 hover:text-amber-200 shrink-0"
+                  :disabled="savingPin || !pinTitleDraft.trim()"
                   @click="confirmPinMessage(m)"
                 >
-                  {{ t('common.confirm') }}
+                  {{ t('workspace.pinToRulesBtn') }}
                 </button>
                 <button
                   type="button"
@@ -4157,17 +4225,17 @@ onUnmounted(() => {
       </DialogContent>
     </Dialog>
 
-    <!-- 880px Dual-Column Human-Agent Co-Governed Central Blackboard -->
+    <!-- Single-Column Minimalist Central Blackboard (Progress | Rules) -->
     <BlackboardCommandDialog
       v-model:open="blackboardDialogOpen"
       :workspace-id="workspaceId"
       :blackboard="blackboardState"
       :agents="agents"
-      :seated-agent-ids="workspaceTopology.blackboardAgentIds"
+      :objectives="objectives"
       :tasks="tasks"
       @blackboard-changed="applyBlackboardPayload"
+      @objectives-changed="reloadObjectives"
       @tasks-changed="reloadTasks"
-      @locate-deliverable="onLocateDeliverable"
     />
 
     <!-- Room Schedules Dialog -->

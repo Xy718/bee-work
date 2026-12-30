@@ -1,31 +1,23 @@
 <script setup lang="ts">
-import { computed, reactive, ref, watch } from 'vue'
+import { computed, nextTick, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
   Check,
-  Eye,
-  FileText,
-  FolderOpen,
+  ChevronDown,
+  ChevronRight,
   History,
-  LayoutGrid,
   Pencil,
   Play,
   Plus,
   RotateCcw,
-  Save,
-  Shield,
   Trash2,
   X,
 } from 'lucide-vue-next'
 import { api, extractApiError } from '@/services/api'
 import ChatMarkdown from '@/components/ChatMarkdown.vue'
-import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import type { WorkspaceAgentItem } from '@/components/hex3d/HexWorkspace3D.vue'
 import { toggleMarkdownCheckboxAt } from '@/lib/markdown'
-import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { Textarea } from '@/components/ui/textarea'
 import {
   Dialog,
   DialogContent,
@@ -39,25 +31,13 @@ export interface BlackboardGuardrail {
   updated_at?: string
 }
 
-export interface BlackboardDeliverable {
-  id: string
-  title: string
-  path: string
-  summary?: string
-  agent_id: string
-  agent_slug: string
-  agent_name: string
-  device_id: string
-  working_dir: string
-  updated_at?: string
-}
-
 export interface BlackboardDecision {
   id: string
   question: string
   context?: string
   options?: string[]
   agent_id?: string | null
+  task_id?: string | null
   raised_by_slug?: string
   raised_by_name?: string
   status: 'open' | 'resolved'
@@ -83,9 +63,17 @@ export interface BlackboardFullState {
   updated_by: string
   updated_at?: string | null
   guardrails: BlackboardGuardrail[]
-  deliverables: BlackboardDeliverable[]
   decisions: BlackboardDecision[]
   history: BlackboardHistoryEntry[]
+}
+
+export interface BlackboardObjectiveItem {
+  id: string
+  title: string
+  description: string
+  progress: number
+  status: string
+  created_at?: string
 }
 
 export interface BlackboardTaskItem {
@@ -94,352 +82,430 @@ export interface BlackboardTaskItem {
   description: string
   status: string
   priority: string
+  objective_id: string | null
   assignee_agent_id: string | null
 }
+
+interface EnrichedObjectiveGroup {
+  id: string
+  title: string
+  isSynthetic?: boolean
+  blockedSteps: BlackboardTaskItem[]
+  visibleSteps: BlackboardTaskItem[]
+  inProgressSteps: BlackboardTaskItem[]
+  doneCount: number
+  totalCount: number
+}
+
+const UNCLASSIFIED_KEY = '__unclassified__'
 
 const props = defineProps<{
   open: boolean
   workspaceId: string
   blackboard: BlackboardFullState
   agents: WorkspaceAgentItem[]
-  seatedAgentIds: Set<string>
+  objectives: BlackboardObjectiveItem[]
   tasks: BlackboardTaskItem[]
 }>()
 
 const emit = defineEmits<{
   (e: 'update:open', value: boolean): void
   (e: 'blackboard-changed', next: BlackboardFullState): void
+  (e: 'objectives-changed'): void
   (e: 'tasks-changed'): void
-  (e: 'locate-deliverable', item: BlackboardDeliverable): void
 }>()
 
 const { t } = useI18n()
 
+const activeTab = ref<'progress' | 'rules'>('progress')
 const errorMsg = ref('')
-const historyDrawerOpen = ref(false)
+
+//进展视图状态
+const expandedIds = ref<Set<string>>(new Set())
+const addingObjective = ref(false)
+const newObjectiveTitle = ref('')
+const newObjectiveInputRef = ref<HTMLInputElement | null>(null)
+const creatingObjective = ref(false)
+
+const editingObjectiveId = ref<string | null>(null)
+const editObjectiveTitle = ref('')
+
+const stepDrafts = reactive<Record<string, string>>({})
+const stepAssignees = reactive<Record<string, string>>({})
+const creatingStepFor = ref('')
+const dispatchingStepId = ref('')
+
+const blockerDrafts = reactive<Record<string, string>>({})
+const resolvingTaskId = ref('')
+const showCompletedObjectives = ref(false)
+
+//规则视图状态
+const rulesMode = ref<'read' | 'edit'>('read')
+const rulesDraft = ref('')
+const rulesTextareaRef = ref<HTMLTextAreaElement | null>(null)
+const savingRules = ref(false)
+const historyOpen = ref(false)
 const rollingBackVersion = ref<number | null>(null)
 
-// Left Column 1: Human Guardrails state
-const addingGuardrail = ref(false)
-const newGuardrailKey = ref('')
-const newGuardrailVal = ref('')
-const editingGuardrailId = ref<string | null>(null)
-const editGuardrailKey = ref('')
-const editGuardrailVal = ref('')
-const savingGuardrails = ref(false)
+const agentMap = computed(() => {
+  const map = new Map<string, WorkspaceAgentItem>()
+  for (const ag of props.agents) {
+    map.set(ag.id, ag)
+  }
+  return map
+})
 
-// Left Column 2: Shared Ledger state
-const ledgerMode = ref<'read' | 'edit'>('read')
-const ledgerDraft = ref('')
-const savingLedger = ref(false)
+function getAgentLabel(agentId: string | null | undefined): string {
+  if (!agentId) return ''
+  const ag = agentMap.value.get(agentId)
+  return ag ? ag.display_name || ag.slug : ''
+}
 
-// Right Column 1: Pending Human Decisions
-const showResolvedDecisions = ref(false)
-const addingDecision = ref(false)
-const newDecisionQuestion = ref('')
-const newDecisionContext = ref('')
-const resolvingId = ref('')
-const decisionDrafts = reactive<Record<string, { resolution: string; guardrailKey: string }>>({})
+const activeObjectivesRaw = computed(() =>
+  props.objectives.filter((o) => o.status !== 'done'),
+)
 
-// Right Column 2: Action Board (Tasks)
-const newTaskTitle = ref('')
-const newTaskAssignee = ref('')
-const creatingTask = ref(false)
+const completedObjectives = computed(() =>
+  props.objectives.filter((o) => o.status === 'done'),
+)
 
-// Right Column 3: Cross-Station Deliverables Index & Inline Preview
-const addingDeliverable = ref(false)
-const newDelivAgentId = ref('')
-const newDelivPath = ref('')
-const newDelivTitle = ref('')
-const savingDeliverable = ref(false)
-const previewDeliverable = ref<BlackboardDeliverable | null>(null)
-const previewText = ref('')
-const previewBinary = ref(false)
-const loadingPreview = ref(false)
+function buildStepBuckets(items: BlackboardTaskItem[]) {
+  const blockedSteps: BlackboardTaskItem[] = []
+  const inProgressSteps: BlackboardTaskItem[] = []
+  const todoSteps: BlackboardTaskItem[] = []
+  const doneSteps: BlackboardTaskItem[] = []
 
-const seatedAgents = computed(() =>
-  props.agents.filter((a) => props.seatedAgentIds.has(a.id)),
+  for (const item of items) {
+    if (item.status === 'blocked') {
+      blockedSteps.push(item)
+    } else if (item.status === 'in_progress') {
+      inProgressSteps.push(item)
+    } else if (item.status === 'done') {
+      doneSteps.push(item)
+    } else {
+      todoSteps.push(item)
+    }
+  }
+
+  return {
+    blockedSteps,
+    inProgressSteps,
+    visibleSteps: [...inProgressSteps, ...todoSteps, ...doneSteps],
+    doneCount: doneSteps.length,
+    totalCount: items.length,
+  }
+}
+
+const activeObjectiveGroups = computed<EnrichedObjectiveGroup[]>(() => {
+  const validObjIds = new Set(props.objectives.map((o) => o.id))
+  const byObj = new Map<string, BlackboardTaskItem[]>()
+  const orphans: BlackboardTaskItem[] = []
+
+  for (const tk of props.tasks) {
+    if (tk.objective_id && validObjIds.has(tk.objective_id)) {
+      const arr = byObj.get(tk.objective_id) || []
+      arr.push(tk)
+      byObj.set(tk.objective_id, arr)
+    } else {
+      orphans.push(tk)
+    }
+  }
+
+  const groups: EnrichedObjectiveGroup[] = activeObjectivesRaw.value.map((obj) => {
+    const buckets = buildStepBuckets(byObj.get(obj.id) || [])
+    return {
+      id: obj.id,
+      title: obj.title,
+      ...buckets,
+    }
+  })
+
+  const activeOrphans = orphans.filter((tk) => tk.status !== 'done')
+  if (activeOrphans.length > 0 || (groups.length === 0 && orphans.length > 0)) {
+    const buckets = buildStepBuckets(orphans)
+    groups.push({
+      id: UNCLASSIFIED_KEY,
+      title: t('workspace.bbUnclassifiedGroup'),
+      isSynthetic: true,
+      ...buckets,
+    })
+  }
+
+  return groups
+})
+
+const totalBlockedCount = computed(() =>
+  props.tasks.filter((tk) => tk.status === 'blocked').length,
 )
-const isolatedAgents = computed(() =>
-  props.agents.filter((a) => !props.seatedAgentIds.has(a.id)),
-)
-const openDecisions = computed(() =>
-  (props.blackboard.decisions || []).filter((d) => d.status === 'open'),
-)
-const resolvedDecisions = computed(() =>
-  (props.blackboard.decisions || []).filter((d) => d.status === 'resolved'),
-)
-const openTaskCount = computed(() =>
-  props.tasks.filter((tk) => tk.status !== 'done').length,
-)
+
+//兼容合并旧版guardrails字段，保存时统一收敛至纯Markdown规则正文
+const effectiveRulesMarkdown = computed(() => {
+  const body = (props.blackboard.content || '').trim()
+  const legacyRules = (props.blackboard.guardrails || []).filter((g) => g.key && g.value)
+  if (legacyRules.length === 0) return body
+  const missingLines = legacyRules
+    .filter((g) => !body.includes(g.key))
+    .map((g) => `- **${g.key}**：${g.value}`)
+  if (missingLines.length === 0) return body
+  return body ? `${missingLines.join('\n')}\n\n${body}` : missingLines.join('\n')
+})
 
 watch(
   () => props.open,
   (isOpen) => {
-    if (isOpen) {
-      errorMsg.value = ''
-      ledgerMode.value = 'read'
-      ledgerDraft.value = props.blackboard.content || ''
-      historyDrawerOpen.value = false
-      previewDeliverable.value = null
-      if (!newDelivAgentId.value && props.agents.length > 0) {
-        newDelivAgentId.value = props.agents[0].id
-      }
+    if (!isOpen) return
+    errorMsg.value = ''
+    rulesMode.value = 'read'
+    historyOpen.value = false
+    editingObjectiveId.value = null
+    if (activeObjectiveGroups.value.length === 1 && activeObjectiveGroups.value[0].totalCount > 0) {
+      expandedIds.value = new Set([activeObjectiveGroups.value[0].id])
     }
   },
 )
 
-function ensureDecisionDraft(id: string) {
-  if (!decisionDrafts[id]) {
-    decisionDrafts[id] = { resolution: '', guardrailKey: '' }
+function toggleExpand(groupId: string) {
+  if (editingObjectiveId.value === groupId) return
+  const next = new Set(expandedIds.value)
+  if (next.has(groupId)) {
+    next.delete(groupId)
+  } else {
+    next.add(groupId)
   }
-  return decisionDrafts[id]
+  expandedIds.value = next
 }
 
-function enterEditLedger() {
-  ledgerDraft.value = props.blackboard.content || ''
-  ledgerMode.value = 'edit'
+function openNewObjectiveInput() {
+  activeTab.value = 'progress'
+  addingObjective.value = true
+  nextTick(() => {
+    newObjectiveInputRef.value?.focus()
+  })
 }
 
-async function saveLedger() {
-  savingLedger.value = true
+function formatGroupActiveSummary(group: EnrichedObjectiveGroup): string {
+  if (group.inProgressSteps.length === 0) return ''
+  if (group.inProgressSteps.length === 1) {
+    const workerName = getAgentLabel(group.inProgressSteps[0].assignee_agent_id)
+    if (workerName) {
+      return t('workspace.bbWorkerActiveSummary', { name: workerName })
+    }
+    return t('workspace.statusInProgress')
+  }
+  return t('workspace.bbMultiActiveSummary', { count: group.inProgressSteps.length })
+}
+
+function groupDotClass(group: EnrichedObjectiveGroup): string {
+  if (group.blockedSteps.length > 0) {
+    return 'bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.75)]'
+  }
+  if (group.inProgressSteps.length > 0) {
+    return 'bg-amber-300'
+  }
+  if (group.totalCount > 0 && group.doneCount === group.totalCount) {
+    return 'bg-emerald-400'
+  }
+  return 'bg-zinc-600'
+}
+
+async function submitNewObjective() {
+  const title = newObjectiveTitle.value.trim()
+  if (!title || creatingObjective.value) return
+  creatingObjective.value = true
   errorMsg.value = ''
   try {
-    const { data } = await api.put(`/workspaces/${props.workspaceId}/blackboard`, {
-      content: ledgerDraft.value,
-      summary: 'Updated Shared Ledger',
-    })
-    emit('blackboard-changed', data)
-    ledgerMode.value = 'read'
+    const { data } = await api.post(`/workspaces/${props.workspaceId}/objectives`, { title })
+    newObjectiveTitle.value = ''
+    addingObjective.value = false
+    if (data?.id) {
+      const next = new Set(expandedIds.value)
+      next.add(data.id)
+      expandedIds.value = next
+    }
+    emit('objectives-changed')
   } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
+    errorMsg.value = extractApiError(err, t('common.requestFailed'))
   } finally {
-    savingLedger.value = false
+    creatingObjective.value = false
   }
 }
 
-async function onToggleLedgerCheckbox(taskIdx: number) {
-  const updated = toggleMarkdownCheckboxAt(props.blackboard.content || '', taskIdx)
-  if (updated === props.blackboard.content) return
-  errorMsg.value = ''
-  try {
-    const { data } = await api.put(`/workspaces/${props.workspaceId}/blackboard`, {
-      content: updated,
-      summary: 'Toggled checklist item',
-    })
-    emit('blackboard-changed', data)
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
+function startRenameObjective(group: EnrichedObjectiveGroup) {
+  if (group.isSynthetic) return
+  editingObjectiveId.value = group.id
+  editObjectiveTitle.value = group.title
+}
+
+async function saveRenameObjective(objectiveId: string) {
+  const clean = editObjectiveTitle.value.trim()
+  if (!clean) {
+    editingObjectiveId.value = null
+    return
   }
-}
-
-async function persistGuardrails(nextList: BlackboardGuardrail[], summary: string) {
-  savingGuardrails.value = true
   errorMsg.value = ''
   try {
-    const { data } = await api.put(`/workspaces/${props.workspaceId}/blackboard`, {
-      guardrails: nextList.map((g) => ({ id: g.id, key: g.key, value: g.value })),
-      summary,
-    })
-    emit('blackboard-changed', data)
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
-  } finally {
-    savingGuardrails.value = false
-  }
-}
-
-async function submitNewGuardrail() {
-  const k = newGuardrailKey.value.trim()
-  const v = newGuardrailVal.value.trim()
-  if (!k || !v || savingGuardrails.value) return
-  const next: BlackboardGuardrail[] = [
-    ...props.blackboard.guardrails,
-    { id: `g-${Date.now()}`, key: k, value: v },
-  ]
-  await persistGuardrails(next, `Added guardrail '${k}'`)
-  newGuardrailKey.value = ''
-  newGuardrailVal.value = ''
-  addingGuardrail.value = false
-}
-
-function startEditGuardrail(g: BlackboardGuardrail) {
-  editingGuardrailId.value = g.id
-  editGuardrailKey.value = g.key
-  editGuardrailVal.value = g.value
-}
-
-async function saveEditGuardrail(id: string) {
-  const k = editGuardrailKey.value.trim()
-  const v = editGuardrailVal.value.trim()
-  if (!k || !v || savingGuardrails.value) return
-  const next = props.blackboard.guardrails.map((item) =>
-    item.id === id ? { ...item, key: k, value: v } : item,
-  )
-  await persistGuardrails(next, `Updated guardrail '${k}'`)
-  editingGuardrailId.value = null
-}
-
-async function removeGuardrail(g: BlackboardGuardrail) {
-  const next = props.blackboard.guardrails.filter((item) => item.id !== g.id)
-  await persistGuardrails(next, `Removed guardrail '${g.key}'`)
-}
-
-async function submitNewDecision() {
-  const q = newDecisionQuestion.value.trim()
-  if (!q) return
-  errorMsg.value = ''
-  try {
-    const { data } = await api.post(`/workspaces/${props.workspaceId}/blackboard/decisions`, {
-      question: q,
-      context: newDecisionContext.value.trim(),
-      options: [],
-    })
-    emit('blackboard-changed', data)
-    newDecisionQuestion.value = ''
-    newDecisionContext.value = ''
-    addingDecision.value = false
+    await api.patch(`/workspaces/${props.workspaceId}/objectives/${objectiveId}`, { title: clean })
+    editingObjectiveId.value = null
+    emit('objectives-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('common.requestFailed'))
   }
 }
 
-async function resolveDecision(dec: BlackboardDecision) {
-  const draft = ensureDecisionDraft(dec.id)
-  const ruling = draft.resolution.trim()
-  if (!ruling || resolvingId.value) return
-  resolvingId.value = dec.id
+async function setObjectiveStatus(objectiveId: string, statusVal: 'active' | 'done') {
   errorMsg.value = ''
   try {
-    const { data } = await api.post(
-      `/workspaces/${props.workspaceId}/blackboard/decisions/${dec.id}/resolve`,
-      {
-        resolution: ruling,
-        save_as_guardrail_key: draft.guardrailKey.trim(),
-        dispatch_to_agent: Boolean(dec.agent_id),
-      },
-    )
-    emit('blackboard-changed', data)
-    delete decisionDrafts[dec.id]
+    await api.patch(`/workspaces/${props.workspaceId}/objectives/${objectiveId}`, { status: statusVal })
+    emit('objectives-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('common.requestFailed'))
-  } finally {
-    resolvingId.value = ''
   }
 }
 
-async function createTask() {
-  const title = newTaskTitle.value.trim()
-  if (!title || creatingTask.value) return
-  creatingTask.value = true
+async function removeObjective(objectiveId: string) {
+  errorMsg.value = ''
+  try {
+    await api.delete(`/workspaces/${props.workspaceId}/objectives/${objectiveId}`)
+    emit('objectives-changed')
+    emit('tasks-changed')
+  } catch (err: unknown) {
+    errorMsg.value = extractApiError(err, t('common.requestFailed'))
+  }
+}
+
+async function submitNewStep(groupId: string) {
+  const title = (stepDrafts[groupId] || '').trim()
+  if (!title || creatingStepFor.value) return
+  creatingStepFor.value = groupId
   errorMsg.value = ''
   try {
     await api.post(`/workspaces/${props.workspaceId}/tasks`, {
       title,
-      assignee_agent_id: newTaskAssignee.value || null,
+      objective_id: groupId === UNCLASSIFIED_KEY ? null : groupId,
+      assignee_agent_id: stepAssignees[groupId] || null,
     })
-    newTaskTitle.value = ''
+    stepDrafts[groupId] = ''
+    stepAssignees[groupId] = ''
     emit('tasks-changed')
+    emit('objectives-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('workspace.createTaskFailed'))
   } finally {
-    creatingTask.value = false
+    creatingStepFor.value = ''
   }
 }
 
-async function setTaskStatus(taskId: string, statusVal: string) {
+async function toggleStepDone(step: BlackboardTaskItem) {
+  const nextStatus = step.status === 'done' ? 'todo' : 'done'
   errorMsg.value = ''
   try {
-    await api.patch(`/workspaces/${props.workspaceId}/tasks/${taskId}`, { status: statusVal })
+    await api.patch(`/workspaces/${props.workspaceId}/tasks/${step.id}`, { status: nextStatus })
+    emit('tasks-changed')
+    emit('objectives-changed')
+  } catch (err: unknown) {
+    errorMsg.value = extractApiError(err, t('workspace.updateTaskFailed'))
+  }
+}
+
+async function updateStepAssignee(step: BlackboardTaskItem, nextAgentId: string) {
+  errorMsg.value = ''
+  try {
+    await api.patch(`/workspaces/${props.workspaceId}/tasks/${step.id}`, {
+      assignee_agent_id: nextAgentId || null,
+      clear_assignee: !nextAgentId,
+    })
     emit('tasks-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('workspace.updateTaskFailed'))
   }
 }
 
-async function removeTask(taskId: string) {
+async function dispatchStep(step: BlackboardTaskItem) {
+  if (dispatchingStepId.value) return
+  dispatchingStepId.value = step.id
+  errorMsg.value = ''
+  try {
+    await api.post(`/workspaces/${props.workspaceId}/tasks/${step.id}/dispatch`)
+    emit('tasks-changed')
+  } catch (err: unknown) {
+    errorMsg.value = extractApiError(err, t('workspace.dispatchTaskFailed'))
+  } finally {
+    dispatchingStepId.value = ''
+  }
+}
+
+async function removeStep(taskId: string) {
   errorMsg.value = ''
   try {
     await api.delete(`/workspaces/${props.workspaceId}/tasks/${taskId}`)
     emit('tasks-changed')
+    emit('objectives-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('workspace.deleteTaskFailed'))
   }
 }
 
-async function dispatchTask(taskId: string) {
+async function submitUnblock(step: BlackboardTaskItem) {
+  const ruling = (blockerDrafts[step.id] || '').trim()
+  if (!ruling || resolvingTaskId.value) return
+  resolvingTaskId.value = step.id
   errorMsg.value = ''
   try {
-    await api.post(`/workspaces/${props.workspaceId}/tasks/${taskId}/dispatch`)
+    await api.post(`/workspaces/${props.workspaceId}/tasks/${step.id}/resolve-blocker`, {
+      resolution: ruling,
+      dispatch: Boolean(step.assignee_agent_id),
+    })
+    delete blockerDrafts[step.id]
     emit('tasks-changed')
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.dispatchTaskFailed'))
-  }
-}
-
-async function submitDeliverable() {
-  const path = newDelivPath.value.trim()
-  if (!newDelivAgentId.value || !path || savingDeliverable.value) return
-  savingDeliverable.value = true
-  errorMsg.value = ''
-  try {
-    const { data } = await api.post(`/workspaces/${props.workspaceId}/blackboard/deliverables`, {
-      agent_id: newDelivAgentId.value,
-      path,
-      title: newDelivTitle.value.trim(),
-      summary: '',
-    })
-    emit('blackboard-changed', data)
-    newDelivPath.value = ''
-    newDelivTitle.value = ''
-    addingDeliverable.value = false
+    emit('objectives-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('common.requestFailed'))
   } finally {
-    savingDeliverable.value = false
+    resolvingTaskId.value = ''
   }
 }
 
-async function removeDeliverable(id: string) {
-  errorMsg.value = ''
-  try {
-    const { data } = await api.delete(`/workspaces/${props.workspaceId}/blackboard/deliverables/${id}`)
-    emit('blackboard-changed', data)
-    if (previewDeliverable.value?.id === id) {
-      previewDeliverable.value = null
-    }
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('common.requestFailed'))
-  }
+function enterEditRules() {
+  rulesDraft.value = effectiveRulesMarkdown.value
+  historyOpen.value = false
+  rulesMode.value = 'edit'
+  nextTick(() => {
+    rulesTextareaRef.value?.focus()
+  })
 }
 
-async function togglePreviewDeliverable(item: BlackboardDeliverable) {
-  if (previewDeliverable.value?.id === item.id) {
-    previewDeliverable.value = null
-    return
-  }
-  const ag = props.agents.find((a) => a.id === item.agent_id)
-  const devId = ag?.device_id || item.device_id
-  const rootDir = (ag?.working_dir || item.working_dir || '').replace(/\/+$/, '')
-  if (!devId || !rootDir) return
-
-  previewDeliverable.value = item
-  previewText.value = ''
-  previewBinary.value = false
-  loadingPreview.value = true
+async function saveRules() {
+  if (savingRules.value) return
+  savingRules.value = true
   errorMsg.value = ''
   try {
-    const fullPath = item.path.startsWith('/') ? item.path : `${rootDir}/${item.path}`
-    const { data } = await api.get(`/workspaces/${props.workspaceId}/files/read`, {
-      params: { device_id: devId, path: fullPath },
+    const { data } = await api.put(`/workspaces/${props.workspaceId}/blackboard`, {
+      content: rulesDraft.value,
+      guardrails: [],
+      summary: 'Updated Office Rules',
     })
-    previewBinary.value = Boolean(data.is_binary)
-    previewText.value = data.is_binary ? '' : data.content || ''
+    emit('blackboard-changed', data)
+    rulesMode.value = 'read'
   } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.previewFileFailed'))
-    previewDeliverable.value = null
+    errorMsg.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
   } finally {
-    loadingPreview.value = false
+    savingRules.value = false
+  }
+}
+
+async function onToggleRulesCheckbox(taskIdx: number) {
+  const updated = toggleMarkdownCheckboxAt(effectiveRulesMarkdown.value, taskIdx)
+  if (updated === effectiveRulesMarkdown.value) return
+  errorMsg.value = ''
+  try {
+    const { data } = await api.put(`/workspaces/${props.workspaceId}/blackboard`, {
+      content: updated,
+      guardrails: [],
+      summary: 'Updated checklist in Office Rules',
+    })
+    emit('blackboard-changed', data)
+  } catch (err: unknown) {
+    errorMsg.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
   }
 }
 
@@ -452,8 +518,9 @@ async function rollbackToVersion(ver: number) {
       target_version: ver,
     })
     emit('blackboard-changed', data)
-    ledgerDraft.value = data.content || ''
-    historyDrawerOpen.value = false
+    rulesDraft.value = data.content || ''
+    rulesMode.value = 'read'
+    historyOpen.value = false
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('common.requestFailed'))
   } finally {
@@ -473,59 +540,108 @@ function formatTimeShort(iso?: string | null): string {
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
     <DialogContent
-      class="sm:max-w-[880px] w-[calc(100vw-24px)] max-h-[86vh] p-0 gap-0 overflow-hidden bg-zinc-950 border-zinc-800 flex flex-col text-xs"
+      class="sm:max-w-[560px] w-[calc(100vw-24px)] max-h-[80vh] p-0 gap-0 overflow-hidden bg-[#0c0c0e] border border-zinc-800/90 shadow-[0_24px_64px_rgba(0,0,0,0.85)] focus:outline-none focus-visible:outline-none focus-visible:ring-0 flex flex-col text-xs"
     >
-      <!-- Top Tactical Header Bar (pr-11 reserves space for DialogContent built-in close X) -->
-      <div class="px-4 py-3 pr-11 border-b border-zinc-800 bg-zinc-950 flex items-center justify-between gap-3 flex-wrap shrink-0">
-        <div class="flex items-center gap-2 min-w-0">
-          <span class="w-2 h-2 rounded-full bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.65)] shrink-0" />
-          <DialogTitle class="text-sm font-semibold text-zinc-100">
-            {{ t('workspace.bbCommandTitle') }}
+      <!--顶栏：仅保留黑板标题、进展/规则双视图切换与当前视图低频动作-->
+      <div class="h-11 px-4 pr-11 border-b border-zinc-800/80 flex items-center justify-between gap-3 shrink-0">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+          <DialogTitle class="text-[13px] font-semibold text-zinc-100 shrink-0">
+            {{ t('workspace.blackboard') }}
           </DialogTitle>
-          <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 font-mono text-[11px] text-amber-300">
-            v{{ blackboard.version }}
-          </span>
-          <span
-            v-if="blackboard.updated_by"
-            class="text-[11px] font-mono text-zinc-400 truncate max-w-40"
-          >
-            {{ t('workspace.bbUpdatedBy', { actor: blackboard.updated_by }) }}
-          </span>
+
+          <div class="inline-flex items-center rounded bg-zinc-900/90 p-0.5 border border-zinc-800/80">
+            <button
+              type="button"
+              class="px-2.5 py-0.5 rounded-[3px] text-xs transition-colors inline-flex items-center gap-1.5"
+              :class="
+                activeTab === 'progress'
+                  ? 'bg-zinc-800 text-zinc-100 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              @click="activeTab = 'progress'"
+            >
+              <span>{{ t('workspace.bbTabProgress') }}</span>
+              <span
+                v-if="totalBlockedCount > 0"
+                class="px-1 rounded text-[10px] font-mono bg-amber-500/20 text-amber-300"
+              >
+                {{ totalBlockedCount }}
+              </span>
+            </button>
+            <button
+              type="button"
+              class="px-2.5 py-0.5 rounded-[3px] text-xs transition-colors"
+              :class="
+                activeTab === 'rules'
+                  ? 'bg-zinc-800 text-zinc-100 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200'
+              "
+              @click="activeTab = 'rules'"
+            >
+              {{ t('workspace.bbTabRules') }}
+            </button>
+          </div>
         </div>
 
-        <div class="flex items-center gap-1.5 flex-wrap">
-          <span
-            v-for="ag in seatedAgents"
-            :key="ag.id"
-            class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-900/90 text-[10.5px] font-mono text-zinc-200"
-            :title="t('workspace.connectedRoundtable')"
-          >
-            <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />
-            {{ ag.display_name || ag.slug }}
-          </span>
-          <span
-            v-for="ag in isolatedAgents"
-            :key="ag.id"
-            class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800/70 bg-zinc-950 text-[10.5px] font-mono text-zinc-500"
-            :title="t('workspace.isolatedFocus')"
-          >
-            <span class="w-1.5 h-1.5 rounded-full bg-zinc-600 shrink-0" />
-            {{ ag.display_name || ag.slug }}
-          </span>
+        <div class="flex items-center gap-1 shrink-0">
+          <template v-if="activeTab === 'progress'">
+            <button
+              type="button"
+              class="h-6 px-2 rounded text-xs text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 inline-flex items-center gap-1 transition-colors"
+              @click="openNewObjectiveInput"
+            >
+              <Plus class="w-3.5 h-3.5" />
+              <span>{{ t('workspace.bbNewObjectiveBtn') }}</span>
+            </button>
+          </template>
 
-          <Button
-            variant="outline"
-            size="sm"
-            class="h-6 px-2 text-[11px] gap-1 border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
-            @click="historyDrawerOpen = !historyDrawerOpen"
-          >
-            <History class="w-3 h-3 text-amber-400" />
-            <span>{{ t('workspace.bbHistoryBtn', { count: blackboard.history.length }) }}</span>
-          </Button>
+          <template v-else>
+            <template v-if="rulesMode === 'read'">
+              <button
+                v-if="blackboard.history.length > 0"
+                type="button"
+                :title="t('workspace.bbHistoryTitle')"
+                class="p-1.5 rounded transition-colors"
+                :class="
+                  historyOpen
+                    ? 'bg-zinc-800 text-amber-300'
+                    : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900'
+                "
+                @click="historyOpen = !historyOpen"
+              >
+                <History class="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                class="h-6 px-2.5 rounded text-xs text-zinc-300 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
+                @click="enterEditRules"
+              >
+                {{ t('workspace.bbEditRulesBtn') }}
+              </button>
+            </template>
+            <template v-else>
+              <button
+                type="button"
+                class="h-6 px-2 rounded text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
+                @click="rulesMode = 'read'"
+              >
+                {{ t('common.cancel') }}
+              </button>
+              <button
+                type="button"
+                class="h-6 px-2.5 rounded text-xs bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-medium transition-colors"
+                :disabled="savingRules"
+                @click="saveRules"
+              >
+                {{ savingRules ? t('common.saving') : t('common.save') }}
+              </button>
+            </template>
+          </template>
         </div>
       </div>
 
-      <!-- Error Banner (Only when non-empty) -->
+      <!--错误提示条（仅异常时显示）-->
       <div
         v-if="errorMsg"
         class="px-4 py-1.5 border-b border-red-500/35 bg-red-950/30 text-red-300 text-[11px] flex items-center justify-between gap-2 shrink-0"
@@ -536,592 +652,447 @@ function formatTimeShort(iso?: string | null): string {
         </button>
       </div>
 
-      <!-- Collapsible Version History & One-Click Rollback Bar -->
-      <div
-        v-if="historyDrawerOpen"
-        class="px-4 py-2.5 border-b border-zinc-800 bg-zinc-900/60 max-h-40 overflow-y-auto space-y-1.5 shrink-0"
-      >
-        <div v-if="blackboard.history.length === 0" class="text-zinc-500 py-1">
-          {{ t('workspace.bbNoHistory') }}
-        </div>
+      <!--视图一：进展（多目标并行清单，一级只透出目标与阻塞，子步骤按需展开）-->
+      <div v-if="activeTab === 'progress'" class="flex-1 min-h-0 overflow-y-auto flex flex-col">
+        <!--新建目标单行输入-->
         <div
-          v-for="h in blackboard.history"
-          :key="h.version"
-          class="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded border border-zinc-800 bg-zinc-950/80"
+          v-if="addingObjective || activeObjectiveGroups.length === 0"
+          class="px-4 py-2.5 border-b border-zinc-800/60 flex items-center gap-2.5"
         >
-          <div class="flex items-center gap-2 min-w-0">
-            <span class="font-mono text-[11px] text-amber-300 shrink-0">v{{ h.version }}</span>
-            <span class="font-mono text-[11px] text-zinc-300 shrink-0">{{ h.updated_by }}</span>
-            <span class="text-zinc-400 truncate">{{ h.summary || '-' }}</span>
-            <span class="text-[10px] font-mono text-zinc-600 shrink-0">{{ formatTimeShort(h.updated_at) }}</span>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            class="h-6 px-2 text-[11px] gap-1 shrink-0 border-zinc-800 hover:border-amber-500/50 hover:text-amber-300"
-            :disabled="rollingBackVersion !== null"
-            @click="rollbackToVersion(h.version)"
+          <span class="w-2 h-2 rounded-full border border-amber-400/70 shrink-0" />
+          <input
+            ref="newObjectiveInputRef"
+            v-model="newObjectiveTitle"
+            type="text"
+            :placeholder="t('workspace.bbNewObjectivePlaceholder')"
+            class="flex-1 bg-transparent text-[13px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+            @keydown.enter.prevent="submitNewObjective"
+            @keydown.esc.prevent="addingObjective = false"
+          />
+          <button
+            v-if="newObjectiveTitle.trim()"
+            type="button"
+            class="h-6 px-2.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-medium text-[11px] transition-colors shrink-0"
+            :disabled="creatingObjective"
+            @click="submitNewObjective"
           >
-            <RotateCcw class="w-2.5 h-2.5" />
-            <span>{{ t('workspace.bbRollbackBtn') }}</span>
-          </Button>
+            {{ t('common.create') }}
+          </button>
         </div>
-      </div>
 
-      <!-- Dual-Column Main Body -->
-      <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-12 divide-y md:divide-y-0 md:divide-x divide-zinc-800 overflow-hidden">
-        <!-- LEFT COLUMN (7 cols): Human Guardrails + Shared Ledger -->
-        <div class="md:col-span-7 flex flex-col min-h-0 overflow-y-auto p-4 space-y-4">
-          <!-- Section 1: Human Sovereignty Guardrails -->
-          <section class="rounded-md border border-zinc-800/90 bg-zinc-900/35 p-3 space-y-2.5">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5">
-                <Shield class="w-3.5 h-3.5 text-amber-400" />
-                <span class="font-semibold text-zinc-100">{{ t('workspace.bbGuardrailsTitle') }}</span>
-                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/30 text-amber-300">
-                  {{ t('workspace.bbHumanOnlyBadge') }}
+        <!--活跃目标列表-->
+        <div v-if="activeObjectiveGroups.length > 0" class="divide-y divide-zinc-800/55">
+          <div v-for="group in activeObjectiveGroups" :key="group.id" class="group/obj">
+            <!--一级目标行-->
+            <div
+              class="px-4 py-2.5 flex items-center gap-2.5 hover:bg-zinc-900/45 transition-colors cursor-pointer select-none"
+              @click="toggleExpand(group.id)"
+            >
+              <ChevronDown
+                v-if="expandedIds.has(group.id)"
+                class="w-3.5 h-3.5 text-zinc-400 shrink-0"
+              />
+              <ChevronRight
+                v-else
+                class="w-3.5 h-3.5 text-zinc-500 shrink-0"
+              />
+
+              <span class="w-2 h-2 rounded-full shrink-0" :class="groupDotClass(group)" />
+
+              <template v-if="editingObjectiveId === group.id">
+                <input
+                  v-model="editObjectiveTitle"
+                  type="text"
+                  class="flex-1 bg-zinc-900 px-2 py-0.5 rounded border border-amber-500/50 text-[13px] text-zinc-100 focus:outline-none"
+                  @click.stop
+                  @keydown.enter.prevent="saveRenameObjective(group.id)"
+                  @keydown.esc.prevent="editingObjectiveId = null"
+                />
+                <button
+                  type="button"
+                  class="p-1 rounded text-emerald-400 hover:bg-zinc-800 shrink-0"
+                  @click.stop="saveRenameObjective(group.id)"
+                >
+                  <Check class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  class="p-1 rounded text-zinc-400 hover:bg-zinc-800 shrink-0"
+                  @click.stop="editingObjectiveId = null"
+                >
+                  <X class="w-3.5 h-3.5" />
+                </button>
+              </template>
+
+              <template v-else>
+                <span class="text-[13px] font-medium text-zinc-100 truncate flex-1">
+                  {{ group.title }}
                 </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                class="h-6 px-2 text-[11px] gap-1 border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
-                @click="addingGuardrail = !addingGuardrail"
-              >
-                <Plus class="w-3 h-3 text-amber-400" />
-                <span>{{ t('workspace.bbAddGuardrail') }}</span>
-              </Button>
-            </div>
 
-            <div v-if="addingGuardrail" class="flex items-center gap-1.5">
-              <Input
-                v-model="newGuardrailKey"
-                :placeholder="t('workspace.bbGuardrailKeyPlaceholder')"
-                class="h-7 w-28 text-xs font-mono bg-zinc-950 border-zinc-800 shrink-0"
-                @keydown.enter.prevent="submitNewGuardrail"
-              />
-              <Input
-                v-model="newGuardrailVal"
-                :placeholder="t('workspace.bbGuardrailValPlaceholder')"
-                class="h-7 text-xs bg-zinc-950 border-zinc-800 flex-1"
-                @keydown.enter.prevent="submitNewGuardrail"
-              />
-              <Button
-                size="sm"
-                class="h-7 px-2.5 text-xs shrink-0"
-                :disabled="savingGuardrails || !newGuardrailKey.trim() || !newGuardrailVal.trim()"
-                @click="submitNewGuardrail"
-              >
-                {{ t('common.add') }}
-              </Button>
-            </div>
+                <span
+                  v-if="group.blockedSteps.length > 0"
+                  class="text-[11px] font-medium text-amber-300 shrink-0"
+                >
+                  {{ t('workspace.bbBlockedCountShort', { count: group.blockedSteps.length }) }}
+                </span>
+                <span
+                  v-else-if="group.inProgressSteps.length > 0"
+                  class="text-[11px] text-amber-200/85 truncate max-w-[150px] shrink-0"
+                >
+                  {{ formatGroupActiveSummary(group) }}
+                </span>
 
-            <div v-if="blackboard.guardrails.length === 0 && !addingGuardrail" class="text-zinc-500 py-1">
-              {{ t('workspace.bbNoGuardrails') }}
-            </div>
-            <div v-else class="divide-y divide-zinc-800/60">
-              <div
-                v-for="g in blackboard.guardrails"
-                :key="g.id"
-                class="py-1.5 first:pt-0 last:pb-0"
-              >
-                <div v-if="editingGuardrailId === g.id" class="flex items-center gap-1.5">
-                  <Input
-                    v-model="editGuardrailKey"
-                    class="h-7 w-28 text-xs font-mono bg-zinc-950 border-amber-500/50 shrink-0"
-                    @keydown.enter.prevent="saveEditGuardrail(g.id)"
-                  />
-                  <Input
-                    v-model="editGuardrailVal"
-                    class="h-7 text-xs bg-zinc-950 border-amber-500/50 flex-1"
-                    @keydown.enter.prevent="saveEditGuardrail(g.id)"
-                  />
+                <span
+                  v-if="group.totalCount > 0"
+                  class="font-mono text-[11px] shrink-0"
+                  :class="
+                    group.doneCount === group.totalCount ? 'text-emerald-400' : 'text-zinc-500'
+                  "
+                >
+                  {{ group.doneCount }}/{{ group.totalCount }}
+                </span>
+
+                <!--二级悬停目标管理按钮-->
+                <div
+                  v-if="!group.isSynthetic"
+                  class="opacity-0 group-hover/obj:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0"
+                  @click.stop
+                >
                   <button
                     type="button"
-                    class="p-1 rounded text-emerald-400 hover:bg-zinc-800"
-                    @click="saveEditGuardrail(g.id)"
+                    :title="t('workspace.bbCompleteObjectiveTitle')"
+                    class="p-1 rounded text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 transition-colors"
+                    @click="setObjectiveStatus(group.id, 'done')"
                   >
                     <Check class="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
-                    class="p-1 rounded text-zinc-400 hover:bg-zinc-800"
-                    @click="editingGuardrailId = null"
+                    :title="t('workspace.bbRenameObjectiveTitle')"
+                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors"
+                    @click="startRenameObjective(group)"
                   >
-                    <X class="w-3.5 h-3.5" />
-                  </button>
-                </div>
-
-                <div v-else class="group flex items-start justify-between gap-2">
-                  <div class="min-w-0 flex items-baseline gap-2 flex-1">
-                    <span class="font-mono text-[11px] text-amber-300 shrink-0">{{ g.key }}</span>
-                    <span class="text-zinc-200 leading-snug break-words">{{ g.value }}</span>
-                  </div>
-                  <div class="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity shrink-0">
-                    <button
-                      type="button"
-                      class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800"
-                      @click="startEditGuardrail(g)"
-                    >
-                      <Pencil class="w-3 h-3" />
-                    </button>
-                    <button
-                      type="button"
-                      class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800"
-                      @click="removeGuardrail(g)"
-                    >
-                      <Trash2 class="w-3 h-3" />
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Section 2: Shared Ledger (Co-written Markdown with Direct Checklist Toggle) -->
-          <section class="flex-1 flex flex-col space-y-2.5 min-h-[220px]">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5">
-                <FileText class="w-3.5 h-3.5 text-amber-400" />
-                <span class="font-semibold text-zinc-100">{{ t('workspace.bbLedgerTitle') }}</span>
-                <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-                  {{ t('workspace.bbCoWriteBadge') }}
-                </span>
-              </div>
-
-              <div class="flex items-center gap-1.5">
-                <div class="inline-flex rounded-md border border-zinc-800 bg-zinc-900 p-0.5">
-                  <button
-                    type="button"
-                    class="px-2 py-0.5 rounded text-[11px] transition-colors"
-                    :class="
-                      ledgerMode === 'read'
-                        ? 'bg-zinc-800 text-amber-300 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    "
-                    @click="ledgerMode = 'read'"
-                  >
-                    {{ t('workspace.bbReadMode') }}
+                    <Pencil class="w-3 h-3" />
                   </button>
                   <button
                     type="button"
-                    class="px-2 py-0.5 rounded text-[11px] transition-colors"
-                    :class="
-                      ledgerMode === 'edit'
-                        ? 'bg-zinc-800 text-amber-300 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                    "
-                    @click="enterEditLedger"
-                  >
-                    {{ t('workspace.bbEditMode') }}
-                  </button>
-                </div>
-
-                <Button
-                  v-if="ledgerMode === 'edit'"
-                  size="sm"
-                  class="h-6 px-2.5 text-[11px] gap-1"
-                  :disabled="savingLedger"
-                  @click="saveLedger"
-                >
-                  <Save class="w-3 h-3" />
-                  <span>{{ savingLedger ? t('common.saving') : t('common.save') }}</span>
-                </Button>
-              </div>
-            </div>
-
-            <div
-              v-if="ledgerMode === 'read'"
-              class="flex-1 rounded-md border border-zinc-800/80 bg-zinc-900/25 p-3.5 overflow-y-auto"
-            >
-              <div
-                v-if="!blackboard.content?.trim()"
-                class="h-full min-h-[140px] flex flex-col items-center justify-center gap-2 text-zinc-500"
-              >
-                <span>{{ t('workspace.bbEmptyLedger') }}</span>
-                <Button variant="outline" size="sm" class="h-7 text-xs" @click="enterEditLedger">
-                  {{ t('workspace.bbEditMode') }}
-                </Button>
-              </div>
-              <ChatMarkdown
-                v-else
-                :content="blackboard.content"
-                :interactive-checkboxes="true"
-                @toggle-checkbox="onToggleLedgerCheckbox"
-              />
-            </div>
-
-            <Textarea
-              v-else
-              v-model="ledgerDraft"
-              rows="13"
-              :placeholder="t('workspace.blackboardPlaceholder')"
-              class="flex-1 font-mono text-xs bg-zinc-900/70 border-zinc-800 min-h-[250px]"
-              @keydown.meta.s.prevent="saveLedger"
-              @keydown.ctrl.s.prevent="saveLedger"
-              @keydown.meta.enter.prevent="saveLedger"
-              @keydown.ctrl.enter.prevent="saveLedger"
-            />
-          </section>
-        </div>
-
-        <!-- RIGHT COLUMN (5 cols): Pending Decisions + Action Board (Tasks) + Cross-Station Deliverables -->
-        <div class="md:col-span-5 flex flex-col min-h-0 overflow-y-auto p-4 space-y-4 bg-zinc-950/60">
-          <!-- Section 1: Pending Human Decisions -->
-          <section class="space-y-2">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5">
-                <AlertTriangle
-                  class="w-3.5 h-3.5"
-                  :class="openDecisions.length > 0 ? 'text-amber-400' : 'text-zinc-500'"
-                />
-                <span class="font-semibold text-zinc-100">{{ t('workspace.bbDecisionsTitle') }}</span>
-                <span
-                  v-if="openDecisions.length > 0"
-                  class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-amber-500/20 border border-amber-500/40 text-amber-200"
-                >
-                  {{ openDecisions.length }}
-                </span>
-              </div>
-              <div class="flex items-center gap-1">
-                <button
-                  v-if="resolvedDecisions.length > 0"
-                  type="button"
-                  class="px-1.5 py-0.5 rounded text-[11px] text-zinc-500 hover:text-zinc-300"
-                  @click="showResolvedDecisions = !showResolvedDecisions"
-                >
-                  {{ t('workspace.bbResolvedCount', { count: resolvedDecisions.length }) }}
-                </button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-6 px-2 text-[11px] gap-1 border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
-                  @click="addingDecision = !addingDecision"
-                >
-                  <Plus class="w-3 h-3 text-amber-400" />
-                  <span>{{ t('common.add') }}</span>
-                </Button>
-              </div>
-            </div>
-
-            <div v-if="addingDecision" class="rounded-md border border-zinc-800 bg-zinc-900/60 p-2.5 space-y-1.5">
-              <Input
-                v-model="newDecisionQuestion"
-                :placeholder="t('workspace.bbDecisionQuestionPlaceholder')"
-                class="h-7 text-xs bg-zinc-950 border-zinc-800"
-                @keydown.enter.prevent="submitNewDecision"
-              />
-              <div class="flex items-center gap-1.5">
-                <Input
-                  v-model="newDecisionContext"
-                  :placeholder="t('workspace.bbDecisionContextPlaceholder')"
-                  class="h-7 text-xs bg-zinc-950 border-zinc-800 flex-1"
-                  @keydown.enter.prevent="submitNewDecision"
-                />
-                <Button
-                  size="sm"
-                  class="h-7 px-2.5 text-xs shrink-0"
-                  :disabled="!newDecisionQuestion.trim()"
-                  @click="submitNewDecision"
-                >
-                  {{ t('common.add') }}
-                </Button>
-              </div>
-            </div>
-
-            <div v-if="openDecisions.length === 0 && !addingDecision" class="text-zinc-500 py-0.5">
-              {{ t('workspace.bbNoOpenDecisions') }}
-            </div>
-
-            <div
-              v-for="dec in openDecisions"
-              :key="dec.id"
-              class="rounded-md border border-amber-500/40 bg-amber-500/5 p-2.5 space-y-2"
-            >
-              <div class="flex items-center justify-between gap-2 text-[11px]">
-                <span class="font-mono text-amber-300">{{ dec.raised_by_name || dec.raised_by_slug }}</span>
-                <span class="font-mono text-[10px] text-zinc-500">{{ formatTimeShort(dec.created_at) }}</span>
-              </div>
-              <div class="font-medium text-zinc-100 leading-snug">{{ dec.question }}</div>
-              <div v-if="dec.context" class="text-[11px] text-zinc-400 font-mono whitespace-pre-wrap">
-                {{ dec.context }}
-              </div>
-
-              <div v-if="dec.options?.length" class="flex flex-wrap gap-1">
-                <button
-                  v-for="opt in dec.options"
-                  :key="opt"
-                  type="button"
-                  class="px-2 py-0.5 rounded border text-[11px] transition-colors"
-                  :class="
-                    ensureDecisionDraft(dec.id).resolution === opt
-                      ? 'border-amber-500/60 bg-amber-500/20 text-amber-200'
-                      : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-amber-500/40'
-                  "
-                  @click="ensureDecisionDraft(dec.id).resolution = opt"
-                >
-                  {{ opt }}
-                </button>
-              </div>
-
-              <div class="space-y-1.5 pt-0.5">
-                <Input
-                  v-model="ensureDecisionDraft(dec.id).resolution"
-                  :placeholder="t('workspace.bbRulingPlaceholder')"
-                  class="h-7 text-xs bg-zinc-950 border-zinc-800"
-                  @keydown.enter.prevent="resolveDecision(dec)"
-                />
-                <div class="flex items-center gap-1.5">
-                  <Input
-                    v-model="ensureDecisionDraft(dec.id).guardrailKey"
-                    :placeholder="t('workspace.bbPromoteGuardrailPlaceholder')"
-                    class="h-7 text-[11px] font-mono bg-zinc-950 border-zinc-800 flex-1"
-                  />
-                  <Button
-                    size="sm"
-                    class="h-7 px-2.5 text-xs gap-1 shrink-0"
-                    :disabled="resolvingId === dec.id || !ensureDecisionDraft(dec.id).resolution.trim()"
-                    @click="resolveDecision(dec)"
-                  >
-                    <Check class="w-3 h-3" />
-                    <span>{{ t('workspace.bbResolveBtn') }}</span>
-                  </Button>
-                </div>
-              </div>
-            </div>
-
-            <div v-if="showResolvedDecisions && resolvedDecisions.length > 0" class="space-y-1.5 pt-1">
-              <div
-                v-for="rd in resolvedDecisions.slice(0, 5)"
-                :key="rd.id"
-                class="rounded border border-zinc-800/80 bg-zinc-900/40 px-2.5 py-1.5 text-[11px] space-y-0.5"
-              >
-                <div class="text-zinc-400 line-through">{{ rd.question }}</div>
-                <div class="text-emerald-400 font-mono">
-                  {{ rd.resolution }} ({{ rd.resolved_by }})
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Section 2: Action Board (Merged Workspace Tasks) -->
-          <section class="space-y-2 pt-2 border-t border-zinc-800/80">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5">
-                <LayoutGrid class="w-3.5 h-3.5 text-amber-400" />
-                <span class="font-semibold text-zinc-100">{{ t('workspace.bbActionBoardTitle') }}</span>
-                <span
-                  v-if="tasks.length > 0"
-                  class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-zinc-900 border border-zinc-800 text-amber-300"
-                >
-                  {{ openTaskCount }}/{{ tasks.length }}
-                </span>
-              </div>
-            </div>
-
-            <form class="flex items-center gap-1.5" @submit.prevent="createTask">
-              <Input
-                v-model="newTaskTitle"
-                :placeholder="t('workspace.newTaskPlaceholder')"
-                class="h-7 text-xs bg-zinc-900/80 border-zinc-800 flex-1"
-              />
-              <select
-                v-model="newTaskAssignee"
-                class="h-7 w-28 rounded-md border border-zinc-800 bg-zinc-900 px-1.5 text-[11px] text-zinc-200 shrink-0"
-              >
-                <option value="">{{ t('workspace.unassigned') }}</option>
-                <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
-              </select>
-              <Button
-                type="submit"
-                size="sm"
-                class="h-7 px-2.5 text-xs shrink-0"
-                :disabled="creatingTask || !newTaskTitle.trim()"
-              >
-                {{ t('common.add') }}
-              </Button>
-            </form>
-
-            <div v-if="tasks.length === 0" class="text-zinc-500 py-2">
-              {{ t('workspace.noTasks') }}
-            </div>
-            <div v-else class="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
-              <div
-                v-for="tk in tasks"
-                :key="tk.id"
-                class="rounded-md border border-zinc-800 bg-zinc-900/45 p-2 space-y-1.5"
-              >
-                <div class="flex items-start justify-between gap-2">
-                  <span
-                    class="font-medium leading-snug"
-                    :class="tk.status === 'done' ? 'text-zinc-500 line-through' : 'text-zinc-100'"
-                  >
-                    {{ tk.title }}
-                  </span>
-                  <button
-                    type="button"
-                    :title="t('workspace.deleteTaskTitle')"
-                    class="p-0.5 rounded text-zinc-500 hover:text-red-400 shrink-0"
-                    @click="removeTask(tk.id)"
+                    :title="t('common.delete')"
+                    class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition-colors"
+                    @click="removeObjective(group.id)"
                   >
                     <Trash2 class="w-3 h-3" />
                   </button>
                 </div>
-
-                <div class="flex items-center justify-between gap-1.5">
-                  <span class="text-[11px] font-mono text-zinc-400 truncate">
-                    {{
-                      tk.assignee_agent_id
-                        ? `@${agents.find((a) => a.id === tk.assignee_agent_id)?.display_name || agents.find((a) => a.id === tk.assignee_agent_id)?.slug || '-'}`
-                        : t('workspace.unassigned')
-                    }}
-                  </span>
-                  <div class="flex items-center gap-1 shrink-0">
-                    <select
-                      :value="tk.status"
-                      class="h-6 rounded border border-zinc-800 bg-zinc-950 px-1 text-[11px] text-zinc-300"
-                      @change="setTaskStatus(tk.id, ($event.target as HTMLSelectElement).value)"
-                    >
-                      <option value="todo">{{ t('workspace.statusTodo') }}</option>
-                      <option value="in_progress">{{ t('workspace.statusInProgress') }}</option>
-                      <option value="review">{{ t('workspace.statusReview') }}</option>
-                      <option value="done">{{ t('workspace.statusDone') }}</option>
-                    </select>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      class="h-6 px-2 text-[11px] gap-1 border-zinc-800 hover:border-amber-500/40 hover:text-amber-300"
-                      @click="dispatchTask(tk.id)"
-                    >
-                      <Play class="w-2.5 h-2.5 text-amber-400" />
-                      <span>{{ t('workspace.dispatchTask') }}</span>
-                    </Button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </section>
-
-          <!-- Section 3: Cross-Station Deliverables Index -->
-          <section class="space-y-2 pt-2 border-t border-zinc-800/80">
-            <div class="flex items-center justify-between gap-2">
-              <div class="flex items-center gap-1.5">
-                <FolderOpen class="w-3.5 h-3.5 text-amber-400" />
-                <span class="font-semibold text-zinc-100">{{ t('workspace.bbDeliverablesTitle') }}</span>
-                <span
-                  v-if="blackboard.deliverables.length > 0"
-                  class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-zinc-900 border border-zinc-800 text-zinc-300"
-                >
-                  {{ blackboard.deliverables.length }}
-                </span>
-              </div>
-              <Button
-                v-if="agents.length > 0"
-                variant="outline"
-                size="sm"
-                class="h-6 px-2 text-[11px] gap-1 border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
-                @click="addingDeliverable = !addingDeliverable"
-              >
-                <Plus class="w-3 h-3 text-amber-400" />
-                <span>{{ t('workspace.bbRegisterDeliverable') }}</span>
-              </Button>
+              </template>
             </div>
 
-            <div v-if="addingDeliverable" class="rounded-md border border-zinc-800 bg-zinc-900/60 p-2.5 space-y-1.5">
-              <div class="flex items-center gap-1.5">
-                <select
-                  v-model="newDelivAgentId"
-                  class="h-7 w-32 rounded-md border border-zinc-800 bg-zinc-950 px-1.5 text-[11px] text-zinc-200 shrink-0"
-                >
-                  <option v-for="a in agents" :key="a.id" :value="a.id">{{ a.display_name || a.slug }}</option>
-                </select>
-                <Input
-                  v-model="newDelivTitle"
-                  :placeholder="t('workspace.bbDeliverableTitlePlaceholder')"
-                  class="h-7 text-xs bg-zinc-950 border-zinc-800 flex-1"
-                />
-              </div>
-              <div class="flex items-center gap-1.5">
-                <Input
-                  v-model="newDelivPath"
-                  :placeholder="t('workspace.bbDeliverablePathPlaceholder')"
-                  class="h-7 text-xs font-mono bg-zinc-950 border-zinc-800 flex-1"
-                  @keydown.enter.prevent="submitDeliverable"
-                />
-                <Button
-                  size="sm"
-                  class="h-7 px-2.5 text-xs shrink-0"
-                  :disabled="savingDeliverable || !newDelivPath.trim() || !newDelivAgentId"
-                  @click="submitDeliverable"
-                >
-                  {{ t('common.save') }}
-                </Button>
-              </div>
-            </div>
-
-            <div v-if="blackboard.deliverables.length === 0 && !addingDeliverable" class="text-zinc-500 py-1">
-              {{ t('workspace.bbNoDeliverables') }}
-            </div>
-            <div v-else class="space-y-1.5">
+            <!--一级异常直出：阻塞项即使在目标折叠时也直接浮出，输入决定即可解除-->
+            <div v-if="group.blockedSteps.length > 0" class="px-4 pb-2.5 space-y-2">
               <div
-                v-for="item in blackboard.deliverables"
-                :key="item.id"
-                class="rounded-md border border-zinc-800 bg-zinc-900/45 p-2 space-y-1.5"
+                v-for="blk in group.blockedSteps"
+                :key="blk.id"
+                class="rounded border border-amber-500/30 bg-amber-500/[0.05] px-3 py-2 space-y-1.5"
               >
-                <div class="flex items-center justify-between gap-2">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <ProviderGlyph
-                      :provider-id="agents.find((a) => a.id === item.agent_id)?.provider_id || 'codex'"
-                      class="w-3.5 h-3.5 shrink-0"
-                    />
-                    <span class="font-medium text-zinc-100 truncate">{{ item.title }}</span>
+                <div class="flex items-start justify-between gap-2">
+                  <div class="flex items-start gap-1.5 min-w-0">
+                    <AlertTriangle class="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                    <span class="text-xs font-medium text-amber-100 leading-snug break-words">
+                      {{ blk.title }}
+                    </span>
                   </div>
                   <div class="flex items-center gap-1 shrink-0">
-                    <button
-                      type="button"
-                      class="h-6 px-2 rounded border border-zinc-800 bg-zinc-950 hover:border-amber-500/40 text-[11px] text-zinc-300 hover:text-amber-300 inline-flex items-center gap-1"
-                      @click="togglePreviewDeliverable(item)"
+                    <span
+                      v-if="blk.assignee_agent_id"
+                      class="text-[11px] font-mono text-amber-300/85"
                     >
-                      <Eye class="w-3 h-3" />
-                      <span>{{ t('workspace.bbPreviewDeliverable') }}</span>
-                    </button>
+                      @{{ getAgentLabel(blk.assignee_agent_id) }}
+                    </span>
                     <button
                       type="button"
-                      class="h-6 px-2 rounded border border-zinc-800 bg-zinc-950 hover:border-amber-500/40 text-[11px] text-zinc-300 hover:text-amber-300 inline-flex items-center gap-1"
-                      @click="emit('locate-deliverable', item)"
-                    >
-                      <FolderOpen class="w-3 h-3" />
-                      <span>{{ t('workspace.filesTab') }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="p-1 rounded text-zinc-500 hover:text-red-400"
-                      @click="removeDeliverable(item.id)"
+                      :title="t('workspace.deleteTaskTitle')"
+                      class="p-0.5 rounded text-zinc-500 hover:text-red-400"
+                      @click="removeStep(blk.id)"
                     >
                       <Trash2 class="w-3 h-3" />
                     </button>
                   </div>
                 </div>
-                <div class="flex items-center justify-between gap-2 text-[11px] font-mono text-zinc-400">
-                  <span class="text-amber-300/90 shrink-0">@{{ item.agent_name || item.agent_slug }}</span>
-                  <span class="truncate">{{ item.path }}</span>
+
+                <div
+                  v-if="blk.description && blk.description.trim() !== blk.title.trim()"
+                  class="text-[11px] text-zinc-300 leading-relaxed pl-5 whitespace-pre-line"
+                >
+                  {{ blk.description }}
                 </div>
 
-                <!-- Inline Cross-Station File Preview -->
-                <div
-                  v-if="previewDeliverable?.id === item.id"
-                  class="mt-1.5 rounded border border-zinc-800 bg-zinc-950 p-2 max-h-48 overflow-auto font-mono text-[11px] text-zinc-200 whitespace-pre-wrap"
-                >
-                  <span v-if="loadingPreview" class="text-zinc-500">{{ t('workspace.readingFiles') }}</span>
-                  <span v-else-if="previewBinary" class="text-zinc-500">
-                    {{ t('workspace.binaryFileNotice', { size: '' }) }}
-                  </span>
-                  <template v-else>{{ previewText }}</template>
+                <div class="pl-5 flex items-center gap-1.5 pt-0.5">
+                  <input
+                    v-model="blockerDrafts[blk.id]"
+                    type="text"
+                    :placeholder="t('workspace.bbUnblockPlaceholder')"
+                    class="flex-1 h-7 px-2.5 rounded bg-zinc-950/90 border border-zinc-800 focus:border-amber-500/50 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                    @keydown.enter.prevent="submitUnblock(blk)"
+                  />
+                  <button
+                    type="button"
+                    class="h-7 px-2.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-medium text-[11px] transition-colors shrink-0"
+                    :disabled="resolvingTaskId === blk.id || !(blockerDrafts[blk.id] || '').trim()"
+                    @click="submitUnblock(blk)"
+                  >
+                    {{ t('workspace.bbUnblockBtn') }}
+                  </button>
                 </div>
               </div>
             </div>
-          </section>
+
+            <!--二级展开区：该目标下的具体步骤（正在做 / 待办 / 已完成）与添加入口-->
+            <div v-if="expandedIds.has(group.id)" class="pl-9 pr-4 pb-2.5 space-y-0.5">
+              <div
+                v-for="step in group.visibleSteps"
+                :key="step.id"
+                class="group/step flex items-center gap-2 py-1 px-1.5 rounded hover:bg-zinc-900/60 transition-colors"
+              >
+                <button
+                  type="button"
+                  class="shrink-0 flex items-center justify-center"
+                  @click="toggleStepDone(step)"
+                >
+                  <span
+                    v-if="step.status === 'done'"
+                    class="w-3.5 h-3.5 rounded-full bg-emerald-500/20 border border-emerald-500/60 text-emerald-400 inline-flex items-center justify-center"
+                  >
+                    <Check class="w-2.5 h-2.5" />
+                  </span>
+                  <span
+                    v-else-if="step.status === 'in_progress'"
+                    class="w-3.5 h-3.5 rounded-full border border-amber-400/80 inline-flex items-center justify-center"
+                  >
+                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                  </span>
+                  <span
+                    v-else
+                    class="w-3.5 h-3.5 rounded-full border border-zinc-600 group-hover/step:border-zinc-400 transition-colors"
+                  />
+                </button>
+
+                <span
+                  class="text-xs flex-1 min-w-0 truncate"
+                  :class="
+                    step.status === 'done'
+                      ? 'text-zinc-500 line-through'
+                      : step.status === 'in_progress'
+                        ? 'text-zinc-100'
+                        : 'text-zinc-300'
+                  "
+                >
+                  {{ step.title }}
+                </span>
+
+                <span
+                  v-if="step.status === 'in_progress'"
+                  class="text-[10px] text-amber-300/90 shrink-0"
+                >
+                  {{ t('workspace.statusInProgress') }}
+                </span>
+
+                <select
+                  v-if="agents.length > 0"
+                  :value="step.assignee_agent_id || ''"
+                  class="appearance-none bg-transparent text-[11px] font-mono focus:outline-none cursor-pointer text-right max-w-[120px] truncate transition-opacity"
+                  :class="
+                    step.assignee_agent_id
+                      ? step.status === 'in_progress'
+                        ? 'text-amber-300'
+                        : 'text-zinc-400 hover:text-zinc-200'
+                      : 'opacity-0 group-hover/step:opacity-100 text-zinc-500 hover:text-zinc-300'
+                  "
+                  @change="updateStepAssignee(step, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="" class="bg-zinc-950 text-zinc-400">
+                    @{{ t('workspace.bbAssignShort') }}
+                  </option>
+                  <option
+                    v-for="ag in agents"
+                    :key="ag.id"
+                    :value="ag.id"
+                    class="bg-zinc-950 text-zinc-200"
+                  >
+                    @{{ ag.display_name || ag.slug }}
+                  </option>
+                </select>
+
+                <div class="opacity-0 group-hover/step:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                  <button
+                    v-if="step.status !== 'done' && step.status !== 'in_progress'"
+                    type="button"
+                    :title="t('workspace.dispatchTask')"
+                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors"
+                    :disabled="dispatchingStepId === step.id"
+                    @click="dispatchStep(step)"
+                  >
+                    <Play class="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    :title="t('workspace.deleteTaskTitle')"
+                    class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition-colors"
+                    @click="removeStep(step.id)"
+                  >
+                    <Trash2 class="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+
+              <!--无边框单行添加步骤-->
+              <div class="flex items-center gap-2 py-1 px-1.5">
+                <Plus class="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                <input
+                  v-model="stepDrafts[group.id]"
+                  type="text"
+                  :placeholder="t('workspace.bbAddStepPlaceholder')"
+                  class="flex-1 bg-transparent text-xs text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+                  @keydown.enter.prevent="submitNewStep(group.id)"
+                />
+                <select
+                  v-if="(stepDrafts[group.id] || '').trim() && agents.length > 0"
+                  v-model="stepAssignees[group.id]"
+                  class="appearance-none bg-transparent text-[11px] font-mono text-zinc-400 hover:text-amber-300 focus:outline-none cursor-pointer max-w-[116px] truncate"
+                >
+                  <option value="" class="bg-zinc-950 text-zinc-400">
+                    @{{ t('workspace.bbAssignShort') }}
+                  </option>
+                  <option
+                    v-for="ag in agents"
+                    :key="ag.id"
+                    :value="ag.id"
+                    class="bg-zinc-950 text-zinc-200"
+                  >
+                    @{{ ag.display_name || ag.slug }}
+                  </option>
+                </select>
+                <button
+                  v-if="(stepDrafts[group.id] || '').trim()"
+                  type="button"
+                  class="text-[11px] text-amber-400 hover:text-amber-300 font-medium px-1.5 py-0.5 shrink-0"
+                  :disabled="creatingStepFor === group.id"
+                  @click="submitNewStep(group.id)"
+                >
+                  {{ t('common.add') }}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
+
+        <!--三级收纳：已完成目标默认折叠成一行-->
+        <div v-if="completedObjectives.length > 0" class="border-t border-zinc-800/55 mt-auto">
+          <button
+            type="button"
+            class="w-full px-4 py-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300 flex items-center gap-1.5 transition-colors"
+            @click="showCompletedObjectives = !showCompletedObjectives"
+          >
+            <ChevronDown v-if="showCompletedObjectives" class="w-3 h-3" />
+            <ChevronRight v-else class="w-3 h-3" />
+            <span>{{ t('workspace.bbCompletedObjectivesFold', { count: completedObjectives.length }) }}</span>
+          </button>
+
+          <div v-if="showCompletedObjectives" class="px-4 pb-2.5 space-y-1">
+            <div
+              v-for="doneObj in completedObjectives"
+              :key="doneObj.id"
+              class="group/done flex items-center justify-between gap-2 py-1 px-1.5 rounded hover:bg-zinc-900/45"
+            >
+              <div class="flex items-center gap-2 min-w-0">
+                <Check class="w-3.5 h-3.5 text-emerald-500/70 shrink-0" />
+                <span class="text-xs text-zinc-500 line-through truncate">{{ doneObj.title }}</span>
+              </div>
+              <div class="opacity-0 group-hover/done:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                <button
+                  type="button"
+                  :title="t('workspace.bbReopenObjectiveTitle')"
+                  class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800"
+                  @click="setObjectiveStatus(doneObj.id, 'active')"
+                >
+                  <RotateCcw class="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  :title="t('common.delete')"
+                  class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800"
+                  @click="removeObjective(doneObj.id)"
+                >
+                  <Trash2 class="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!--视图二：规则（与任务及阻塞完全隔离的纯净文档视图）-->
+      <div v-else class="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <!--三级历史回滚面板（仅点击顶栏历史图标时滑出）-->
+        <div
+          v-if="historyOpen && rulesMode === 'read'"
+          class="px-4 py-2 border-b border-zinc-800/70 bg-zinc-900/40 max-h-36 overflow-y-auto divide-y divide-zinc-800/50 shrink-0"
+        >
+          <div v-if="blackboard.history.length === 0" class="text-zinc-500 py-1">
+            {{ t('workspace.bbNoHistory') }}
+          </div>
+          <div
+            v-for="h in blackboard.history"
+            :key="h.version"
+            class="py-1.5 flex items-center justify-between gap-2"
+          >
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="font-mono text-[11px] text-amber-300 shrink-0">v{{ h.version }}</span>
+              <span class="text-[11px] font-mono text-zinc-500 shrink-0">{{ formatTimeShort(h.updated_at) }}</span>
+              <span class="text-zinc-400 truncate">{{ h.summary || h.updated_by }}</span>
+            </div>
+            <button
+              type="button"
+              class="px-2 py-0.5 rounded border border-zinc-800 hover:border-amber-500/40 text-[11px] text-zinc-300 hover:text-amber-300 transition-colors shrink-0"
+              :disabled="rollingBackVersion !== null"
+              @click="rollbackToVersion(h.version)"
+            >
+              {{ t('workspace.bbRollbackBtn') }}
+            </button>
+          </div>
+        </div>
+
+        <div v-if="rulesMode === 'read'" class="flex-1 overflow-y-auto px-5 py-4">
+          <div
+            v-if="!effectiveRulesMarkdown"
+            class="py-14 flex flex-col items-center justify-center gap-2.5 text-zinc-500"
+          >
+            <span>{{ t('workspace.bbEmptyRules') }}</span>
+            <button
+              type="button"
+              class="px-3 py-1 rounded border border-zinc-800 bg-zinc-900/80 hover:border-amber-500/40 text-xs text-zinc-300 hover:text-amber-300 transition-colors"
+              @click="enterEditRules"
+            >
+              {{ t('workspace.bbEditRulesBtn') }}
+            </button>
+          </div>
+          <ChatMarkdown
+            v-else
+            :content="effectiveRulesMarkdown"
+            :interactive-checkboxes="true"
+            @toggle-checkbox="onToggleRulesCheckbox"
+          />
+        </div>
+
+        <textarea
+          v-else
+          ref="rulesTextareaRef"
+          v-model="rulesDraft"
+          :placeholder="t('workspace.bbRulesPlaceholder')"
+          class="flex-1 w-full px-5 py-4 bg-transparent font-mono text-xs leading-relaxed text-zinc-200 placeholder:text-zinc-600 focus:outline-none resize-none min-h-[300px]"
+          @keydown.meta.s.prevent="saveRules"
+          @keydown.ctrl.s.prevent="saveRules"
+          @keydown.meta.enter.prevent="saveRules"
+          @keydown.ctrl.enter.prevent="saveRules"
+        />
       </div>
     </DialogContent>
   </Dialog>
