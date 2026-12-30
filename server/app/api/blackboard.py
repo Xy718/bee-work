@@ -72,6 +72,12 @@ class CreateObjectiveRequest(BaseModel):
     title: str = Field(min_length=1, max_length=256)
     description: str = Field(default="")
     progress: int = Field(default=0, ge=0, le=100)
+    lead_agent_id: str | None = None
+    auto_dispatch: bool = False
+
+
+class KickoffObjectiveRequest(BaseModel):
+    lead_agent_id: str | None = None
 
 
 class UpdateObjectiveRequest(BaseModel):
@@ -491,12 +497,33 @@ async def list_objectives(
 async def create_objective(
     workspace_id: str,
     payload: CreateObjectiveRequest,
-    _ctx: AuthContext = Depends(require_auth),
+    ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
+    ws = (
+        await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+
+    clean_title = payload.title.strip()
+    lead_id = payload.lead_agent_id or None
+    if "@" in clean_title and not lead_id:
+        agents = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace_id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        clean_title, lead_id = _extract_inline_assignee(agents, clean_title)
+
     obj = WorkspaceObjective(
         workspace_id=workspace_id,
-        title=payload.title.strip(),
+        title=clean_title,
         description=payload.description.strip(),
         progress=payload.progress,
     )
@@ -505,8 +532,60 @@ async def create_objective(
     await db.refresh(obj)
     serialized = _serialize_objective(obj)
     await event_bus.publish("objective.updated", {"action": "created", "objective": serialized}, workspace_id=workspace_id)
-    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+
+    if payload.auto_dispatch:
+        await orchestrator.kickoff_objective(
+            db=db,
+            workspace=ws,
+            objective=obj,
+            lead_agent_id=lead_id,
+            sender_name=ctx.display_name or ctx.username,
+            sender_id=ctx.user_id,
+        )
+    else:
+        await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return serialized
+
+
+@router.post("/workspaces/{workspace_id}/objectives/{objective_id}/kickoff")
+async def kickoff_existing_objective(
+    workspace_id: str,
+    objective_id: str,
+    payload: KickoffObjectiveRequest | None = Body(default=None),
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    ws = (
+        await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    obj = (
+        await db.execute(
+            select(WorkspaceObjective).where(
+                WorkspaceObjective.id == objective_id,
+                WorkspaceObjective.workspace_id == workspace_id,
+                WorkspaceObjective.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if not ws or not obj:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Objective or workspace not found")
+    if obj.status == "done":
+        obj.status = "active"
+        await db.commit()
+        await event_bus.publish(
+            "objective.updated",
+            {"action": "reopened", "objective": _serialize_objective(obj)},
+            workspace_id=workspace_id,
+        )
+    dispatched = await orchestrator.kickoff_objective(
+        db=db,
+        workspace=ws,
+        objective=obj,
+        lead_agent_id=payload.lead_agent_id if payload else None,
+        sender_name=ctx.display_name or ctx.username,
+        sender_id=ctx.user_id,
+    )
+    return {"ok": True, "dispatched": dispatched}
 
 
 @router.patch("/workspaces/{workspace_id}/objectives/{objective_id}")

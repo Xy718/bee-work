@@ -16,6 +16,7 @@ import {
 } from 'lucide-vue-next'
 import { api, extractApiError } from '@/services/api'
 import ChatMarkdown from '@/components/ChatMarkdown.vue'
+import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import type { WorkspaceAgentItem } from '@/components/hex3d/HexWorkspace3D.vue'
 import { toggleMarkdownCheckboxAt } from '@/lib/markdown'
 import {
@@ -93,17 +94,24 @@ interface EnrichedObjectiveGroup {
   blockedSteps: BlackboardTaskItem[]
   visibleSteps: BlackboardTaskItem[]
   inProgressSteps: BlackboardTaskItem[]
+  todoSteps: BlackboardTaskItem[]
+  doneSteps: BlackboardTaskItem[]
   doneCount: number
   totalCount: number
+  progressPct: number
 }
+
+type StatusFilter = 'all' | 'blocked' | 'in_progress' | 'todo' | 'done'
 
 const UNCLASSIFIED_KEY = '__unclassified__'
 
 const props = defineProps<{
   open: boolean
   workspaceId: string
+  workspaceName?: string
   blackboard: BlackboardFullState
   agents: WorkspaceAgentItem[]
+  seatedAgentIds: Set<string>
   objectives: BlackboardObjectiveItem[]
   tasks: BlackboardTaskItem[]
 }>()
@@ -118,14 +126,16 @@ const emit = defineEmits<{
 const { t } = useI18n()
 
 const activeTab = ref<'progress' | 'rules'>('progress')
+const statusFilter = ref<StatusFilter>('all')
 const errorMsg = ref('')
 
 //进展视图状态
 const expandedIds = ref<Set<string>>(new Set())
-const addingObjective = ref(false)
 const newObjectiveTitle = ref('')
+const selectedLeadId = ref('')
 const newObjectiveInputRef = ref<HTMLInputElement | null>(null)
 const creatingObjective = ref(false)
+const launchingObjectiveId = ref('')
 
 const editingObjectiveId = ref<string | null>(null)
 const editObjectiveTitle = ref('')
@@ -155,10 +165,73 @@ const agentMap = computed(() => {
   return map
 })
 
+const seatedAgents = computed(() =>
+  props.agents.filter((a) => props.seatedAgentIds.has(a.id)),
+)
+
+const seatedOnlineCount = computed(() =>
+  seatedAgents.value.filter((a) => a.device_online !== false && a.runtime_state !== 'offline').length,
+)
+
+const orderedRosterAgents = computed(() => {
+  return [...props.agents].sort((a, b) => {
+    const aSeated = props.seatedAgentIds.has(a.id) ? 1 : 0
+    const bSeated = props.seatedAgentIds.has(b.id) ? 1 : 0
+    if (bSeated !== aSeated) return bSeated - aSeated
+    const aCoord = a.is_coordinator ? 1 : 0
+    const bCoord = b.is_coordinator ? 1 : 0
+    return bCoord - aCoord
+  })
+})
+
+const liveBusyAgents = computed(() =>
+  props.agents.filter(
+    (a) =>
+      a.runtime_state === 'thinking' ||
+      a.runtime_state === 'tool_running' ||
+      a.runtime_state === 'replying',
+  ),
+)
+
 function getAgentLabel(agentId: string | null | undefined): string {
   if (!agentId) return ''
   const ag = agentMap.value.get(agentId)
   return ag ? ag.display_name || ag.slug : ''
+}
+
+function formatWorkerState(ag: WorkspaceAgentItem): string {
+  if (ag.device_online === false || ag.runtime_state === 'offline') return t('common.offline')
+  if (ag.runtime_state === 'thinking') return t('workspace.stateThinking')
+  if (ag.runtime_state === 'tool_running') return t('workspace.stateToolRunning')
+  if (ag.runtime_state === 'replying') return t('workspace.stateReplying')
+  if (ag.runtime_state === 'error') return t('common.error')
+  return t('common.idle')
+}
+
+function workerStatusDotClass(ag: WorkspaceAgentItem): string {
+  if (ag.device_online === false || ag.runtime_state === 'offline') return 'bg-zinc-600'
+  if (
+    ag.runtime_state === 'thinking' ||
+    ag.runtime_state === 'tool_running' ||
+    ag.runtime_state === 'replying'
+  ) {
+    return 'bg-amber-400 animate-pulse'
+  }
+  if (ag.runtime_state === 'error') return 'bg-red-500'
+  return 'bg-emerald-400'
+}
+
+function workerStatusTextClass(ag: WorkspaceAgentItem): string {
+  if (ag.device_online === false || ag.runtime_state === 'offline') return 'text-zinc-500'
+  if (
+    ag.runtime_state === 'thinking' ||
+    ag.runtime_state === 'tool_running' ||
+    ag.runtime_state === 'replying'
+  ) {
+    return 'text-amber-300'
+  }
+  if (ag.runtime_state === 'error') return 'text-red-400'
+  return 'text-zinc-300'
 }
 
 const activeObjectivesRaw = computed(() =>
@@ -169,7 +242,7 @@ const completedObjectives = computed(() =>
   props.objectives.filter((o) => o.status === 'done'),
 )
 
-function buildStepBuckets(items: BlackboardTaskItem[]) {
+function buildStepBuckets(items: BlackboardTaskItem[], fallbackPct = 0) {
   const blockedSteps: BlackboardTaskItem[] = []
   const inProgressSteps: BlackboardTaskItem[] = []
   const todoSteps: BlackboardTaskItem[] = []
@@ -187,12 +260,18 @@ function buildStepBuckets(items: BlackboardTaskItem[]) {
     }
   }
 
+  const totalCount = items.length
+  const progressPct = totalCount > 0 ? Math.round((doneSteps.length * 100) / totalCount) : fallbackPct
+
   return {
     blockedSteps,
     inProgressSteps,
+    todoSteps,
+    doneSteps,
     visibleSteps: [...inProgressSteps, ...todoSteps, ...doneSteps],
     doneCount: doneSteps.length,
-    totalCount: items.length,
+    totalCount,
+    progressPct,
   }
 }
 
@@ -212,7 +291,7 @@ const activeObjectiveGroups = computed<EnrichedObjectiveGroup[]>(() => {
   }
 
   const groups: EnrichedObjectiveGroup[] = activeObjectivesRaw.value.map((obj) => {
-    const buckets = buildStepBuckets(byObj.get(obj.id) || [])
+    const buckets = buildStepBuckets(byObj.get(obj.id) || [], obj.progress || 0)
     return {
       id: obj.id,
       title: obj.title,
@@ -234,9 +313,71 @@ const activeObjectiveGroups = computed<EnrichedObjectiveGroup[]>(() => {
   return groups
 })
 
+//顶部四态态势计数：阻塞 / 进行中 / 待办 / 已完成
 const totalBlockedCount = computed(() =>
   props.tasks.filter((tk) => tk.status === 'blocked').length,
 )
+
+const totalInProgressCount = computed(() => {
+  const stepRunning = props.tasks.filter((tk) => tk.status === 'in_progress').length
+  return Math.max(stepRunning, liveBusyAgents.value.length)
+})
+
+const totalTodoCount = computed(() => {
+  const todoSteps = props.tasks.filter((tk) => tk.status === 'todo' || tk.status === 'review').length
+  const unstartedObjs = activeObjectiveGroups.value.filter((g) => !g.isSynthetic && g.totalCount === 0).length
+  return todoSteps + unstartedObjs
+})
+
+const totalDoneCount = computed(() => {
+  const doneSteps = props.tasks.filter((tk) => tk.status === 'done').length
+  return doneSteps + completedObjectives.value.length
+})
+
+const telemetryMetrics = computed(() => [
+  {
+    key: 'blocked' as StatusFilter,
+    label: t('workspace.statusBlocked'),
+    count: totalBlockedCount.value,
+    numClass: totalBlockedCount.value > 0 ? 'text-amber-400' : 'text-zinc-600',
+  },
+  {
+    key: 'in_progress' as StatusFilter,
+    label: t('workspace.statusInProgress'),
+    count: totalInProgressCount.value,
+    numClass: totalInProgressCount.value > 0 ? 'text-amber-200' : 'text-zinc-600',
+  },
+  {
+    key: 'todo' as StatusFilter,
+    label: t('workspace.statusTodo'),
+    count: totalTodoCount.value,
+    numClass: totalTodoCount.value > 0 ? 'text-zinc-100' : 'text-zinc-600',
+  },
+  {
+    key: 'done' as StatusFilter,
+    label: t('workspace.statusDone'),
+    count: totalDoneCount.value,
+    numClass: totalDoneCount.value > 0 ? 'text-emerald-400' : 'text-zinc-600',
+  },
+])
+
+const filteredObjectiveGroups = computed(() => {
+  if (statusFilter.value === 'all') return activeObjectiveGroups.value
+  return activeObjectiveGroups.value.filter((g) => {
+    if (statusFilter.value === 'blocked') return g.blockedSteps.length > 0
+    if (statusFilter.value === 'in_progress') return g.inProgressSteps.length > 0
+    if (statusFilter.value === 'todo') return g.todoSteps.length > 0 || g.totalCount === 0
+    if (statusFilter.value === 'done') return g.doneSteps.length > 0
+    return true
+  })
+})
+
+function toggleStatusFilter(next: StatusFilter) {
+  statusFilter.value = statusFilter.value === next ? 'all' : next
+  if (statusFilter.value === 'done' && completedObjectives.value.length > 0) {
+    showCompletedObjectives.value = true
+  }
+}
 
 //兼容合并旧版guardrails字段，保存时统一收敛至纯Markdown规则正文
 const effectiveRulesMarkdown = computed(() => {
@@ -255,6 +396,7 @@ watch(
   (isOpen) => {
     if (!isOpen) return
     errorMsg.value = ''
+    statusFilter.value = 'all'
     rulesMode.value = 'read'
     historyOpen.value = false
     editingObjectiveId.value = null
@@ -275,9 +417,8 @@ function toggleExpand(groupId: string) {
   expandedIds.value = next
 }
 
-function openNewObjectiveInput() {
-  activeTab.value = 'progress'
-  addingObjective.value = true
+function pickWorkerForObjective(ag: WorkspaceAgentItem) {
+  selectedLeadId.value = selectedLeadId.value === ag.id ? '' : ag.id
   nextTick(() => {
     newObjectiveInputRef.value?.focus()
   })
@@ -300,7 +441,7 @@ function groupDotClass(group: EnrichedObjectiveGroup): string {
     return 'bg-amber-400 animate-pulse shadow-[0_0_8px_rgba(251,191,36,0.75)]'
   }
   if (group.inProgressSteps.length > 0) {
-    return 'bg-amber-300'
+    return 'bg-amber-300 animate-pulse'
   }
   if (group.totalCount > 0 && group.doneCount === group.totalCount) {
     return 'bg-emerald-400'
@@ -308,25 +449,50 @@ function groupDotClass(group: EnrichedObjectiveGroup): string {
   return 'bg-zinc-600'
 }
 
-async function submitNewObjective() {
+async function submitNewObjective(autoDispatch: boolean) {
   const title = newObjectiveTitle.value.trim()
   if (!title || creatingObjective.value) return
   creatingObjective.value = true
   errorMsg.value = ''
   try {
-    const { data } = await api.post(`/workspaces/${props.workspaceId}/objectives`, { title })
+    const { data } = await api.post(`/workspaces/${props.workspaceId}/objectives`, {
+      title,
+      lead_agent_id: selectedLeadId.value || null,
+      auto_dispatch: autoDispatch,
+    })
     newObjectiveTitle.value = ''
-    addingObjective.value = false
+    statusFilter.value = 'all'
     if (data?.id) {
       const next = new Set(expandedIds.value)
       next.add(data.id)
       expandedIds.value = next
     }
     emit('objectives-changed')
+    emit('tasks-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('common.requestFailed'))
   } finally {
     creatingObjective.value = false
+  }
+}
+
+async function kickoffObjective(objectiveId: string) {
+  if (launchingObjectiveId.value) return
+  launchingObjectiveId.value = objectiveId
+  errorMsg.value = ''
+  try {
+    await api.post(`/workspaces/${props.workspaceId}/objectives/${objectiveId}/kickoff`, {
+      lead_agent_id: selectedLeadId.value || null,
+    })
+    const next = new Set(expandedIds.value)
+    next.add(objectiveId)
+    expandedIds.value = next
+    emit('objectives-changed')
+    emit('tasks-changed')
+  } catch (err: unknown) {
+    errorMsg.value = extractApiError(err, t('common.requestFailed'))
+  } finally {
+    launchingObjectiveId.value = ''
   }
 }
 
@@ -540,60 +706,71 @@ function formatTimeShort(iso?: string | null): string {
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
     <DialogContent
-      class="sm:max-w-[560px] w-[calc(100vw-24px)] max-h-[80vh] p-0 gap-0 overflow-hidden bg-[#0c0c0e] border border-zinc-800/90 shadow-[0_24px_64px_rgba(0,0,0,0.85)] focus:outline-none focus-visible:outline-none focus-visible:ring-0 flex flex-col text-xs"
+      class="sm:max-w-[740px] w-[calc(100vw-28px)] h-[540px] max-h-[calc(100vh-40px)] p-0 gap-0 rounded-[5px] overflow-hidden bg-[#0b0b0d] border border-zinc-800/85 shadow-[0_28px_80px_rgba(0,0,0,0.88)] focus:outline-none focus-visible:outline-none focus-visible:ring-0 flex flex-col text-xs"
     >
-      <!--顶栏：仅保留黑板标题、进展/规则双视图切换与当前视图低频动作-->
-      <div class="h-11 px-4 pr-11 border-b border-zinc-800/80 flex items-center justify-between gap-3 shrink-0">
-        <div class="flex items-center gap-2.5 min-w-0">
-          <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-          <DialogTitle class="text-[13px] font-semibold text-zinc-100 shrink-0">
-            {{ t('workspace.blackboard') }}
-          </DialogTitle>
+      <!--全境封锁风1px顶部琥珀扫描细线-->
+      <div class="h-px w-full bg-gradient-to-r from-amber-400/80 via-amber-500/25 to-transparent shrink-0" />
 
-          <div class="inline-flex items-center rounded bg-zinc-900/90 p-0.5 border border-zinc-800/80">
+      <!--固定48px战术顶栏：标题 + 下划线激光页签 + 当前视图状态/低频操作-->
+      <div class="h-12 px-5 pr-12 border-b border-zinc-800/80 bg-[#0e0e11] flex items-center justify-between gap-4 shrink-0">
+        <div class="flex items-center h-full min-w-0">
+          <div class="flex items-center gap-2.5 min-w-0">
+            <span class="w-1.5 h-1.5 bg-amber-400 rotate-45 shadow-[0_0_8px_rgba(251,191,36,0.75)] shrink-0" />
+            <DialogTitle class="text-sm font-semibold tracking-wide text-zinc-100 shrink-0">
+              {{ t('workspace.blackboard') }}
+            </DialogTitle>
+            <span
+              v-if="workspaceName"
+              class="hidden sm:inline-block text-[11px] font-mono text-zinc-500 truncate max-w-[180px]"
+            >
+              / {{ workspaceName }}
+            </span>
+          </div>
+
+          <nav class="flex items-center h-full gap-6 ml-6">
             <button
               type="button"
-              class="px-2.5 py-0.5 rounded-[3px] text-xs transition-colors inline-flex items-center gap-1.5"
+              class="h-full inline-flex items-center gap-1.5 border-b-2 text-[13px] transition-colors cursor-pointer"
               :class="
                 activeTab === 'progress'
-                  ? 'bg-zinc-800 text-zinc-100 font-medium'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'border-amber-400 text-zinc-100 font-medium'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-200'
               "
               @click="activeTab = 'progress'"
             >
               <span>{{ t('workspace.bbTabProgress') }}</span>
               <span
                 v-if="totalBlockedCount > 0"
-                class="px-1 rounded text-[10px] font-mono bg-amber-500/20 text-amber-300"
+                class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-amber-500/20 text-amber-300 leading-none"
               >
                 {{ totalBlockedCount }}
               </span>
             </button>
+
             <button
               type="button"
-              class="px-2.5 py-0.5 rounded-[3px] text-xs transition-colors"
+              class="h-full inline-flex items-center gap-1.5 border-b-2 text-[13px] transition-colors cursor-pointer"
               :class="
                 activeTab === 'rules'
-                  ? 'bg-zinc-800 text-zinc-100 font-medium'
-                  : 'text-zinc-400 hover:text-zinc-200'
+                  ? 'border-amber-400 text-zinc-100 font-medium'
+                  : 'border-transparent text-zinc-500 hover:text-zinc-200'
               "
               @click="activeTab = 'rules'"
             >
-              {{ t('workspace.bbTabRules') }}
+              <span>{{ t('workspace.bbTabRules') }}</span>
             </button>
-          </div>
+          </nav>
         </div>
 
-        <div class="flex items-center gap-1 shrink-0">
+        <div class="flex items-center gap-1.5 shrink-0">
           <template v-if="activeTab === 'progress'">
-            <button
-              type="button"
-              class="h-6 px-2 rounded text-xs text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 inline-flex items-center gap-1 transition-colors"
-              @click="openNewObjectiveInput"
-            >
-              <Plus class="w-3.5 h-3.5" />
-              <span>{{ t('workspace.bbNewObjectiveBtn') }}</span>
-            </button>
+            <span class="inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-400">
+              <span
+                class="w-1.5 h-1.5 rounded-full"
+                :class="seatedOnlineCount > 0 ? 'bg-emerald-400' : 'bg-zinc-600'"
+              />
+              {{ t('workspace.roundtableSeatedBadge', { seated: seatedAgents.length, total: agents.length }) }}
+            </span>
           </template>
 
           <template v-else>
@@ -602,11 +779,11 @@ function formatTimeShort(iso?: string | null): string {
                 v-if="blackboard.history.length > 0"
                 type="button"
                 :title="t('workspace.bbHistoryTitle')"
-                class="p-1.5 rounded transition-colors"
+                class="h-7 w-7 rounded-[4px] border border-zinc-800 bg-zinc-900/80 inline-flex items-center justify-center transition-colors cursor-pointer"
                 :class="
                   historyOpen
-                    ? 'bg-zinc-800 text-amber-300'
-                    : 'text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900'
+                    ? 'border-amber-500/45 text-amber-300'
+                    : 'text-zinc-400 hover:text-zinc-100 hover:border-zinc-700'
                 "
                 @click="historyOpen = !historyOpen"
               >
@@ -614,7 +791,7 @@ function formatTimeShort(iso?: string | null): string {
               </button>
               <button
                 type="button"
-                class="h-6 px-2.5 rounded text-xs text-zinc-300 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
+                class="h-7 px-3 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-amber-500/45 text-xs text-zinc-200 hover:text-amber-300 transition-colors cursor-pointer"
                 @click="enterEditRules"
               >
                 {{ t('workspace.bbEditRulesBtn') }}
@@ -623,14 +800,14 @@ function formatTimeShort(iso?: string | null): string {
             <template v-else>
               <button
                 type="button"
-                class="h-6 px-2 rounded text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
+                class="h-7 px-2.5 rounded-[4px] border border-zinc-800 bg-zinc-900 hover:border-zinc-700 text-xs text-zinc-300 hover:text-zinc-100 transition-colors cursor-pointer"
                 @click="rulesMode = 'read'"
               >
                 {{ t('common.cancel') }}
               </button>
               <button
                 type="button"
-                class="h-6 px-2.5 rounded text-xs bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-medium transition-colors"
+                class="h-7 px-3 rounded-[4px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
                 :disabled="savingRules"
                 @click="saveRules"
               >
@@ -641,400 +818,586 @@ function formatTimeShort(iso?: string | null): string {
         </div>
       </div>
 
-      <!--错误提示条（仅异常时显示）-->
+      <!--错误提示条-->
       <div
         v-if="errorMsg"
-        class="px-4 py-1.5 border-b border-red-500/35 bg-red-950/30 text-red-300 text-[11px] flex items-center justify-between gap-2 shrink-0"
+        class="px-5 py-1.5 border-b border-red-500/35 bg-red-950/30 text-red-300 text-[11px] flex items-center justify-between gap-2 shrink-0"
       >
         <span>{{ errorMsg }}</span>
-        <button type="button" class="text-red-300 hover:text-red-100" @click="errorMsg = ''">
+        <button type="button" class="text-red-300 hover:text-red-100 cursor-pointer" @click="errorMsg = ''">
           <X class="w-3.5 h-3.5" />
         </button>
       </div>
 
-      <!--视图一：进展（多目标并行清单，一级只透出目标与阻塞，子步骤按需展开）-->
-      <div v-if="activeTab === 'progress'" class="flex-1 min-h-0 overflow-y-auto flex flex-col">
-        <!--新建目标单行输入-->
-        <div
-          v-if="addingObjective || activeObjectiveGroups.length === 0"
-          class="px-4 py-2.5 border-b border-zinc-800/60 flex items-center gap-2.5"
-        >
-          <span class="w-2 h-2 rounded-full border border-amber-400/70 shrink-0" />
-          <input
-            ref="newObjectiveInputRef"
-            v-model="newObjectiveTitle"
-            type="text"
-            :placeholder="t('workspace.bbNewObjectivePlaceholder')"
-            class="flex-1 bg-transparent text-[13px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-            @keydown.enter.prevent="submitNewObjective"
-            @keydown.esc.prevent="addingObjective = false"
-          />
+      <!--视图一：进展（固定三段式：顶部四态态势条 + 中部目标与在席工蜂区 + 底部下达推进指令栏）-->
+      <div v-if="activeTab === 'progress'" class="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <!--第一段：扁平四态态势栏（点击任意状态可过滤）-->
+        <div class="grid grid-cols-4 border-b border-zinc-800/75 bg-zinc-950/80 divide-x divide-zinc-800/60 shrink-0">
           <button
-            v-if="newObjectiveTitle.trim()"
+            v-for="metric in telemetryMetrics"
+            :key="metric.key"
             type="button"
-            class="h-6 px-2.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-medium text-[11px] transition-colors shrink-0"
-            :disabled="creatingObjective"
-            @click="submitNewObjective"
+            class="px-4 py-2.5 flex items-center justify-between transition-colors cursor-pointer relative hover:bg-zinc-900/50"
+            :class="statusFilter === metric.key ? 'bg-zinc-900/80' : ''"
+            @click="toggleStatusFilter(metric.key)"
           >
-            {{ t('common.create') }}
+            <span
+              class="text-xs"
+              :class="statusFilter === metric.key ? 'text-amber-300 font-medium' : 'text-zinc-400'"
+            >
+              {{ metric.label }}
+            </span>
+            <span class="font-mono text-lg font-semibold tabular-nums leading-none" :class="metric.numClass">
+              {{ metric.count }}
+            </span>
+            <span
+              v-if="statusFilter === metric.key"
+              class="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-400"
+            />
           </button>
         </div>
 
-        <!--活跃目标列表-->
-        <div v-if="activeObjectiveGroups.length > 0" class="divide-y divide-zinc-800/55">
-          <div v-for="group in activeObjectiveGroups" :key="group.id" class="group/obj">
-            <!--一级目标行-->
+        <!--第二段：可滚动目标与在席工蜂主舞台-->
+        <div class="flex-1 min-h-0 overflow-y-auto flex flex-col">
+          <!--实时运行中工蜂脉冲带（工蜂在对话或终端活跃执行时同步透出）-->
+          <div
+            v-if="liveBusyAgents.length > 0"
+            class="px-5 py-2 border-b border-amber-500/20 bg-amber-500/[0.04] flex items-center gap-3 flex-wrap shrink-0"
+          >
             <div
-              class="px-4 py-2.5 flex items-center gap-2.5 hover:bg-zinc-900/45 transition-colors cursor-pointer select-none"
-              @click="toggleExpand(group.id)"
+              v-for="busy in liveBusyAgents"
+              :key="busy.id"
+              class="inline-flex items-center gap-1.5 text-[11px] font-mono text-amber-200"
             >
-              <ChevronDown
-                v-if="expandedIds.has(group.id)"
-                class="w-3.5 h-3.5 text-zinc-400 shrink-0"
-              />
-              <ChevronRight
-                v-else
-                class="w-3.5 h-3.5 text-zinc-500 shrink-0"
-              />
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+              <ProviderGlyph :provider-id="busy.provider_id" class="w-3.5 h-3.5" />
+              <span>@{{ busy.display_name || busy.slug }}</span>
+              <span class="text-amber-400/85">{{ formatWorkerState(busy) }}</span>
+            </div>
+          </div>
 
-              <span class="w-2 h-2 rounded-full shrink-0" :class="groupDotClass(group)" />
-
-              <template v-if="editingObjectiveId === group.id">
-                <input
-                  v-model="editObjectiveTitle"
-                  type="text"
-                  class="flex-1 bg-zinc-900 px-2 py-0.5 rounded border border-amber-500/50 text-[13px] text-zinc-100 focus:outline-none"
-                  @click.stop
-                  @keydown.enter.prevent="saveRenameObjective(group.id)"
-                  @keydown.esc.prevent="editingObjectiveId = null"
+          <!--情况A：存在匹配的目标列表-->
+          <div v-if="filteredObjectiveGroups.length > 0" class="divide-y divide-zinc-800/60">
+            <div v-for="group in filteredObjectiveGroups" :key="group.id" class="group/obj">
+              <!--一级目标行-->
+              <div
+                class="px-5 py-3 flex items-center gap-3 hover:bg-zinc-900/45 transition-colors cursor-pointer select-none"
+                @click="toggleExpand(group.id)"
+              >
+                <ChevronDown
+                  v-if="expandedIds.has(group.id)"
+                  class="w-3.5 h-3.5 text-zinc-400 shrink-0"
                 />
-                <button
-                  type="button"
-                  class="p-1 rounded text-emerald-400 hover:bg-zinc-800 shrink-0"
-                  @click.stop="saveRenameObjective(group.id)"
-                >
-                  <Check class="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  class="p-1 rounded text-zinc-400 hover:bg-zinc-800 shrink-0"
-                  @click.stop="editingObjectiveId = null"
-                >
-                  <X class="w-3.5 h-3.5" />
-                </button>
-              </template>
+                <ChevronRight
+                  v-else
+                  class="w-3.5 h-3.5 text-zinc-500 shrink-0"
+                />
 
-              <template v-else>
-                <span class="text-[13px] font-medium text-zinc-100 truncate flex-1">
-                  {{ group.title }}
-                </span>
+                <span class="w-2 h-2 rounded-full shrink-0" :class="groupDotClass(group)" />
 
-                <span
-                  v-if="group.blockedSteps.length > 0"
-                  class="text-[11px] font-medium text-amber-300 shrink-0"
-                >
-                  {{ t('workspace.bbBlockedCountShort', { count: group.blockedSteps.length }) }}
-                </span>
-                <span
-                  v-else-if="group.inProgressSteps.length > 0"
-                  class="text-[11px] text-amber-200/85 truncate max-w-[150px] shrink-0"
-                >
-                  {{ formatGroupActiveSummary(group) }}
-                </span>
-
-                <span
-                  v-if="group.totalCount > 0"
-                  class="font-mono text-[11px] shrink-0"
-                  :class="
-                    group.doneCount === group.totalCount ? 'text-emerald-400' : 'text-zinc-500'
-                  "
-                >
-                  {{ group.doneCount }}/{{ group.totalCount }}
-                </span>
-
-                <!--二级悬停目标管理按钮-->
-                <div
-                  v-if="!group.isSynthetic"
-                  class="opacity-0 group-hover/obj:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0"
-                  @click.stop
-                >
+                <template v-if="editingObjectiveId === group.id">
+                  <input
+                    v-model="editObjectiveTitle"
+                    type="text"
+                    class="flex-1 bg-zinc-900 px-2.5 py-1 rounded-[3px] border border-amber-500/50 text-[13px] text-zinc-100 focus:outline-none"
+                    @click.stop
+                    @keydown.enter.prevent="saveRenameObjective(group.id)"
+                    @keydown.esc.prevent="editingObjectiveId = null"
+                  />
                   <button
                     type="button"
-                    :title="t('workspace.bbCompleteObjectiveTitle')"
-                    class="p-1 rounded text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 transition-colors"
-                    @click="setObjectiveStatus(group.id, 'done')"
+                    class="p-1 rounded text-emerald-400 hover:bg-zinc-800 shrink-0 cursor-pointer"
+                    @click.stop="saveRenameObjective(group.id)"
                   >
                     <Check class="w-3.5 h-3.5" />
                   </button>
                   <button
                     type="button"
-                    :title="t('workspace.bbRenameObjectiveTitle')"
-                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors"
-                    @click="startRenameObjective(group)"
+                    class="p-1 rounded text-zinc-400 hover:bg-zinc-800 shrink-0 cursor-pointer"
+                    @click.stop="editingObjectiveId = null"
                   >
-                    <Pencil class="w-3 h-3" />
+                    <X class="w-3.5 h-3.5" />
                   </button>
-                  <button
-                    type="button"
-                    :title="t('common.delete')"
-                    class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition-colors"
-                    @click="removeObjective(group.id)"
-                  >
-                    <Trash2 class="w-3 h-3" />
-                  </button>
-                </div>
-              </template>
-            </div>
+                </template>
 
-            <!--一级异常直出：阻塞项即使在目标折叠时也直接浮出，输入决定即可解除-->
-            <div v-if="group.blockedSteps.length > 0" class="px-4 pb-2.5 space-y-2">
-              <div
-                v-for="blk in group.blockedSteps"
-                :key="blk.id"
-                class="rounded border border-amber-500/30 bg-amber-500/[0.05] px-3 py-2 space-y-1.5"
-              >
-                <div class="flex items-start justify-between gap-2">
-                  <div class="flex items-start gap-1.5 min-w-0">
-                    <AlertTriangle class="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
-                    <span class="text-xs font-medium text-amber-100 leading-snug break-words">
-                      {{ blk.title }}
+                <template v-else>
+                  <span class="text-[13px] font-medium text-zinc-100 truncate flex-1">
+                    {{ group.title }}
+                  </span>
+
+                  <span
+                    v-if="group.blockedSteps.length > 0"
+                    class="text-[11px] font-medium text-amber-300 shrink-0"
+                  >
+                    {{ t('workspace.bbBlockedCountShort', { count: group.blockedSteps.length }) }}
+                  </span>
+                  <span
+                    v-else-if="group.inProgressSteps.length > 0"
+                    class="text-[11px] font-mono text-amber-200/90 truncate max-w-[160px] shrink-0"
+                  >
+                    {{ formatGroupActiveSummary(group) }}
+                  </span>
+
+                  <!--微缩战术进度条 + 计数-->
+                  <div v-if="group.totalCount > 0" class="flex items-center gap-2 shrink-0">
+                    <div class="w-11 h-[2px] bg-zinc-800 rounded-full overflow-hidden">
+                      <div
+                        class="h-full transition-all duration-300"
+                        :class="group.doneCount === group.totalCount ? 'bg-emerald-400' : 'bg-amber-400'"
+                        :style="{ width: `${group.progressPct}%` }"
+                      />
+                    </div>
+                    <span
+                      class="font-mono text-[11px] tabular-nums"
+                      :class="group.doneCount === group.totalCount ? 'text-emerald-400' : 'text-zinc-400'"
+                    >
+                      {{ group.doneCount }}/{{ group.totalCount }}
                     </span>
                   </div>
-                  <div class="flex items-center gap-1 shrink-0">
-                    <span
-                      v-if="blk.assignee_agent_id"
-                      class="text-[11px] font-mono text-amber-300/85"
+
+                  <!--未在运行的目标可直接一键推进-->
+                  <button
+                    v-if="
+                      !group.isSynthetic &&
+                      group.inProgressSteps.length === 0 &&
+                      group.blockedSteps.length === 0 &&
+                      (group.totalCount === 0 || group.doneCount < group.totalCount)
+                    "
+                    type="button"
+                    class="h-6 px-2 rounded-[3px] border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+                    :disabled="launchingObjectiveId === group.id"
+                    @click.stop="kickoffObjective(group.id)"
+                  >
+                    <Play class="w-2.5 h-2.5 fill-current" />
+                    <span>{{ t('workspace.bbRunObjectiveBtn') }}</span>
+                  </button>
+
+                  <!--悬停二级管理动作-->
+                  <div
+                    v-if="!group.isSynthetic"
+                    class="opacity-0 group-hover/obj:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0"
+                    @click.stop
+                  >
+                    <button
+                      type="button"
+                      :title="t('workspace.bbCompleteObjectiveTitle')"
+                      class="p-1 rounded text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 transition-colors cursor-pointer"
+                      @click="setObjectiveStatus(group.id, 'done')"
                     >
-                      @{{ getAgentLabel(blk.assignee_agent_id) }}
+                      <Check class="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      :title="t('workspace.bbRenameObjectiveTitle')"
+                      class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors cursor-pointer"
+                      @click="startRenameObjective(group)"
+                    >
+                      <Pencil class="w-3 h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      :title="t('common.delete')"
+                      class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition-colors cursor-pointer"
+                      @click="removeObjective(group.id)"
+                    >
+                      <Trash2 class="w-3 h-3" />
+                    </button>
+                  </div>
+                </template>
+              </div>
+
+              <!--一级阻塞直出卡片（无需展开即可拍板解除）-->
+              <div v-if="group.blockedSteps.length > 0" class="px-5 pb-3 space-y-2">
+                <div
+                  v-for="blk in group.blockedSteps"
+                  :key="blk.id"
+                  class="rounded-[4px] border border-amber-500/30 bg-amber-500/[0.05] px-3.5 py-2.5 space-y-1.5"
+                >
+                  <div class="flex items-start justify-between gap-2">
+                    <div class="flex items-start gap-2 min-w-0">
+                      <AlertTriangle class="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <span class="text-xs font-medium text-amber-100 leading-snug break-words">
+                        {{ blk.title }}
+                      </span>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      <span
+                        v-if="blk.assignee_agent_id"
+                        class="text-[11px] font-mono text-amber-300/85"
+                      >
+                        @{{ getAgentLabel(blk.assignee_agent_id) }}
+                      </span>
+                      <button
+                        type="button"
+                        :title="t('workspace.deleteTaskTitle')"
+                        class="p-0.5 rounded text-zinc-500 hover:text-red-400 cursor-pointer"
+                        @click="removeStep(blk.id)"
+                      >
+                        <Trash2 class="w-3 h-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div
+                    v-if="blk.description && blk.description.trim() !== blk.title.trim()"
+                    class="text-[11px] text-zinc-300 leading-relaxed pl-5.5 whitespace-pre-line max-h-24 overflow-y-auto"
+                  >
+                    {{ blk.description }}
+                  </div>
+
+                  <div class="pl-5.5 flex items-center gap-1.5 pt-0.5">
+                    <input
+                      v-model="blockerDrafts[blk.id]"
+                      type="text"
+                      :placeholder="t('workspace.bbUnblockPlaceholder')"
+                      class="flex-1 h-7 px-2.5 rounded-[3px] bg-zinc-950/90 border border-zinc-800 focus:border-amber-500/50 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                      @keydown.enter.prevent="submitUnblock(blk)"
+                    />
+                    <button
+                      type="button"
+                      class="h-7 px-3 rounded-[3px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-[11px] transition-colors cursor-pointer shrink-0"
+                      :disabled="resolvingTaskId === blk.id || !(blockerDrafts[blk.id] || '').trim()"
+                      @click="submitUnblock(blk)"
+                    >
+                      {{ t('workspace.bbUnblockBtn') }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <!--二级步骤导轨（展开目标时显示）-->
+              <div
+                v-if="expandedIds.has(group.id)"
+                class="ml-8 mr-5 mb-3 pl-3.5 border-l border-zinc-800/80 space-y-0.5"
+              >
+                <div
+                  v-for="step in group.visibleSteps"
+                  :key="step.id"
+                  class="group/step flex items-center gap-2.5 py-1.5 px-2 rounded-[3px] hover:bg-zinc-900/60 transition-colors"
+                >
+                  <button
+                    type="button"
+                    class="shrink-0 flex items-center justify-center cursor-pointer"
+                    @click="toggleStepDone(step)"
+                  >
+                    <span
+                      v-if="step.status === 'done'"
+                      class="w-3.5 h-3.5 rounded-full bg-emerald-500/20 border border-emerald-500/60 text-emerald-400 inline-flex items-center justify-center"
+                    >
+                      <Check class="w-2.5 h-2.5" />
                     </span>
+                    <span
+                      v-else-if="step.status === 'in_progress'"
+                      class="w-3.5 h-3.5 rounded-full border border-amber-400/80 inline-flex items-center justify-center"
+                    >
+                      <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    </span>
+                    <span
+                      v-else
+                      class="w-3.5 h-3.5 rounded-full border border-zinc-600 group-hover/step:border-zinc-400 transition-colors"
+                    />
+                  </button>
+
+                  <span
+                    class="text-xs flex-1 min-w-0 truncate"
+                    :class="
+                      step.status === 'done'
+                        ? 'text-zinc-500 line-through'
+                        : step.status === 'in_progress'
+                          ? 'text-zinc-100'
+                          : 'text-zinc-300'
+                    "
+                  >
+                    {{ step.title }}
+                  </span>
+
+                  <span
+                    v-if="step.status === 'in_progress'"
+                    class="text-[10px] font-mono text-amber-300/90 shrink-0"
+                  >
+                    {{ t('workspace.statusInProgress') }}
+                  </span>
+
+                  <select
+                    v-if="agents.length > 0"
+                    :value="step.assignee_agent_id || ''"
+                    class="appearance-none bg-transparent text-[11px] font-mono focus:outline-none cursor-pointer text-right max-w-[128px] truncate transition-opacity"
+                    :class="
+                      step.assignee_agent_id
+                        ? step.status === 'in_progress'
+                          ? 'text-amber-300'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                        : 'opacity-0 group-hover/step:opacity-100 text-zinc-500 hover:text-zinc-300'
+                    "
+                    @change="updateStepAssignee(step, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option value="" class="bg-zinc-950 text-zinc-400">
+                      @{{ t('workspace.bbAssignShort') }}
+                    </option>
+                    <option
+                      v-for="ag in agents"
+                      :key="ag.id"
+                      :value="ag.id"
+                      class="bg-zinc-950 text-zinc-200"
+                    >
+                      @{{ ag.display_name || ag.slug }}
+                    </option>
+                  </select>
+
+                  <div class="opacity-0 group-hover/step:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                    <button
+                      v-if="step.status !== 'done' && step.status !== 'in_progress'"
+                      type="button"
+                      :title="t('workspace.dispatchTask')"
+                      class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors cursor-pointer"
+                      :disabled="dispatchingStepId === step.id"
+                      @click="dispatchStep(step)"
+                    >
+                      <Play class="w-3 h-3" />
+                    </button>
                     <button
                       type="button"
                       :title="t('workspace.deleteTaskTitle')"
-                      class="p-0.5 rounded text-zinc-500 hover:text-red-400"
-                      @click="removeStep(blk.id)"
+                      class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition-colors cursor-pointer"
+                      @click="removeStep(step.id)"
                     >
                       <Trash2 class="w-3 h-3" />
                     </button>
                   </div>
                 </div>
 
-                <div
-                  v-if="blk.description && blk.description.trim() !== blk.title.trim()"
-                  class="text-[11px] text-zinc-300 leading-relaxed pl-5 whitespace-pre-line"
-                >
-                  {{ blk.description }}
-                </div>
-
-                <div class="pl-5 flex items-center gap-1.5 pt-0.5">
+                <!--补充步骤单行输入-->
+                <div class="flex items-center gap-2 py-1.5 px-2">
+                  <Plus class="w-3.5 h-3.5 text-zinc-600 shrink-0" />
                   <input
-                    v-model="blockerDrafts[blk.id]"
+                    v-model="stepDrafts[group.id]"
                     type="text"
-                    :placeholder="t('workspace.bbUnblockPlaceholder')"
-                    class="flex-1 h-7 px-2.5 rounded bg-zinc-950/90 border border-zinc-800 focus:border-amber-500/50 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-                    @keydown.enter.prevent="submitUnblock(blk)"
+                    :placeholder="t('workspace.bbAddStepPlaceholder')"
+                    class="flex-1 bg-transparent text-xs text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
+                    @keydown.enter.prevent="submitNewStep(group.id)"
                   />
-                  <button
-                    type="button"
-                    class="h-7 px-2.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-medium text-[11px] transition-colors shrink-0"
-                    :disabled="resolvingTaskId === blk.id || !(blockerDrafts[blk.id] || '').trim()"
-                    @click="submitUnblock(blk)"
+                  <select
+                    v-if="(stepDrafts[group.id] || '').trim() && agents.length > 0"
+                    v-model="stepAssignees[group.id]"
+                    class="appearance-none bg-transparent text-[11px] font-mono text-zinc-400 hover:text-amber-300 focus:outline-none cursor-pointer max-w-[120px] truncate"
                   >
-                    {{ t('workspace.bbUnblockBtn') }}
+                    <option value="" class="bg-zinc-950 text-zinc-400">
+                      @{{ t('workspace.bbAssignShort') }}
+                    </option>
+                    <option
+                      v-for="ag in agents"
+                      :key="ag.id"
+                      :value="ag.id"
+                      class="bg-zinc-950 text-zinc-200"
+                    >
+                      @{{ ag.display_name || ag.slug }}
+                    </option>
+                  </select>
+                  <button
+                    v-if="(stepDrafts[group.id] || '').trim()"
+                    type="button"
+                    class="text-[11px] text-amber-400 hover:text-amber-300 font-medium px-1.5 py-0.5 cursor-pointer shrink-0"
+                    :disabled="creatingStepFor === group.id"
+                    @click="submitNewStep(group.id)"
+                  >
+                    {{ t('common.add') }}
                   </button>
                 </div>
               </div>
             </div>
+          </div>
 
-            <!--二级展开区：该目标下的具体步骤（正在做 / 待办 / 已完成）与添加入口-->
-            <div v-if="expandedIds.has(group.id)" class="pl-9 pr-4 pb-2.5 space-y-0.5">
-              <div
-                v-for="step in group.visibleSteps"
-                :key="step.id"
-                class="group/step flex items-center gap-2 py-1 px-1.5 rounded hover:bg-zinc-900/60 transition-colors"
+          <!--情况B：筛选状态下无条目-->
+          <div
+            v-else-if="statusFilter !== 'all' && !(statusFilter === 'done' && completedObjectives.length > 0)"
+            class="flex-1 flex flex-col items-center justify-center gap-2.5 text-zinc-500 px-6"
+          >
+            <span>{{ t('workspace.bbFilterEmptyHint') }}</span>
+            <button
+              type="button"
+              class="h-7 px-3 rounded-[4px] border border-zinc-800 bg-zinc-900 hover:border-amber-500/40 text-xs text-zinc-300 hover:text-amber-300 transition-colors cursor-pointer"
+              @click="statusFilter = 'all'"
+            >
+              {{ t('workspace.bbClearFilterBtn') }}
+            </button>
+          </div>
+
+          <!--情况C：尚无目标时直接展示真实在席工蜂态势列表（点击即可指定主责下达目标）-->
+          <div v-else-if="activeObjectiveGroups.length === 0" class="flex-1 flex flex-col">
+            <div class="px-5 pt-3.5 pb-2 flex items-center justify-between text-[11px] font-mono text-zinc-500">
+              <span>{{ t('workspace.bbStandbyRosterTitle') }}</span>
+              <span v-if="orderedRosterAgents.length > 0">{{ t('workspace.bbClickWorkerToTarget') }}</span>
+            </div>
+
+            <div
+              v-if="orderedRosterAgents.length > 0"
+              class="divide-y divide-zinc-800/45 border-y border-zinc-800/55"
+            >
+              <button
+                v-for="ag in orderedRosterAgents"
+                :key="ag.id"
+                type="button"
+                class="group w-full px-5 py-2.5 flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
+                :class="
+                  selectedLeadId === ag.id
+                    ? 'bg-amber-500/[0.08]'
+                    : 'hover:bg-zinc-900/55'
+                "
+                @click="pickWorkerForObjective(ag)"
               >
-                <button
-                  type="button"
-                  class="shrink-0 flex items-center justify-center"
-                  @click="toggleStepDone(step)"
-                >
+                <div class="flex items-center gap-2.5 min-w-0">
+                  <ProviderGlyph :provider-id="ag.provider_id" class="w-4 h-4 shrink-0" />
                   <span
-                    v-if="step.status === 'done'"
-                    class="w-3.5 h-3.5 rounded-full bg-emerald-500/20 border border-emerald-500/60 text-emerald-400 inline-flex items-center justify-center"
+                    class="text-[13px] font-medium truncate"
+                    :class="selectedLeadId === ag.id ? 'text-amber-200' : 'text-zinc-100'"
                   >
-                    <Check class="w-2.5 h-2.5" />
+                    {{ ag.display_name || ag.slug }}
                   </span>
                   <span
-                    v-else-if="step.status === 'in_progress'"
-                    class="w-3.5 h-3.5 rounded-full border border-amber-400/80 inline-flex items-center justify-center"
+                    v-if="ag.is_coordinator"
+                    class="px-1.5 py-0.5 rounded-[3px] bg-amber-500/15 border border-amber-500/30 text-[10px] font-mono text-amber-300 leading-none shrink-0"
                   >
-                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                    {{ t('workspace.bbCoordinatorTag') }}
+                  </span>
+                  <span v-if="ag.role_title" class="text-[11px] font-mono text-zinc-500 truncate">
+                    {{ ag.role_title }}
+                  </span>
+                </div>
+
+                <div class="flex items-center gap-3 shrink-0">
+                  <span
+                    v-if="selectedLeadId === ag.id"
+                    class="text-[11px] font-mono text-amber-300"
+                  >
+                    @{{ ag.display_name || ag.slug }}
                   </span>
                   <span
                     v-else
-                    class="w-3.5 h-3.5 rounded-full border border-zinc-600 group-hover/step:border-zinc-400 transition-colors"
-                  />
-                </button>
-
-                <span
-                  class="text-xs flex-1 min-w-0 truncate"
-                  :class="
-                    step.status === 'done'
-                      ? 'text-zinc-500 line-through'
-                      : step.status === 'in_progress'
-                        ? 'text-zinc-100'
-                        : 'text-zinc-300'
-                  "
-                >
-                  {{ step.title }}
-                </span>
-
-                <span
-                  v-if="step.status === 'in_progress'"
-                  class="text-[10px] text-amber-300/90 shrink-0"
-                >
-                  {{ t('workspace.statusInProgress') }}
-                </span>
-
-                <select
-                  v-if="agents.length > 0"
-                  :value="step.assignee_agent_id || ''"
-                  class="appearance-none bg-transparent text-[11px] font-mono focus:outline-none cursor-pointer text-right max-w-[120px] truncate transition-opacity"
-                  :class="
-                    step.assignee_agent_id
-                      ? step.status === 'in_progress'
-                        ? 'text-amber-300'
-                        : 'text-zinc-400 hover:text-zinc-200'
-                      : 'opacity-0 group-hover/step:opacity-100 text-zinc-500 hover:text-zinc-300'
-                  "
-                  @change="updateStepAssignee(step, ($event.target as HTMLSelectElement).value)"
-                >
-                  <option value="" class="bg-zinc-950 text-zinc-400">
-                    @{{ t('workspace.bbAssignShort') }}
-                  </option>
-                  <option
-                    v-for="ag in agents"
-                    :key="ag.id"
-                    :value="ag.id"
-                    class="bg-zinc-950 text-zinc-200"
+                    class="text-[11px] text-amber-400/90 opacity-0 group-hover:opacity-100 transition-opacity"
                   >
-                    @{{ ag.display_name || ag.slug }}
-                  </option>
-                </select>
+                    {{ t('workspace.bbTargetThisWorker') }}
+                  </span>
 
-                <div class="opacity-0 group-hover/step:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
+                  <span
+                    v-if="!seatedAgentIds.has(ag.id)"
+                    class="px-1.5 py-0.5 rounded-[3px] border border-zinc-800 bg-zinc-900 text-[10px] font-mono text-zinc-500"
+                  >
+                    {{ t('workspace.isolatedFocus') }}
+                  </span>
+
+                  <span
+                    class="inline-flex items-center gap-1.5 text-[11px] font-mono w-16 justify-end"
+                    :class="workerStatusTextClass(ag)"
+                  >
+                    <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="workerStatusDotClass(ag)" />
+                    <span class="truncate">{{ formatWorkerState(ag) }}</span>
+                  </span>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!--三级收纳：已完成目标默认折叠在列表底部-->
+          <div v-if="completedObjectives.length > 0" class="border-t border-zinc-800/60 mt-auto">
+            <button
+              type="button"
+              class="w-full px-5 py-2 text-left text-[11px] font-mono text-zinc-500 hover:text-zinc-300 flex items-center gap-1.5 transition-colors cursor-pointer"
+              @click="showCompletedObjectives = !showCompletedObjectives"
+            >
+              <ChevronDown v-if="showCompletedObjectives" class="w-3 h-3" />
+              <ChevronRight v-else class="w-3 h-3" />
+              <span>{{ t('workspace.bbCompletedObjectivesFold', { count: completedObjectives.length }) }}</span>
+            </button>
+
+            <div v-if="showCompletedObjectives" class="px-5 pb-2.5 space-y-1">
+              <div
+                v-for="doneObj in completedObjectives"
+                :key="doneObj.id"
+                class="group/done flex items-center justify-between gap-2 py-1 px-2 rounded-[3px] hover:bg-zinc-900/45"
+              >
+                <div class="flex items-center gap-2 min-w-0">
+                  <Check class="w-3.5 h-3.5 text-emerald-500/75 shrink-0" />
+                  <span class="text-xs text-zinc-500 line-through truncate">{{ doneObj.title }}</span>
+                </div>
+                <div class="opacity-0 group-hover/done:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
                   <button
-                    v-if="step.status !== 'done' && step.status !== 'in_progress'"
                     type="button"
-                    :title="t('workspace.dispatchTask')"
-                    class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors"
-                    :disabled="dispatchingStepId === step.id"
-                    @click="dispatchStep(step)"
+                    :title="t('workspace.bbReopenObjectiveTitle')"
+                    class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 cursor-pointer"
+                    @click="setObjectiveStatus(doneObj.id, 'active')"
                   >
-                    <Play class="w-3 h-3" />
+                    <RotateCcw class="w-3 h-3" />
                   </button>
                   <button
                     type="button"
-                    :title="t('workspace.deleteTaskTitle')"
-                    class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 transition-colors"
-                    @click="removeStep(step.id)"
+                    :title="t('common.delete')"
+                    class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800 cursor-pointer"
+                    @click="removeObjective(doneObj.id)"
                   >
                     <Trash2 class="w-3 h-3" />
                   </button>
                 </div>
               </div>
-
-              <!--无边框单行添加步骤-->
-              <div class="flex items-center gap-2 py-1 px-1.5">
-                <Plus class="w-3.5 h-3.5 text-zinc-600 shrink-0" />
-                <input
-                  v-model="stepDrafts[group.id]"
-                  type="text"
-                  :placeholder="t('workspace.bbAddStepPlaceholder')"
-                  class="flex-1 bg-transparent text-xs text-zinc-200 placeholder:text-zinc-600 focus:outline-none"
-                  @keydown.enter.prevent="submitNewStep(group.id)"
-                />
-                <select
-                  v-if="(stepDrafts[group.id] || '').trim() && agents.length > 0"
-                  v-model="stepAssignees[group.id]"
-                  class="appearance-none bg-transparent text-[11px] font-mono text-zinc-400 hover:text-amber-300 focus:outline-none cursor-pointer max-w-[116px] truncate"
-                >
-                  <option value="" class="bg-zinc-950 text-zinc-400">
-                    @{{ t('workspace.bbAssignShort') }}
-                  </option>
-                  <option
-                    v-for="ag in agents"
-                    :key="ag.id"
-                    :value="ag.id"
-                    class="bg-zinc-950 text-zinc-200"
-                  >
-                    @{{ ag.display_name || ag.slug }}
-                  </option>
-                </select>
-                <button
-                  v-if="(stepDrafts[group.id] || '').trim()"
-                  type="button"
-                  class="text-[11px] text-amber-400 hover:text-amber-300 font-medium px-1.5 py-0.5 shrink-0"
-                  :disabled="creatingStepFor === group.id"
-                  @click="submitNewStep(group.id)"
-                >
-                  {{ t('common.add') }}
-                </button>
-              </div>
             </div>
           </div>
         </div>
 
-        <!--三级收纳：已完成目标默认折叠成一行-->
-        <div v-if="completedObjectives.length > 0" class="border-t border-zinc-800/55 mt-auto">
+        <!--第三段：底部常驻目标下达栏（左选主责工蜂 + 中输目标 + 右侧等高「仅登记 / 下达推进」）-->
+        <div class="px-4 py-3 border-t border-zinc-800/80 bg-[#0e0e11] flex items-center gap-2 shrink-0">
+          <select
+            v-if="agents.length > 0"
+            v-model="selectedLeadId"
+            class="h-8 px-2.5 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-zinc-700 text-xs font-mono text-amber-300 focus:outline-none cursor-pointer max-w-[144px] truncate shrink-0"
+          >
+            <option value="" class="bg-zinc-950 text-amber-300">
+              @{{ t('workspace.bbAutoLead') }}
+            </option>
+            <option
+              v-for="ag in orderedRosterAgents"
+              :key="ag.id"
+              :value="ag.id"
+              class="bg-zinc-950 text-zinc-200"
+            >
+              @{{ ag.display_name || ag.slug }}
+            </option>
+          </select>
+
+          <input
+            ref="newObjectiveInputRef"
+            v-model="newObjectiveTitle"
+            type="text"
+            :placeholder="t('workspace.bbCommandPlaceholder')"
+            class="h-8 flex-1 min-w-0 px-3 rounded-[4px] border border-zinc-800 bg-zinc-950/90 focus:border-amber-500/55 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+            @keydown.enter.prevent="submitNewObjective(true)"
+          />
+
           <button
             type="button"
-            class="w-full px-4 py-2 text-left text-[11px] text-zinc-500 hover:text-zinc-300 flex items-center gap-1.5 transition-colors"
-            @click="showCompletedObjectives = !showCompletedObjectives"
+            class="h-8 px-2.5 rounded-[4px] border border-zinc-800 bg-zinc-900 hover:border-zinc-700 hover:text-zinc-100 disabled:opacity-40 text-xs text-zinc-300 transition-colors cursor-pointer shrink-0"
+            :disabled="creatingObjective || !newObjectiveTitle.trim()"
+            @click="submitNewObjective(false)"
           >
-            <ChevronDown v-if="showCompletedObjectives" class="w-3 h-3" />
-            <ChevronRight v-else class="w-3 h-3" />
-            <span>{{ t('workspace.bbCompletedObjectivesFold', { count: completedObjectives.length }) }}</span>
+            {{ t('workspace.bbRecordOnlyBtn') }}
           </button>
 
-          <div v-if="showCompletedObjectives" class="px-4 pb-2.5 space-y-1">
-            <div
-              v-for="doneObj in completedObjectives"
-              :key="doneObj.id"
-              class="group/done flex items-center justify-between gap-2 py-1 px-1.5 rounded hover:bg-zinc-900/45"
-            >
-              <div class="flex items-center gap-2 min-w-0">
-                <Check class="w-3.5 h-3.5 text-emerald-500/70 shrink-0" />
-                <span class="text-xs text-zinc-500 line-through truncate">{{ doneObj.title }}</span>
-              </div>
-              <div class="opacity-0 group-hover/done:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
-                <button
-                  type="button"
-                  :title="t('workspace.bbReopenObjectiveTitle')"
-                  class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800"
-                  @click="setObjectiveStatus(doneObj.id, 'active')"
-                >
-                  <RotateCcw class="w-3 h-3" />
-                </button>
-                <button
-                  type="button"
-                  :title="t('common.delete')"
-                  class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-800"
-                  @click="removeObjective(doneObj.id)"
-                >
-                  <Trash2 class="w-3 h-3" />
-                </button>
-              </div>
-            </div>
-          </div>
+          <button
+            type="button"
+            class="h-8 px-3 rounded-[4px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0"
+            :disabled="creatingObjective || !newObjectiveTitle.trim()"
+            @click="submitNewObjective(true)"
+          >
+            <Play class="w-3 h-3 fill-current" />
+            <span>{{ t('workspace.bbLaunchObjectiveBtn') }}</span>
+          </button>
         </div>
       </div>
 
-      <!--视图二：规则（与任务及阻塞完全隔离的纯净文档视图）-->
+      <!--视图二：规则（同样严格锁定在740x540画布内，零尺寸跳动、零任务干扰）-->
       <div v-else class="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <!--三级历史回滚面板（仅点击顶栏历史图标时滑出）-->
+        <!--三级历史回滚条-->
         <div
           v-if="historyOpen && rulesMode === 'read'"
-          class="px-4 py-2 border-b border-zinc-800/70 bg-zinc-900/40 max-h-36 overflow-y-auto divide-y divide-zinc-800/50 shrink-0"
+          class="px-5 py-2 border-b border-zinc-800/75 bg-zinc-900/50 max-h-36 overflow-y-auto divide-y divide-zinc-800/50 shrink-0"
         >
           <div v-if="blackboard.history.length === 0" class="text-zinc-500 py-1">
             {{ t('workspace.bbNoHistory') }}
@@ -1051,7 +1414,7 @@ function formatTimeShort(iso?: string | null): string {
             </div>
             <button
               type="button"
-              class="px-2 py-0.5 rounded border border-zinc-800 hover:border-amber-500/40 text-[11px] text-zinc-300 hover:text-amber-300 transition-colors shrink-0"
+              class="h-6 px-2.5 rounded-[3px] border border-zinc-800 hover:border-amber-500/40 text-[11px] text-zinc-300 hover:text-amber-300 transition-colors cursor-pointer shrink-0"
               :disabled="rollingBackVersion !== null"
               @click="rollbackToVersion(h.version)"
             >
@@ -1060,15 +1423,15 @@ function formatTimeShort(iso?: string | null): string {
           </div>
         </div>
 
-        <div v-if="rulesMode === 'read'" class="flex-1 overflow-y-auto px-5 py-4">
+        <div v-if="rulesMode === 'read'" class="flex-1 overflow-y-auto px-6 py-5">
           <div
             v-if="!effectiveRulesMarkdown"
-            class="py-14 flex flex-col items-center justify-center gap-2.5 text-zinc-500"
+            class="h-full flex flex-col items-center justify-center gap-3 text-zinc-500"
           >
             <span>{{ t('workspace.bbEmptyRules') }}</span>
             <button
               type="button"
-              class="px-3 py-1 rounded border border-zinc-800 bg-zinc-900/80 hover:border-amber-500/40 text-xs text-zinc-300 hover:text-amber-300 transition-colors"
+              class="h-8 px-3.5 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-amber-500/45 text-xs text-zinc-200 hover:text-amber-300 transition-colors cursor-pointer"
               @click="enterEditRules"
             >
               {{ t('workspace.bbEditRulesBtn') }}
@@ -1087,7 +1450,7 @@ function formatTimeShort(iso?: string | null): string {
           ref="rulesTextareaRef"
           v-model="rulesDraft"
           :placeholder="t('workspace.bbRulesPlaceholder')"
-          class="flex-1 w-full px-5 py-4 bg-transparent font-mono text-xs leading-relaxed text-zinc-200 placeholder:text-zinc-600 focus:outline-none resize-none min-h-[300px]"
+          class="flex-1 w-full px-6 py-5 bg-zinc-950/40 font-mono text-xs leading-relaxed text-zinc-200 placeholder:text-zinc-600 focus:outline-none resize-none"
           @keydown.meta.s.prevent="saveRules"
           @keydown.ctrl.s.prevent="saveRules"
           @keydown.meta.enter.prevent="saveRules"

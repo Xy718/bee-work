@@ -493,3 +493,16 @@ async def test_blackboard_multi_objective_auto_flow_blocker_and_human_rules(
     )
     assert rolled.status_code == 200
     assert rolled.json()["content"] == rules_md
+
+    # 6. Direct Objective Launch (auto_dispatch=True) auto-creates lead step, dispatches, and converges to 100%
+    obj3 = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/objectives",
+            json={"title": "Audit EU CE Packaging", "auto_dispatch": True},
+            headers=headers,
+        )
+    ).json()
+    await asyncio.sleep(0.12)
+    objs_final = (await client.get(f"/api/v1/workspaces/{ws_id}/objectives", headers=headers)).json()["items"]
+    obj3_now = next(o for o in objs_final if o["id"] == obj3["id"])
+    assert obj3_now["progress"] == 100

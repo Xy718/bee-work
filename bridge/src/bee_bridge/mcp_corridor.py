@@ -97,13 +97,25 @@ def build_mcp_tools_list(working_dir: str = "") -> list[dict[str, Any]]:
             "inputSchema": {
                 "type": "object",
                 "properties": {
+                    "objective_id": {
+                        "type": "string",
+                        "description": "Optional Objective ID when adding or updating steps under an active objective.",
+                    },
                     "task_id": {
                         "type": "string",
                         "description": "Optional ID of an assigned task step to update directly.",
                     },
                     "section_title": {
                         "type": "string",
-                        "description": "Objective title to create or update under Progress (e.g. 'DE 500pcs Quotation').",
+                        "description": "Objective title (or step title when objective_id is set).",
+                    },
+                    "step_title": {
+                        "type": "string",
+                        "description": "Optional distinct sub-step title to add or update under the objective.",
+                    },
+                    "assignee_slug": {
+                        "type": "string",
+                        "description": "Optional worker slug to assign this step to (defaults to yourself).",
                     },
                     "content": {
                         "type": "string",

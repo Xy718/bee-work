@@ -1032,6 +1032,182 @@ class Orchestrator:
         )
         return msg
 
+    async def kickoff_objective(
+        self,
+        *,
+        db: AsyncSession,
+        workspace: Workspace,
+        objective: WorkspaceObjective,
+        lead_agent_id: str | None,
+        sender_name: str,
+        sender_id: str | None,
+    ) -> int:
+        """一键下达办公室目标：已有待办步骤时批量派发，无步骤时交由主责在席工蜂自动拆解并推进。"""
+        agents = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace.id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        if not agents:
+            return 0
+
+        existing_steps = list(
+            (
+                await db.execute(
+                    select(WorkspaceTask)
+                    .where(
+                        WorkspaceTask.workspace_id == workspace.id,
+                        WorkspaceTask.objective_id == objective.id,
+                        WorkspaceTask.deleted_at.is_(None),
+                    )
+                    .order_by(WorkspaceTask.created_at.asc())
+                )
+            ).scalars().all()
+        )
+        todo_steps = [s for s in existing_steps if s.status == "todo"]
+        if todo_steps:
+            for st_row in todo_steps:
+                if lead_agent_id and not st_row.assignee_agent_id:
+                    st_row.assignee_agent_id = lead_agent_id
+                st_row.status = "in_progress"
+            await db.flush()
+            await self._recompute_objective_progress(db, workspace.id, objective.id)
+            await db.commit()
+            await event_bus.publish(
+                "task.updated",
+                {"action": "objective_dispatched", "objective_id": objective.id},
+                workspace_id=workspace.id,
+            )
+            for st_row in todo_steps:
+                await self.dispatch_blackboard_task(
+                    db=db,
+                    workspace=workspace,
+                    task=st_row,
+                    sender_name=sender_name,
+                    sender_id=sender_id,
+                )
+            return len(todo_steps)
+
+        topology = build_workspace_topology(agents, _extract_corridors(workspace))
+        bb_ids = set(topology.blackboard_agent_ids())
+        seated = [a for a in agents if a.id in bb_ids]
+        online_seated = [a for a in seated if a.device_id and bridge_hub.is_online(a.device_id)]
+
+        lead: AgentProfile | None = None
+        if lead_agent_id:
+            lead = next((a for a in agents if a.id == lead_agent_id), None)
+        if lead is None:
+            pool = online_seated or seated or agents
+            lead = next((a for a in pool if a.is_coordinator), pool[0])
+
+        lead_task = WorkspaceTask(
+            workspace_id=workspace.id,
+            objective_id=objective.id,
+            assignee_agent_id=lead.id,
+            title=objective.title[:240],
+            description=(objective.description or "").strip(),
+            status="in_progress",
+        )
+        db.add(lead_task)
+        await db.flush()
+        await self._recompute_objective_progress(db, workspace.id, objective.id)
+        await db.commit()
+        await db.refresh(lead_task)
+
+        await event_bus.publish(
+            "task.updated",
+            {"action": "created", "task_id": lead_task.id},
+            workspace_id=workspace.id,
+        )
+        await event_bus.publish(
+            "objective.updated",
+            {"objective_id": objective.id},
+            workspace_id=workspace.id,
+        )
+
+        peer_list = [p["slug"] for p in topology.reachable_peers_for(lead.id)]
+        peer_hint = (
+            f"Reachable corridor peers: {', '.join('@' + s for s in peer_list)}. "
+            "Delegate peer-specific work via `bee_handoff_task` (automatically tracked on the Blackboard) "
+            "or consult read-only via `bee_consult_peer`."
+            if peer_list
+            else "No connected corridor peers; execute within your working directory."
+        )
+        desc_block = f"\nContext:\n{objective.description.strip()}" if (objective.description or "").strip() else ""
+        kickoff_prompt = (
+            f"[Central Blackboard Objective Launched -> @{lead.slug}]\n"
+            f"Objective ID: {objective.id}\n"
+            f"Objective: {objective.title}{desc_block}\n\n"
+            "Execution Protocol:\n"
+            "1. Follow `office_rules` in `.bee/corridor-context.json`.\n"
+            f"2. {peer_hint}\n"
+            f"3. Log extra sub-steps on the Blackboard if needed via `bee_blackboard_update` (`objective_id=\"{objective.id}\"`), "
+            f"and escalate any rule conflict or required human sign-off via `bee_blackboard_raise_decision` (`objective_id=\"{objective.id}\"`)."
+        )
+
+        msg = WorkspaceMessage(
+            workspace_id=workspace.id,
+            sender_type="human",
+            sender_id=sender_id,
+            sender_name=sender_name,
+            content=f"@{lead.slug} {objective.title}" + (f"\n{objective.description.strip()}" if (objective.description or "").strip() else ""),
+            mentions=[lead.slug.lower()],
+            collaboration_depth=0,
+            status="done",
+            meta={
+                "routing_mode": "trunk",
+                "turn_source": "blackboard_objective",
+                "objective_id": objective.id,
+                "task_id": lead_task.id,
+            },
+        )
+        db.add(msg)
+        await db.commit()
+        await db.refresh(msg)
+
+        await event_bus.publish(
+            "message.created",
+            {
+                "id": msg.id,
+                "sender_type": msg.sender_type,
+                "sender_id": msg.sender_id,
+                "sender_name": msg.sender_name,
+                "content": msg.content,
+                "mentions": msg.mentions,
+                "meta": msg.meta,
+                "created_at": msg.created_at.isoformat(),
+            },
+            workspace_id=workspace.id,
+        )
+
+        path_coords = topology.shortest_path_coords((0, 0), (int(lead.hex_q or 0), int(lead.hex_r or 0)))
+        await event_bus.publish(
+            "corridor.pulse",
+            {"kind": "commit_contract", "from_slug": "blackboard", "to_slug": lead.slug, "path": path_coords},
+            workspace_id=workspace.id,
+        )
+
+        asyncio.create_task(
+            self._run_agent_turn(
+                workspace_id=workspace.id,
+                agent_id=lead.id,
+                prompt=kickoff_prompt,
+                causation_id=msg.id,
+                collaboration_depth=0,
+                visited_slugs={lead.slug.lower()},
+                allow_pass=False,
+                execution_mode="trunk",
+                turn_source="blackboard_objective",
+                linked_task_id=lead_task.id,
+            )
+        )
+        return 1
+
     async def handle_corridor_mcp_call(self, device_id: str, msg: dict[str, Any]) -> dict[str, Any]:
         """处理工蜂通过本地 stdio MCP 发起的跨 3D 过道邻居查询、无痕分身请教与正式主干派单。"""
         caller_id = str(msg.get("agent_profile_id") or "").strip()
@@ -1096,13 +1272,22 @@ class Orchestrator:
                             "Ask the human operator to lay a 3D corridor connecting your station first."
                         ),
                     }
+                obj_id_arg = str(arguments.get("objective_id") or "").strip()
                 task_id_arg = str(arguments.get("task_id") or "").strip()
                 sec_title = str(arguments.get("section_title") or "").strip()
+                step_title_arg = str(arguments.get("step_title") or "").strip()
+                assignee_slug_arg = str(arguments.get("assignee_slug") or "").strip().lstrip("@").lower()
                 sec_content = str(arguments.get("content") or "").strip()
                 req_status = str(arguments.get("status") or "").strip().lower()
                 valid_statuses = {"todo", "in_progress", "blocked", "done"}
-                if not sec_content and not req_status:
-                    return {"ok": False, "error": "content or status is required"}
+                if not sec_content and not req_status and not step_title_arg:
+                    return {"ok": False, "error": "content, step_title, or status is required"}
+
+                assignee_id = caller.id
+                if assignee_slug_arg:
+                    matched_ag = next((a for a in roster if a.slug.lower() == assignee_slug_arg), None)
+                    if matched_ag:
+                        assignee_id = matched_ag.id
 
                 #严守主权边界：办公室规则(bb.content)仅限人类编辑，工蜂调用此工具只更新黑板进展目标与步骤
                 target_task: WorkspaceTask | None = None
@@ -1117,6 +1302,53 @@ class Orchestrator:
                             )
                         )
                     ).scalar_one_or_none()
+
+                if target_task is None and obj_id_arg:
+                    matched_obj = (
+                        await db.execute(
+                            select(WorkspaceObjective).where(
+                                WorkspaceObjective.id == obj_id_arg,
+                                WorkspaceObjective.workspace_id == workspace.id,
+                                WorkspaceObjective.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalar_one_or_none()
+                    if matched_obj is not None:
+                        desired_title = (
+                            step_title_arg
+                            or sec_title
+                            or (sec_content.splitlines()[0] if sec_content else "Step")
+                        ).lstrip("-*# ").strip()[:240]
+                        obj_steps = (
+                            await db.execute(
+                                select(WorkspaceTask).where(
+                                    WorkspaceTask.workspace_id == workspace.id,
+                                    WorkspaceTask.objective_id == matched_obj.id,
+                                    WorkspaceTask.deleted_at.is_(None),
+                                )
+                            )
+                        ).scalars().all()
+                        target_task = next(
+                            (t for t in obj_steps if t.title.strip().lower() == desired_title.lower()),
+                            None,
+                        )
+                        if target_task is None:
+                            target_task = WorkspaceTask(
+                                workspace_id=workspace.id,
+                                objective_id=matched_obj.id,
+                                assignee_agent_id=assignee_id,
+                                title=desired_title or matched_obj.title[:240],
+                                description=sec_content[:1000],
+                                status=req_status if req_status in valid_statuses else "todo",
+                            )
+                            db.add(target_task)
+                        else:
+                            if sec_content:
+                                target_task.description = sec_content[:1000]
+                            if assignee_slug_arg:
+                                target_task.assignee_agent_id = assignee_id
+                            if req_status in valid_statuses:
+                                target_task.status = req_status
 
                 if target_task is None and sec_title:
                     obj = (
@@ -1439,6 +1671,50 @@ class Orchestrator:
                 if not task_instruction:
                     return {"ok": False, "error": "task_instruction is required"}
 
+                #过道派单自动在当前活跃目标下挂牌为进行中步骤，回合结束自动勾选完成或阻塞
+                caller_active_task = (
+                    await db.execute(
+                        select(WorkspaceTask)
+                        .where(
+                            WorkspaceTask.workspace_id == workspace.id,
+                            WorkspaceTask.assignee_agent_id == caller.id,
+                            WorkspaceTask.status == "in_progress",
+                            WorkspaceTask.deleted_at.is_(None),
+                        )
+                        .order_by(WorkspaceTask.created_at.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                parent_obj_id: str | None = caller_active_task.objective_id if caller_active_task else None
+                if not parent_obj_id:
+                    latest_obj = (
+                        await db.execute(
+                            select(WorkspaceObjective)
+                            .where(
+                                WorkspaceObjective.workspace_id == workspace.id,
+                                WorkspaceObjective.status != "done",
+                                WorkspaceObjective.deleted_at.is_(None),
+                            )
+                            .order_by(WorkspaceObjective.created_at.desc())
+                            .limit(1)
+                        )
+                    ).scalar_one_or_none()
+                    if latest_obj:
+                        parent_obj_id = latest_obj.id
+
+                handoff_step_title = (task_instruction.splitlines()[0].strip() or task_instruction)[:220]
+                peer_task = WorkspaceTask(
+                    workspace_id=workspace.id,
+                    objective_id=parent_obj_id,
+                    assignee_agent_id=peer.id,
+                    title=handoff_step_title,
+                    description=contract_summary[:800],
+                    status="in_progress",
+                )
+                db.add(peer_task)
+                await db.flush()
+                prog_changed = await self._recompute_objective_progress(db, workspace.id, parent_obj_id)
+
                 handoff_msg = WorkspaceMessage(
                     workspace_id=workspace.id,
                     sender_type="agent",
@@ -1457,11 +1733,24 @@ class Orchestrator:
                         "from_slug": caller.slug,
                         "to_slug": peer.slug,
                         "contract_summary": contract_summary,
+                        "task_id": peer_task.id,
                     },
                 )
                 db.add(handoff_msg)
                 await db.commit()
                 await db.refresh(handoff_msg)
+
+                await event_bus.publish(
+                    "task.updated",
+                    {"action": "handoff_created", "task_id": peer_task.id},
+                    workspace_id=workspace.id,
+                )
+                if prog_changed:
+                    await event_bus.publish(
+                        "objective.updated",
+                        {"objective_id": parent_obj_id},
+                        workspace_id=workspace.id,
+                    )
 
                 await event_bus.publish(
                     "message.created",
@@ -1507,6 +1796,7 @@ class Orchestrator:
                         execution_mode="trunk",
                         turn_source="corridor_handoff",
                         peer_origin_slug=caller.slug,
+                        linked_task_id=peer_task.id,
                     )
                 )
                 queue_note = "queued behind active Trunk turn (will auto-run serially on lock release)" if will_queue else "started immediately"

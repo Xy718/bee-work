@@ -4225,12 +4225,14 @@ onUnmounted(() => {
       </DialogContent>
     </Dialog>
 
-    <!-- Single-Column Minimalist Central Blackboard (Progress | Rules) -->
+    <!-- Fixed-Size Division SHD Central Blackboard (Progress | Rules) -->
     <BlackboardCommandDialog
       v-model:open="blackboardDialogOpen"
       :workspace-id="workspaceId"
+      :workspace-name="workspaceName"
       :blackboard="blackboardState"
       :agents="agents"
+      :seated-agent-ids="workspaceTopology.blackboardAgentIds"
       :objectives="objectives"
       :tasks="tasks"
       @blackboard-changed="applyBlackboardPayload"
