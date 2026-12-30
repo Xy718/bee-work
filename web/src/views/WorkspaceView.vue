@@ -384,14 +384,27 @@ const hudObjectiveRows = computed(() => {
   })
 
   if (orphans.length > 0) {
-    enriched.push({
-      id: '__unclassified__',
-      title: t('workspace.bbUnclassifiedGroup'),
-      blockedCount: orphans.filter((c) => c.status === 'blocked').length,
-      activeCount: orphans.filter((c) => c.status === 'in_progress').length,
-      doneCount: 0,
-      totalCount: orphans.length,
-    })
+    if (activeObjs.length === 0) {
+      for (const c of orphans) {
+        enriched.push({
+          id: c.id,
+          title: c.title,
+          blockedCount: c.status === 'blocked' ? 1 : 0,
+          activeCount: c.status === 'in_progress' ? 1 : 0,
+          doneCount: 0,
+          totalCount: 0,
+        })
+      }
+    } else {
+      enriched.push({
+        id: '__unclassified__',
+        title: t('workspace.bbUnclassifiedGroup'),
+        blockedCount: orphans.filter((c) => c.status === 'blocked').length,
+        activeCount: orphans.filter((c) => c.status === 'in_progress').length,
+        doneCount: 0,
+        totalCount: orphans.length,
+      })
+    }
   }
 
   enriched.sort((a, b) => {
