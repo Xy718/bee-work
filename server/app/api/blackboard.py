@@ -16,7 +16,10 @@ from app.models.workspace import Workspace
 from app.services.blackboard_service import (
     append_decision_entry,
     ensure_blackboard,
+    extract_or_migrate_rules,
     normalize_guardrails,
+    normalize_office_rules,
+    render_rules_markdown,
     serialize_blackboard,
     snapshot_blackboard_history,
     upsert_deliverable_entry,
@@ -33,8 +36,18 @@ class GuardrailInput(BaseModel):
     value: str = Field(min_length=1, max_length=400)
 
 
+class OfficeRuleInput(BaseModel):
+    id: str | None = None
+    title: str = Field(min_length=1, max_length=100)
+    content: str = Field(min_length=1, max_length=1200)
+    enabled: bool = True
+    require_approval: bool = False
+    agent_ids: list[str] = Field(default_factory=list)
+
+
 class UpdateBlackboardRequest(BaseModel):
     content: str | None = Field(default=None, max_length=200000)
+    rules: list[OfficeRuleInput] | None = None
     guardrails: list[GuardrailInput] | None = None
     summary: str = Field(default="", max_length=240)
 
@@ -164,11 +177,16 @@ async def update_blackboard(
 ):
     bb = await ensure_blackboard(db, workspace_id)
     actor = ctx.display_name or ctx.username
-    st = snapshot_blackboard_history(bb, actor_type="human", summary=payload.summary or "Updated Blackboard")
+    st = snapshot_blackboard_history(bb, actor_type="human", summary=payload.summary or "Updated Office Rules")
+    if payload.rules is not None:
+        norm_rules = normalize_office_rules([r.model_dump() for r in payload.rules])
+        st["rules"] = norm_rules
+        st["guardrails"] = []
+        if payload.content is None:
+            bb.content = render_rules_markdown(norm_rules)
     if payload.content is not None:
         bb.content = payload.content
     if payload.guardrails is not None:
-        # 人类主权区：仅此经由人类认证的端点可改写 guardrails
         st["guardrails"] = normalize_guardrails([g.model_dump() for g in payload.guardrails])
     bb.state_json = st
     bb.version = int(bb.version or 1) + 1
@@ -189,13 +207,34 @@ async def pin_to_blackboard(
 ):
     bb = await ensure_blackboard(db, workspace_id)
     actor = ctx.display_name or ctx.username
+    clean_title = payload.title.strip()
     summary = (
-        f"Pinned '{payload.title.strip()}' from {payload.source_author.strip()}"
+        f"Pinned '{clean_title}' from {payload.source_author.strip()}"
         if payload.source_author.strip()
-        else f"Pinned '{payload.title.strip()}'"
+        else f"Pinned '{clean_title}'"
     )
     st = snapshot_blackboard_history(bb, actor_type="human", summary=summary)
-    bb.content = upsert_markdown_section(bb.content or "", payload.title, payload.content)
+    if "rules" in st and isinstance(st.get("rules"), list):
+        cur_rules = extract_or_migrate_rules(bb)
+        existing = next((r for r in cur_rules if r["title"].lower() == clean_title.lower()), None)
+        if existing:
+            existing["content"] = payload.content.strip()[:1200]
+            existing["enabled"] = True
+        else:
+            cur_rules.append(
+                {
+                    "title": clean_title[:100],
+                    "content": payload.content.strip()[:1200],
+                    "enabled": True,
+                    "require_approval": False,
+                    "agent_ids": [],
+                }
+            )
+        norm_rules = normalize_office_rules(cur_rules)
+        st["rules"] = norm_rules
+        bb.content = render_rules_markdown(norm_rules)
+    else:
+        bb.content = upsert_markdown_section(bb.content or "", clean_title, payload.content)
     bb.state_json = st
     bb.version = int(bb.version or 1) + 1
     bb.updated_by = actor
@@ -400,6 +439,8 @@ async def rollback_blackboard(
         summary=f"Rolled back to v{payload.target_version}",
     )
     bb.content = str(snap.get("content") or "")
+    if "rules" in snap and isinstance(snap.get("rules"), list):
+        st["rules"] = normalize_office_rules(list(snap.get("rules") or []))
     st["guardrails"] = normalize_guardrails(list(snap.get("guardrails") or []))
     bb.state_json = st
     bb.version = int(bb.version or 1) + 1

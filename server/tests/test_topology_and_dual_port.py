@@ -506,3 +506,52 @@ async def test_blackboard_multi_objective_auto_flow_blocker_and_human_rules(
     objs_final = (await client.get(f"/api/v1/workspaces/{ws_id}/objectives", headers=headers)).json()["items"]
     obj3_now = next(o for o in objs_final if o["id"] == obj3["id"])
     assert obj3_now["progress"] == 100
+
+    # 7. Structured Office Rules toggle & per-worker scope filtering
+    rules_upd = await client.put(
+        f"/api/v1/workspaces/{ws_id}/blackboard",
+        json={
+            "rules": [
+                {
+                    "title": "Payment Baseline",
+                    "content": "30% T/T deposit",
+                    "enabled": True,
+                    "require_approval": True,
+                    "agent_ids": [],
+                },
+                {
+                    "title": "Promo Discount",
+                    "content": "Allow 5% seasonal discount",
+                    "enabled": False,
+                    "require_approval": False,
+                    "agent_ids": [],
+                },
+                {
+                    "title": "Island Only Rule",
+                    "content": "Only for island worker",
+                    "enabled": True,
+                    "require_approval": False,
+                    "agent_ids": [isolated["id"]],
+                },
+            ],
+            "summary": "Configure structured rules",
+        },
+        headers=headers,
+    )
+    assert rules_upd.status_code == 200
+    assert len(rules_upd.json()["rules"]) == 3
+
+    neighbors_res = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": seated["id"],
+            "tool": "bee_corridor_neighbors",
+            "arguments": {},
+            "execution_mode": "trunk",
+        },
+    )
+    assert neighbors_res["ok"] is True
+    quoter_rules = neighbors_res["result"]["office_rules"]
+    assert "Payment Baseline" in quoter_rules
+    assert "Promo Discount" not in quoter_rules  # Disabled rule is excluded!
+    assert "Island Only Rule" not in quoter_rules  # Scoped to another worker is excluded!

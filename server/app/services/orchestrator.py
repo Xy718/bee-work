@@ -26,6 +26,7 @@ from app.models.workspace import Workspace
 from app.services.blackboard_service import (
     append_decision_entry,
     ensure_blackboard,
+    render_effective_rules_for_agent,
     serialize_blackboard,
 )
 from app.services.session_watch_service import sync_device_watched_sessions
@@ -384,7 +385,9 @@ class Orchestrator:
             for g in (bb_state.get("guardrails") or [])
             if isinstance(g, dict) and g.get("key")
         ]
-        office_rules = (bb.content or "")[:4000] if (connected_to_bb and bb) else ""
+        office_rules = (
+            render_effective_rules_for_agent(bb, agent.id)[:4000] if (connected_to_bb and bb) else ""
+        )
         return {
             "workspace_id": workspace.id,
             "workspace_name": workspace.name,
@@ -497,16 +500,9 @@ class Orchestrator:
                 "Self-selection rule: if this question is outside your domain or needs no input from you, output ONLY `[PASS]`."
             )
         if bb:
-            bb_state = dict(bb.state_json or {})
-            g_lines = [
-                f"- {g.get('key')}: {g.get('value')}"
-                for g in (bb_state.get("guardrails") or [])
-                if isinstance(g, dict) and g.get("key")
-            ]
-            if g_lines:
-                sections.append("[Office Rules]\n" + "\n".join(g_lines))
-            if (bb.content or "").strip():
-                sections.append(f"[Office Rules]\n{bb.content.strip()[:1200]}")
+            rendered_rules = render_effective_rules_for_agent(bb, agent.id).strip()
+            if rendered_rules:
+                sections.append(f"[Office Rules]\n{rendered_rules[:1400]}")
         if recent_lines:
             sections.append("[Recent Roundtable Context]\n" + "\n".join(recent_lines[-4:]))
         sections.append(f"[Current Roundtable Topic]\n{human_content}")

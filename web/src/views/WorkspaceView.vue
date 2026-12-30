@@ -42,8 +42,10 @@ import { useAuthStore } from '@/stores/auth'
 import BlackboardCommandDialog, {
   type BlackboardFullState,
   type BlackboardObjectiveItem,
+  type BlackboardRuleItem,
   type BlackboardTaskItem,
 } from '@/components/BlackboardCommandDialog.vue'
+import OfficeRulesDialog from '@/components/OfficeRulesDialog.vue'
 import ChatMarkdown from '@/components/ChatMarkdown.vue'
 import HexWorkspace3D, {
   type WorkspaceAgentItem,
@@ -322,6 +324,7 @@ const selectedAgentDevice = computed(() => {
 
 // On-demand dialogs & worker-bound file drawer (zero permanent left sidebar)
 const blackboardDialogOpen = ref(false)
+const officeRulesDialogOpen = ref(false)
 const scheduleDialogOpen = ref(false)
 const fileDrawerOpen = ref(false)
 
@@ -331,10 +334,15 @@ const blackboardState = ref<BlackboardFullState>({
   version: 1,
   updated_by: 'system',
   updated_at: null,
+  rules: [],
   guardrails: [],
   decisions: [],
   history: [],
 })
+
+const enabledOfficeRuleCount = computed(
+  () => (blackboardState.value.rules || []).filter((r) => r.enabled !== false).length,
+)
 
 const objectives = ref<BlackboardObjectiveItem[]>([])
 const tasks = ref<BlackboardTaskItem[]>([])
@@ -1281,6 +1289,7 @@ function applyBlackboardPayload(raw: Record<string, unknown> | BlackboardFullSta
     version: Number(rec.version || 1),
     updated_by: String(rec.updated_by || 'system'),
     updated_at: (rec.updated_at as string | null) || null,
+    rules: Array.isArray(rec.rules) ? (rec.rules as BlackboardRuleItem[]) : [],
     guardrails: Array.isArray(rec.guardrails) ? (rec.guardrails as BlackboardFullState['guardrails']) : [],
     decisions: Array.isArray(rec.decisions) ? (rec.decisions as BlackboardFullState['decisions']) : [],
     history: Array.isArray(rec.history) ? (rec.history as BlackboardFullState['history']) : [],
@@ -1438,6 +1447,10 @@ async function connectSse() {
 
 function openBlackboardDialog() {
   blackboardDialogOpen.value = true
+}
+
+function openOfficeRulesDialog() {
+  officeRulesDialogOpen.value = true
 }
 
 function startPinMessage(m: ChatMessage) {
@@ -2205,6 +2218,22 @@ onUnmounted(() => {
       </div>
 
       <div class="flex items-center gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          class="h-7 px-2.5 text-xs gap-1.5 border-zinc-800 bg-zinc-900/70 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300"
+          @click="openOfficeRulesDialog"
+        >
+          <Shield class="w-3.5 h-3.5 text-amber-400" />
+          <span>{{ t('workspace.officeRulesBtn') }}</span>
+          <span
+            v-if="enabledOfficeRuleCount > 0"
+            class="text-[10px] font-mono px-1 rounded bg-amber-500/15 text-amber-300"
+          >
+            {{ enabledOfficeRuleCount }}
+          </span>
+        </Button>
+
         <Button
           variant="outline"
           size="sm"
@@ -4238,19 +4267,26 @@ onUnmounted(() => {
       </DialogContent>
     </Dialog>
 
-    <!-- Fixed-Size Division SHD Central Blackboard (Progress | Rules) -->
+    <!-- Pure PMO 4-Column Kanban Central Blackboard -->
     <BlackboardCommandDialog
       v-model:open="blackboardDialogOpen"
       :workspace-id="workspaceId"
       :workspace-name="workspaceName"
-      :blackboard="blackboardState"
       :agents="agents"
       :seated-agent-ids="workspaceTopology.blackboardAgentIds"
       :objectives="objectives"
       :tasks="tasks"
-      @blackboard-changed="applyBlackboardPayload"
       @objectives-changed="reloadObjectives"
       @tasks-changed="reloadTasks"
+    />
+
+    <!-- Standalone Top-Bar Office Rules Dialog -->
+    <OfficeRulesDialog
+      v-model:open="officeRulesDialogOpen"
+      :workspace-id="workspaceId"
+      :blackboard="blackboardState"
+      :agents="agents"
+      @blackboard-changed="applyBlackboardPayload"
     />
 
     <!-- Room Schedules Dialog -->

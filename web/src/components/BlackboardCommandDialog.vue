@@ -5,7 +5,6 @@ import {
   AlertTriangle,
   Check,
   ChevronDown,
-  History,
   Pencil,
   Play,
   Plus,
@@ -14,10 +13,8 @@ import {
   X,
 } from 'lucide-vue-next'
 import { api, extractApiError } from '@/services/api'
-import ChatMarkdown from '@/components/ChatMarkdown.vue'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import type { WorkspaceAgentItem } from '@/components/hex3d/HexWorkspace3D.vue'
-import { toggleMarkdownCheckboxAt } from '@/lib/markdown'
 import {
   Dialog,
   DialogContent,
@@ -28,6 +25,16 @@ export interface BlackboardGuardrail {
   id: string
   key: string
   value: string
+  updated_at?: string
+}
+
+export interface BlackboardRuleItem {
+  id: string
+  title: string
+  content: string
+  enabled: boolean
+  require_approval: boolean
+  agent_ids: string[]
   updated_at?: string
 }
 
@@ -53,6 +60,7 @@ export interface BlackboardHistoryEntry {
   actor_type?: string
   summary?: string
   content: string
+  rules?: BlackboardRuleItem[]
   guardrails?: BlackboardGuardrail[]
   updated_at?: string
 }
@@ -62,6 +70,7 @@ export interface BlackboardFullState {
   version: number
   updated_by: string
   updated_at?: string | null
+  rules: BlackboardRuleItem[]
   guardrails: BlackboardGuardrail[]
   decisions: BlackboardDecision[]
   history: BlackboardHistoryEntry[]
@@ -92,7 +101,6 @@ const props = defineProps<{
   open: boolean
   workspaceId: string
   workspaceName?: string
-  blackboard: BlackboardFullState
   agents: WorkspaceAgentItem[]
   seatedAgentIds: Set<string>
   objectives: BlackboardObjectiveItem[]
@@ -101,14 +109,12 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: 'update:open', value: boolean): void
-  (e: 'blackboard-changed', next: BlackboardFullState): void
   (e: 'objectives-changed'): void
   (e: 'tasks-changed'): void
 }>()
 
 const { t } = useI18n()
 
-const activeTab = ref<'progress' | 'rules'>('progress')
 const errorMsg = ref('')
 
 //顶部目标筛选栏与新建目标状态
@@ -138,14 +144,6 @@ const dispatchingTaskId = ref('')
 
 const blockerDrafts = reactive<Record<string, string>>({})
 const resolvingTaskId = ref('')
-
-//规则视图状态
-const rulesMode = ref<'read' | 'edit'>('read')
-const rulesDraft = ref('')
-const rulesTextareaRef = ref<HTMLTextAreaElement | null>(null)
-const savingRules = ref(false)
-const historyOpen = ref(false)
-const rollingBackVersion = ref<number | null>(null)
 
 const agentMap = computed(() => {
   const map = new Map<string, WorkspaceAgentItem>()
@@ -304,25 +302,11 @@ watch(
   },
 )
 
-//兼容合并旧版guardrails字段，保存时统一收敛至纯Markdown规则正文
-const effectiveRulesMarkdown = computed(() => {
-  const body = (props.blackboard.content || '').trim()
-  const legacyRules = (props.blackboard.guardrails || []).filter((g) => g.key && g.value)
-  if (legacyRules.length === 0) return body
-  const missingLines = legacyRules
-    .filter((g) => !body.includes(g.key))
-    .map((g) => `- **${g.key}**：${g.value}`)
-  if (missingLines.length === 0) return body
-  return body ? `${missingLines.join('\n')}\n\n${body}` : missingLines.join('\n')
-})
-
 watch(
   () => props.open,
   (isOpen) => {
     if (!isOpen) return
     errorMsg.value = ''
-    rulesMode.value = 'read'
-    historyOpen.value = false
     editingTaskId.value = null
     showArchivedPopover.value = false
     creatingObjectiveOpen.value = false
@@ -597,77 +581,6 @@ async function submitUnblock(card: BlackboardTaskItem) {
     resolvingTaskId.value = ''
   }
 }
-
-function enterEditRules() {
-  rulesDraft.value = effectiveRulesMarkdown.value
-  historyOpen.value = false
-  rulesMode.value = 'edit'
-  nextTick(() => {
-    rulesTextareaRef.value?.focus()
-  })
-}
-
-async function saveRules() {
-  if (savingRules.value) return
-  savingRules.value = true
-  errorMsg.value = ''
-  try {
-    const { data } = await api.put(`/workspaces/${props.workspaceId}/blackboard`, {
-      content: rulesDraft.value,
-      guardrails: [],
-      summary: 'Updated Office Rules',
-    })
-    emit('blackboard-changed', data)
-    rulesMode.value = 'read'
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
-  } finally {
-    savingRules.value = false
-  }
-}
-
-async function onToggleRulesCheckbox(taskIdx: number) {
-  const updated = toggleMarkdownCheckboxAt(effectiveRulesMarkdown.value, taskIdx)
-  if (updated === effectiveRulesMarkdown.value) return
-  errorMsg.value = ''
-  try {
-    const { data } = await api.put(`/workspaces/${props.workspaceId}/blackboard`, {
-      content: updated,
-      guardrails: [],
-      summary: 'Updated checklist in Office Rules',
-    })
-    emit('blackboard-changed', data)
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
-  }
-}
-
-async function rollbackToVersion(ver: number) {
-  if (rollingBackVersion.value !== null) return
-  rollingBackVersion.value = ver
-  errorMsg.value = ''
-  try {
-    const { data } = await api.post(`/workspaces/${props.workspaceId}/blackboard/rollback`, {
-      target_version: ver,
-    })
-    emit('blackboard-changed', data)
-    rulesDraft.value = data.content || ''
-    rulesMode.value = 'read'
-    historyOpen.value = false
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('common.requestFailed'))
-  } finally {
-    rollingBackVersion.value = null
-  }
-}
-
-function formatTimeShort(iso?: string | null): string {
-  if (!iso) return ''
-  const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
 </script>
 
 <template>
@@ -680,124 +593,39 @@ function formatTimeShort(iso?: string | null): string {
       <!--全境封锁风1px顶部琥珀扫描细线-->
       <div class="h-px w-full bg-gradient-to-r from-amber-400/80 via-amber-500/25 to-transparent shrink-0" />
 
-      <!--固定46px顶栏：全部文字13px无行高偏移共线-->
+      <!--固定46px纯粹看板顶栏：无Tab切换，全部文案严格共线-->
       <div class="h-[46px] px-5 border-b border-zinc-800/80 bg-[#0e0e11] flex items-center justify-between gap-4 shrink-0">
         <div class="flex items-center h-full min-w-0">
-          <div class="flex items-center h-full min-w-0">
-            <span class="w-1.5 h-1.5 bg-amber-400 rotate-45 shadow-[0_0_8px_rgba(251,191,36,0.75)] mr-2.5 shrink-0" />
-            <DialogTitle class="text-[13px] leading-none font-semibold text-zinc-100 shrink-0">
-              {{ t('workspace.blackboard') }}
-            </DialogTitle>
-            <template v-if="workspaceName">
-              <span class="hidden sm:block h-3.5 w-px bg-zinc-800 mx-3 shrink-0" />
-              <span class="hidden sm:block text-[13px] leading-none text-zinc-400 truncate max-w-[200px]">
-                {{ workspaceName }}
-              </span>
-            </template>
-          </div>
-
-          <span class="hidden sm:block h-3.5 w-px bg-zinc-800/70 mx-5 shrink-0" />
-
-          <nav class="flex items-center h-full gap-6 ml-4 sm:ml-0">
-            <button
-              type="button"
-              class="relative h-full inline-flex items-center gap-1.5 text-[13px] leading-none transition-colors cursor-pointer focus:outline-none focus-visible:outline-none"
-              :class="
-                activeTab === 'progress'
-                  ? 'text-zinc-100 font-medium'
-                  : 'text-zinc-500 hover:text-zinc-200'
-              "
-              @click="activeTab = 'progress'"
-            >
-              <span>{{ t('workspace.bbTabProgress') }}</span>
-              <span
-                v-if="totalBlockedCount > 0"
-                class="px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-amber-500/20 text-amber-300 leading-none"
-              >
-                {{ totalBlockedCount }}
-              </span>
-              <span
-                v-if="activeTab === 'progress'"
-                class="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-400"
-              />
-            </button>
-
-            <button
-              type="button"
-              class="relative h-full inline-flex items-center gap-1.5 text-[13px] leading-none transition-colors cursor-pointer focus:outline-none focus-visible:outline-none"
-              :class="
-                activeTab === 'rules'
-                  ? 'text-zinc-100 font-medium'
-                  : 'text-zinc-500 hover:text-zinc-200'
-              "
-              @click="activeTab = 'rules'"
-            >
-              <span>{{ t('workspace.bbTabRules') }}</span>
-              <span
-                v-if="activeTab === 'rules'"
-                class="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-400"
-              />
-            </button>
-          </nav>
+          <span class="w-1.5 h-1.5 bg-amber-400 rotate-45 shadow-[0_0_8px_rgba(251,191,36,0.75)] mr-2.5 shrink-0" />
+          <DialogTitle class="text-[13px] leading-none font-semibold text-zinc-100 shrink-0">
+            {{ t('workspace.blackboard') }}
+          </DialogTitle>
+          <template v-if="workspaceName">
+            <span class="hidden sm:block h-3.5 w-px bg-zinc-800 mx-3 shrink-0" />
+            <span class="hidden sm:block text-[13px] leading-none text-zinc-400 truncate max-w-[240px]">
+              {{ workspaceName }}
+            </span>
+          </template>
+          <span
+            v-if="totalBlockedCount > 0"
+            class="ml-3 px-1.5 py-0.5 rounded-[3px] text-[10px] font-mono bg-amber-500/20 border border-amber-500/40 text-amber-300 leading-none shrink-0"
+          >
+            {{ t('workspace.bbBlockedCountShort', { count: totalBlockedCount }) }}
+          </span>
         </div>
 
         <div class="flex items-center gap-2 shrink-0">
-          <template v-if="activeTab === 'progress'">
-            <span class="inline-flex items-center gap-1.5 text-xs leading-none text-zinc-400 mr-1">
-              <span
-                class="w-1.5 h-1.5 rounded-full shrink-0"
-                :class="seatedOnlineCount > 0 ? 'bg-emerald-400' : 'bg-zinc-600'"
-              />
-              <span>{{ t('workspace.roundtableSeatedBadge', { seated: seatedAgents.length, total: agents.length }) }}</span>
-            </span>
-          </template>
-
-          <template v-else>
-            <template v-if="rulesMode === 'read'">
-              <button
-                v-if="blackboard.history.length > 0"
-                type="button"
-                :title="t('workspace.bbHistoryTitle')"
-                class="h-7 w-7 rounded-[4px] border border-zinc-800 bg-zinc-900/80 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
-                :class="
-                  historyOpen
-                    ? 'border-amber-500/45 text-amber-300'
-                    : 'text-zinc-400 hover:text-zinc-100 hover:border-zinc-700'
-                "
-                @click="historyOpen = !historyOpen"
-              >
-                <History class="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                class="h-7 px-3 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-amber-500/45 text-xs leading-none text-zinc-200 hover:text-amber-300 inline-flex items-center transition-colors cursor-pointer focus:outline-none"
-                @click="enterEditRules"
-              >
-                {{ t('workspace.bbEditRulesBtn') }}
-              </button>
-            </template>
-            <template v-else>
-              <button
-                type="button"
-                class="h-7 px-2.5 rounded-[4px] border border-zinc-800 bg-zinc-900 hover:border-zinc-700 text-xs leading-none text-zinc-300 hover:text-zinc-100 inline-flex items-center transition-colors cursor-pointer focus:outline-none"
-                @click="rulesMode = 'read'"
-              >
-                {{ t('common.cancel') }}
-              </button>
-              <button
-                type="button"
-                class="h-7 px-3 rounded-[4px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs leading-none inline-flex items-center transition-colors cursor-pointer focus:outline-none"
-                :disabled="savingRules"
-                @click="saveRules"
-              >
-                {{ savingRules ? t('common.saving') : t('common.save') }}
-              </button>
-            </template>
-          </template>
+          <span class="inline-flex items-center gap-1.5 text-xs leading-none text-zinc-400 mr-1">
+            <span
+              class="w-1.5 h-1.5 rounded-full shrink-0"
+              :class="seatedOnlineCount > 0 ? 'bg-emerald-400' : 'bg-zinc-600'"
+            />
+            <span>{{ t('workspace.roundtableSeatedBadge', { seated: seatedAgents.length, total: agents.length }) }}</span>
+          </span>
 
           <button
             type="button"
-            :title="t('common.close')"
+            :aria-label="t('common.close')"
             class="h-7 w-7 rounded-[4px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
             @click="emit('update:open', false)"
           >
@@ -817,9 +645,9 @@ function formatTimeShort(iso?: string | null): string {
         </button>
       </div>
 
-      <!--视图一：进展（人类PMO四列看板泳道：待办 | 进行中 | 阻塞 | 已完成）-->
-      <div v-if="activeTab === 'progress'" class="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <!--二级目标筛选与操作栏-->
+      <!--100%纯粹的人类PMO四列看板泳道（待办 | 进行中 | 阻塞 | 已完成）-->
+      <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
+        <!--目标筛选与操作栏-->
         <div class="px-4 py-2 border-b border-zinc-800/75 bg-zinc-950/80 flex items-center justify-between gap-2 shrink-0">
           <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
             <button
@@ -861,7 +689,7 @@ function formatTimeShort(iso?: string | null): string {
               <button
                 v-if="selectedObjectiveId === obj.id"
                 type="button"
-                :title="t('workspace.bbCompleteObjectiveTitle')"
+                :aria-label="t('workspace.bbCompleteObjectiveTitle')"
                 class="h-full px-1 text-zinc-400 hover:text-emerald-400 inline-flex items-center cursor-pointer"
                 @click="setObjectiveStatus(obj.id, 'done')"
               >
@@ -870,7 +698,7 @@ function formatTimeShort(iso?: string | null): string {
               <button
                 v-if="selectedObjectiveId === obj.id"
                 type="button"
-                :title="t('common.delete')"
+                :aria-label="t('common.delete')"
                 class="h-full pr-1.5 pl-0.5 text-zinc-500 hover:text-red-400 inline-flex items-center cursor-pointer"
                 @click="removeObjective(obj.id)"
               >
@@ -889,7 +717,6 @@ function formatTimeShort(iso?: string | null): string {
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
-            <!--选中了空目标时支持一键交由工蜂拆解推进-->
             <button
               v-if="
                 selectedActiveObjective &&
@@ -927,7 +754,7 @@ function formatTimeShort(iso?: string | null): string {
                   <div class="flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
-                      :title="t('workspace.bbReopenObjectiveTitle')"
+                      :aria-label="t('workspace.bbReopenObjectiveTitle')"
                       class="p-1 rounded text-zinc-400 hover:text-zinc-100 cursor-pointer"
                       @click="setObjectiveStatus(arch.id, 'active')"
                     >
@@ -935,7 +762,7 @@ function formatTimeShort(iso?: string | null): string {
                     </button>
                     <button
                       type="button"
-                      :title="t('common.delete')"
+                      :aria-label="t('common.delete')"
                       class="p-1 rounded text-zinc-500 hover:text-red-400 cursor-pointer"
                       @click="removeObjective(arch.id)"
                     >
@@ -957,7 +784,7 @@ function formatTimeShort(iso?: string | null): string {
           </div>
         </div>
 
-        <!--按需滑出的单行新建目标条（支持仅建目标分组，或直接下达给工蜂拆解）-->
+        <!--按需滑出的单行新建目标条-->
         <div
           v-if="creatingObjectiveOpen"
           class="px-4 py-2 border-b border-zinc-800/75 bg-zinc-900/55 flex items-center gap-2 shrink-0"
@@ -1013,7 +840,7 @@ function formatTimeShort(iso?: string | null): string {
           </button>
         </div>
 
-        <!--四列等宽PMO看板泳道：待办 | 进行中 | 阻塞 | 已完成-->
+        <!--四列等宽PMO看板泳道-->
         <div class="flex-1 min-h-0 grid grid-cols-4 divide-x divide-zinc-800/75 overflow-hidden">
           <div
             v-for="lane in lanes"
@@ -1037,7 +864,7 @@ function formatTimeShort(iso?: string | null): string {
               <button
                 v-if="lane.key === 'todo'"
                 type="button"
-                :title="t('workspace.bbNewCardBtn')"
+                :aria-label="t('workspace.bbNewCardBtn')"
                 class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800/80 transition-colors cursor-pointer focus:outline-none"
                 @click="openNewCardComposer"
               >
@@ -1109,7 +936,6 @@ function formatTimeShort(iso?: string | null): string {
                 @dragstart="onCardDragStart($event, card)"
                 @dragend="onCardDragEnd"
               >
-                <!--目标归属标签（在全部目标视图下显示）与悬停编辑删除-->
                 <div
                   v-if="(selectedObjectiveId === 'all' && getObjectiveTitle(card.objective_id)) || editingTaskId !== card.id"
                   class="flex items-center justify-between gap-1.5"
@@ -1125,7 +951,7 @@ function formatTimeShort(iso?: string | null): string {
                   <div class="opacity-0 group-hover/card:opacity-100 transition-opacity flex items-center gap-0.5 shrink-0">
                     <button
                       type="button"
-                      :title="t('workspace.bbRenameItemTitle')"
+                      :aria-label="t('workspace.bbRenameItemTitle')"
                       class="p-0.5 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer"
                       @click.stop="startEditCard(card)"
                     >
@@ -1133,7 +959,7 @@ function formatTimeShort(iso?: string | null): string {
                     </button>
                     <button
                       type="button"
-                      :title="t('workspace.deleteTaskTitle')"
+                      :aria-label="t('workspace.deleteTaskTitle')"
                       class="p-0.5 rounded text-zinc-500 hover:text-red-400 cursor-pointer"
                       @click.stop="removeCard(card.id)"
                     >
@@ -1142,7 +968,6 @@ function formatTimeShort(iso?: string | null): string {
                   </div>
                 </div>
 
-                <!--卡片标题（双击或点铅笔内联改名）-->
                 <div v-if="editingTaskId === card.id">
                   <input
                     v-model="editTaskTitle"
@@ -1168,7 +993,6 @@ function formatTimeShort(iso?: string | null): string {
                   {{ card.title }}
                 </div>
 
-                <!--阻塞列专属：原因摘要与一行裁决解除输入-->
                 <template v-if="lane.key === 'blocked'">
                   <div
                     v-if="card.description && card.description.trim() !== card.title.trim()"
@@ -1195,7 +1019,6 @@ function formatTimeShort(iso?: string | null): string {
                   </div>
                 </template>
 
-                <!--卡片底栏：责任工蜂选择 + 快捷派发或完成-->
                 <div class="flex items-center justify-between gap-1.5 pt-0.5">
                   <div class="flex items-center gap-1 min-w-0">
                     <ProviderGlyph
@@ -1237,7 +1060,7 @@ function formatTimeShort(iso?: string | null): string {
                   <button
                     v-else-if="lane.key === 'in_progress'"
                     type="button"
-                    :title="t('workspace.statusDone')"
+                    :aria-label="t('workspace.statusDone')"
                     class="p-1 rounded text-zinc-400 hover:text-emerald-400 hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
                     @click.stop="moveCardToLane(card, 'done')"
                   >
@@ -1256,7 +1079,6 @@ function formatTimeShort(iso?: string | null): string {
                 </div>
               </div>
 
-              <!--空泳道克制留白提示（待办列点击可直接新建）-->
               <button
                 v-if="lane.items.length === 0 && !(lane.key === 'todo' && addingCardOpen)"
                 type="button"
@@ -1269,71 +1091,6 @@ function formatTimeShort(iso?: string | null): string {
             </div>
           </div>
         </div>
-      </div>
-
-      <!--视图二：规则（同样锁定960x580面板尺寸，与任务看板严格隔离）-->
-      <div v-else class="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <div
-          v-if="historyOpen && rulesMode === 'read'"
-          class="px-5 py-2 border-b border-zinc-800/75 bg-zinc-900/50 max-h-36 overflow-y-auto divide-y divide-zinc-800/50 shrink-0"
-        >
-          <div v-if="blackboard.history.length === 0" class="text-zinc-500 py-1">
-            {{ t('workspace.bbNoHistory') }}
-          </div>
-          <div
-            v-for="h in blackboard.history"
-            :key="h.version"
-            class="py-1.5 flex items-center justify-between gap-2"
-          >
-            <div class="flex items-center gap-2 min-w-0">
-              <span class="font-mono text-[11px] text-amber-300 shrink-0">v{{ h.version }}</span>
-              <span class="text-[11px] font-mono text-zinc-500 shrink-0">{{ formatTimeShort(h.updated_at) }}</span>
-              <span class="text-zinc-400 truncate">{{ h.summary || h.updated_by }}</span>
-            </div>
-            <button
-              type="button"
-              class="h-6 px-2.5 rounded-[3px] border border-zinc-800 hover:border-amber-500/40 text-[11px] text-zinc-300 hover:text-amber-300 transition-colors cursor-pointer shrink-0"
-              :disabled="rollingBackVersion !== null"
-              @click="rollbackToVersion(h.version)"
-            >
-              {{ t('workspace.bbRollbackBtn') }}
-            </button>
-          </div>
-        </div>
-
-        <div v-if="rulesMode === 'read'" class="flex-1 overflow-y-auto px-7 py-5">
-          <div
-            v-if="!effectiveRulesMarkdown"
-            class="h-full flex flex-col items-center justify-center gap-3 text-zinc-500"
-          >
-            <span>{{ t('workspace.bbEmptyRules') }}</span>
-            <button
-              type="button"
-              class="h-8 px-3.5 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-amber-500/45 text-xs text-zinc-200 hover:text-amber-300 transition-colors cursor-pointer"
-              @click="enterEditRules"
-            >
-              {{ t('workspace.bbEditRulesBtn') }}
-            </button>
-          </div>
-          <ChatMarkdown
-            v-else
-            :content="effectiveRulesMarkdown"
-            :interactive-checkboxes="true"
-            @toggle-checkbox="onToggleRulesCheckbox"
-          />
-        </div>
-
-        <textarea
-          v-else
-          ref="rulesTextareaRef"
-          v-model="rulesDraft"
-          :placeholder="t('workspace.bbRulesPlaceholder')"
-          class="flex-1 w-full px-7 py-5 bg-zinc-950/40 font-mono text-xs leading-relaxed text-zinc-200 placeholder:text-zinc-600 focus:outline-none resize-none"
-          @keydown.meta.s.prevent="saveRules"
-          @keydown.ctrl.s.prevent="saveRules"
-          @keydown.meta.enter.prevent="saveRules"
-          @keydown.ctrl.enter.prevent="saveRules"
-        />
       </div>
     </DialogContent>
   </Dialog>
