@@ -73,10 +73,6 @@ export default {
       name: 'Blank Floor',
       description: 'Start with an empty hexagonal deck and place workers freely',
     },
-    'foreign-trade-b2b': {
-      name: 'Global B2B Trade Desk',
-      description: 'Cross-border wholesale & OEM squad: RFQ qualification, FOB/CIF/DDP tiered costing, PI compliance check, and buyer follow-up',
-    },
     'dev-duo': {
       name: 'Architect & Dev Duo',
       description: 'Claude leads system design & code review while Codex implements code & tests',
@@ -108,7 +104,7 @@ export default {
     noStations: 'No workers stationed',
     deleteFloor: 'Delete Floor',
     floorName: 'Floor Name',
-    floorNamePlaceholder: 'e.g. Global Trade Desk / Core R&D',
+    floorNamePlaceholder: 'e.g. Core R&D / Ops Studio',
     slugLabel: 'Identifier (Slug)',
     slugPlaceholder: 'core-team',
     templateLabel: 'Preset Template',
@@ -142,7 +138,7 @@ export default {
     mountAndEnter: 'Assign & Enter Floor',
     mountFailed: 'Failed to assign worker',
     workerName: 'Worker Name',
-    workerNameInputPlaceholder: 'Any language, e.g. B2B Quoter / Payment API',
+    workerNameInputPlaceholder: 'Any language, e.g. Arch Reviewer / Payment API',
     workerNameShortPlaceholder: 'Worker display name',
     workerSlug: 'Worker Slug',
     targetDevice: 'Target Device',

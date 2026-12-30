@@ -48,9 +48,9 @@ async def test_seed_templates_and_usage_summary(client: AsyncClient):
     tpls = await client.get("/api/v1/workspace-templates", headers=h)
     assert tpls.status_code == 200
     items = tpls.json()["items"]
-    assert len(items) == 4
+    assert len(items) == 3
     slugs = {t["slug"] for t in items}
-    assert "foreign-trade-b2b" in slugs
+    assert slugs == {"dev-duo", "fullstack-trio", "research-studio"}
 
     created = await client.post(
         "/api/v1/workspaces/from-template",
@@ -85,7 +85,7 @@ async def test_seed_templates_and_usage_summary(client: AsyncClient):
     assert usage.json()["by_provider"][0]["cached_tokens"] == 20
 
 
-async def test_foreign_trade_template_auto_provisions_subdirs_and_git_endpoints(
+async def test_fullstack_template_auto_provisions_subdirs_and_git_endpoints(
     client: AsyncClient,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -94,8 +94,8 @@ async def test_foreign_trade_template_auto_provisions_subdirs_and_git_endpoints(
     factory = get_session_factory()
     async with factory() as db:
         dev = BridgeDevice(
-            name="trade-mac",
-            token_hash="hash-trade-1",
+            name="studio-mac",
+            token_hash="hash-studio-1",
             status="online",
             allowed_roots=["/srv/workspace"],
             providers_report=[
@@ -136,13 +136,13 @@ async def test_foreign_trade_template_auto_provisions_subdirs_and_git_endpoints(
                     "branch": "main",
                     "repo_root": params["path"],
                     "changed_count": 1,
-                    "files": [{"status": "M", "path": "quote.md"}],
+                    "files": [{"status": "M", "path": "spec.md"}],
                 },
             }
         if method == "fs.git_diff":
             return {
                 "ok": True,
-                "result": {"is_git": True, "diff": "@@ -1 +1 @@\n-FOB $12\n+FOB $11.4\n", "truncated": False},
+                "result": {"is_git": True, "diff": "@@ -1 +1 @@\n-v1\n+v2\n", "truncated": False},
             }
         return {"ok": False, "error": f"unexpected {method}"}
 
@@ -150,7 +150,7 @@ async def test_foreign_trade_template_auto_provisions_subdirs_and_git_endpoints(
 
     res = await client.post(
         "/api/v1/workspaces/from-template",
-        json={"template_slug": "foreign-trade-b2b", "slug": "trade-desk", "name": "海外小B外贸组"},
+        json={"template_slug": "fullstack-trio", "slug": "core-squad", "name": "全栈交付组"},
         headers=h,
     )
     assert res.status_code == 201
@@ -159,19 +159,19 @@ async def test_foreign_trade_template_auto_provisions_subdirs_and_git_endpoints(
     agents = ws["agents"]
     assert len(agents) == 3
     assert set(mkdir_calls) == {
-        "/srv/workspace/trade-desk/trade-lead",
-        "/srv/workspace/trade-desk/sourcing-quoter",
-        "/srv/workspace/trade-desk/outreach-ops",
+        "/srv/workspace/core-squad/lead",
+        "/srv/workspace/core-squad/builder",
+        "/srv/workspace/core-squad/reviewer",
     }
     for ag in agents:
         assert ag["device_id"] == dev_id
         assert ag["device_online"] is True
         assert ag["permission_mode"] == "acceptEdits"
-        # antigravity was unavailable on trade-mac, so outreach-ops fell back to an available provider
+        # antigravity was unavailable on studio-mac, so reviewer fell back to an available provider
         assert ag["provider_id"] in ("claude", "codex")
 
     bb = await client.get(f"/api/v1/workspaces/{ws_id}/blackboard", headers=h)
-    assert "FOB" in bb.json()["content"]
+    assert "全栈交付三人组" in bb.json()["content"]
 
     # Unbound device must be rejected with 403
     forbidden = await client.get(
@@ -183,7 +183,7 @@ async def test_foreign_trade_template_auto_provisions_subdirs_and_git_endpoints(
 
     gs = await client.get(
         f"/api/v1/workspaces/{ws_id}/git-status",
-        params={"device_id": dev_id, "path": "/srv/workspace/trade-desk/trade-lead"},
+        params={"device_id": dev_id, "path": "/srv/workspace/core-squad/lead"},
         headers=h,
     )
     assert gs.status_code == 200
@@ -192,21 +192,21 @@ async def test_foreign_trade_template_auto_provisions_subdirs_and_git_endpoints(
 
     gd = await client.get(
         f"/api/v1/workspaces/{ws_id}/git-diff",
-        params={"device_id": dev_id, "path": "/srv/workspace/trade-desk/trade-lead", "file": "quote.md"},
+        params={"device_id": dev_id, "path": "/srv/workspace/core-squad/lead", "file": "spec.md"},
         headers=h,
     )
     assert gd.status_code == 200
-    assert "+FOB $11.4" in gd.json()["diff"]
+    assert "+v2" in gd.json()["diff"]
 
     att = await client.post(
         f"/api/v1/workspaces/{ws_id}/attachments",
         json={
             "device_id": dev_id,
-            "working_dir": "/srv/workspace/trade-desk/trade-lead",
-            "filename": "rfq.png",
+            "working_dir": "/srv/workspace/core-squad/lead",
+            "filename": "screen.png",
             "content_base64": "aGVsbG8=",
         },
         headers=h,
     )
     assert att.status_code == 201
-    assert att.json()["rel_path"] == ".bee-attachments/rfq.png"
+    assert att.json()["rel_path"] == ".bee-attachments/screen.png"

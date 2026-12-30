@@ -73,10 +73,6 @@ export default {
       name: '空白楼层',
       description: '从零自由编排六边形工位与过道',
     },
-    'foreign-trade-b2b': {
-      name: '海外小B外贸业务组',
-      description: '面向跨境小B批发与定制订单：询盘分级、FOB/CIF/DDP 阶梯核价、PI 单据审查与多触点海外买家跟进',
-    },
     'dev-duo': {
       name: '架构与研发双核组',
       description: 'Claude 负责方案设计与审查，Codex 负责代码落地与测试验证',
@@ -108,7 +104,7 @@ export default {
     noStations: '暂无工位',
     deleteFloor: '删除楼层',
     floorName: '名称',
-    floorNamePlaceholder: '例如：海外外贸一组 / 核心研发室',
+    floorNamePlaceholder: '例如：核心研发室 / 数据巡检组',
     slugLabel: '标识 (Slug)',
     slugPlaceholder: 'core-team',
     templateLabel: '模板',
@@ -142,7 +138,7 @@ export default {
     mountAndEnter: '派驻并进入楼层',
     mountFailed: '挂载失败',
     workerName: '工蜂名称',
-    workerNameInputPlaceholder: '支持中文或英文，例如：外贸核价 / Payment API',
+    workerNameInputPlaceholder: '支持中文或英文，例如：架构审查 / Payment API',
     workerNameShortPlaceholder: '支持中文或英文',
     workerSlug: '工蜂标识 (Slug)',
     targetDevice: '目标设备',
