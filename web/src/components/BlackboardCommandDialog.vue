@@ -706,35 +706,39 @@ function formatTimeShort(iso?: string | null): string {
 <template>
   <Dialog :open="open" @update:open="emit('update:open', $event)">
     <DialogContent
+      :show-close-button="false"
       class="sm:max-w-[740px] w-[calc(100vw-28px)] h-[540px] max-h-[calc(100vh-40px)] p-0 gap-0 rounded-[5px] overflow-hidden bg-[#0b0b0d] border border-zinc-800/85 shadow-[0_28px_80px_rgba(0,0,0,0.88)] focus:outline-none focus-visible:outline-none focus-visible:ring-0 flex flex-col text-xs"
+      @open-auto-focus.prevent="newObjectiveInputRef?.focus()"
     >
       <!--全境封锁风1px顶部琥珀扫描细线-->
       <div class="h-px w-full bg-gradient-to-r from-amber-400/80 via-amber-500/25 to-transparent shrink-0" />
 
-      <!--固定48px战术顶栏：标题 + 下划线激光页签 + 当前视图状态/低频操作-->
-      <div class="h-12 px-5 pr-12 border-b border-zinc-800/80 bg-[#0e0e11] flex items-center justify-between gap-4 shrink-0">
+      <!--固定48px战术顶栏：统一13px无行高偏移基线，全部文案严格共线-->
+      <div class="h-12 px-5 border-b border-zinc-800/80 bg-[#0e0e11] flex items-center justify-between gap-4 shrink-0">
         <div class="flex items-center h-full min-w-0">
-          <div class="flex items-center gap-2.5 min-w-0">
-            <span class="w-1.5 h-1.5 bg-amber-400 rotate-45 shadow-[0_0_8px_rgba(251,191,36,0.75)] shrink-0" />
-            <DialogTitle class="text-sm font-semibold tracking-wide text-zinc-100 shrink-0">
+          <div class="flex items-center h-full min-w-0">
+            <span class="w-1.5 h-1.5 bg-amber-400 rotate-45 shadow-[0_0_8px_rgba(251,191,36,0.75)] mr-2.5 shrink-0" />
+            <DialogTitle class="text-[13px] leading-none font-semibold text-zinc-100 shrink-0">
               {{ t('workspace.blackboard') }}
             </DialogTitle>
-            <span
-              v-if="workspaceName"
-              class="hidden sm:inline-block text-[11px] font-mono text-zinc-500 truncate max-w-[180px]"
-            >
-              / {{ workspaceName }}
-            </span>
+            <template v-if="workspaceName">
+              <span class="hidden sm:block h-3.5 w-px bg-zinc-800 mx-3 shrink-0" />
+              <span class="hidden sm:block text-[13px] leading-none text-zinc-400 truncate max-w-[190px]">
+                {{ workspaceName }}
+              </span>
+            </template>
           </div>
 
-          <nav class="flex items-center h-full gap-6 ml-6">
+          <span class="hidden sm:block h-3.5 w-px bg-zinc-800/70 mx-5 shrink-0" />
+
+          <nav class="flex items-center h-full gap-6 ml-4 sm:ml-0">
             <button
               type="button"
-              class="h-full inline-flex items-center gap-1.5 border-b-2 text-[13px] transition-colors cursor-pointer"
+              class="relative h-full inline-flex items-center gap-1.5 text-[13px] leading-none transition-colors cursor-pointer focus:outline-none focus-visible:outline-none"
               :class="
                 activeTab === 'progress'
-                  ? 'border-amber-400 text-zinc-100 font-medium'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-200'
+                  ? 'text-zinc-100 font-medium'
+                  : 'text-zinc-500 hover:text-zinc-200'
               "
               @click="activeTab = 'progress'"
             >
@@ -745,31 +749,39 @@ function formatTimeShort(iso?: string | null): string {
               >
                 {{ totalBlockedCount }}
               </span>
+              <span
+                v-if="activeTab === 'progress'"
+                class="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-400"
+              />
             </button>
 
             <button
               type="button"
-              class="h-full inline-flex items-center gap-1.5 border-b-2 text-[13px] transition-colors cursor-pointer"
+              class="relative h-full inline-flex items-center gap-1.5 text-[13px] leading-none transition-colors cursor-pointer focus:outline-none focus-visible:outline-none"
               :class="
                 activeTab === 'rules'
-                  ? 'border-amber-400 text-zinc-100 font-medium'
-                  : 'border-transparent text-zinc-500 hover:text-zinc-200'
+                  ? 'text-zinc-100 font-medium'
+                  : 'text-zinc-500 hover:text-zinc-200'
               "
               @click="activeTab = 'rules'"
             >
               <span>{{ t('workspace.bbTabRules') }}</span>
+              <span
+                v-if="activeTab === 'rules'"
+                class="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-400"
+              />
             </button>
           </nav>
         </div>
 
-        <div class="flex items-center gap-1.5 shrink-0">
+        <div class="flex items-center gap-2 shrink-0">
           <template v-if="activeTab === 'progress'">
-            <span class="inline-flex items-center gap-1.5 text-[11px] font-mono text-zinc-400">
+            <span class="inline-flex items-center gap-1.5 text-xs leading-none text-zinc-400 mr-1">
               <span
-                class="w-1.5 h-1.5 rounded-full"
+                class="w-1.5 h-1.5 rounded-full shrink-0"
                 :class="seatedOnlineCount > 0 ? 'bg-emerald-400' : 'bg-zinc-600'"
               />
-              {{ t('workspace.roundtableSeatedBadge', { seated: seatedAgents.length, total: agents.length }) }}
+              <span>{{ t('workspace.roundtableSeatedBadge', { seated: seatedAgents.length, total: agents.length }) }}</span>
             </span>
           </template>
 
@@ -779,7 +791,7 @@ function formatTimeShort(iso?: string | null): string {
                 v-if="blackboard.history.length > 0"
                 type="button"
                 :title="t('workspace.bbHistoryTitle')"
-                class="h-7 w-7 rounded-[4px] border border-zinc-800 bg-zinc-900/80 inline-flex items-center justify-center transition-colors cursor-pointer"
+                class="h-7 w-7 rounded-[4px] border border-zinc-800 bg-zinc-900/80 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
                 :class="
                   historyOpen
                     ? 'border-amber-500/45 text-amber-300'
@@ -791,7 +803,7 @@ function formatTimeShort(iso?: string | null): string {
               </button>
               <button
                 type="button"
-                class="h-7 px-3 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-amber-500/45 text-xs text-zinc-200 hover:text-amber-300 transition-colors cursor-pointer"
+                class="h-7 px-3 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-amber-500/45 text-xs leading-none text-zinc-200 hover:text-amber-300 inline-flex items-center transition-colors cursor-pointer focus:outline-none"
                 @click="enterEditRules"
               >
                 {{ t('workspace.bbEditRulesBtn') }}
@@ -800,14 +812,14 @@ function formatTimeShort(iso?: string | null): string {
             <template v-else>
               <button
                 type="button"
-                class="h-7 px-2.5 rounded-[4px] border border-zinc-800 bg-zinc-900 hover:border-zinc-700 text-xs text-zinc-300 hover:text-zinc-100 transition-colors cursor-pointer"
+                class="h-7 px-2.5 rounded-[4px] border border-zinc-800 bg-zinc-900 hover:border-zinc-700 text-xs leading-none text-zinc-300 hover:text-zinc-100 inline-flex items-center transition-colors cursor-pointer focus:outline-none"
                 @click="rulesMode = 'read'"
               >
                 {{ t('common.cancel') }}
               </button>
               <button
                 type="button"
-                class="h-7 px-3 rounded-[4px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs transition-colors cursor-pointer"
+                class="h-7 px-3 rounded-[4px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs leading-none inline-flex items-center transition-colors cursor-pointer focus:outline-none"
                 :disabled="savingRules"
                 @click="saveRules"
               >
@@ -815,6 +827,15 @@ function formatTimeShort(iso?: string | null): string {
               </button>
             </template>
           </template>
+
+          <button
+            type="button"
+            :title="t('common.close')"
+            class="h-7 w-7 rounded-[4px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
+            @click="emit('update:open', false)"
+          >
+            <X class="w-4 h-4" />
+          </button>
         </div>
       </div>
 
@@ -1248,7 +1269,7 @@ function formatTimeShort(iso?: string | null): string {
                 <div class="flex items-center gap-2.5 min-w-0">
                   <ProviderGlyph :provider-id="ag.provider_id" class="w-4 h-4 shrink-0" />
                   <span
-                    class="text-[13px] font-medium truncate"
+                    class="text-[13px] leading-none font-medium truncate"
                     :class="selectedLeadId === ag.id ? 'text-amber-200' : 'text-zinc-100'"
                   >
                     {{ ag.display_name || ag.slug }}
@@ -1259,7 +1280,7 @@ function formatTimeShort(iso?: string | null): string {
                   >
                     {{ t('workspace.bbCoordinatorTag') }}
                   </span>
-                  <span v-if="ag.role_title" class="text-[11px] font-mono text-zinc-500 truncate">
+                  <span v-if="ag.role_title" class="text-xs leading-none font-mono text-zinc-500 truncate">
                     {{ ag.role_title }}
                   </span>
                 </div>
@@ -1344,23 +1365,25 @@ function formatTimeShort(iso?: string | null): string {
 
         <!--第三段：底部常驻目标下达栏（左选主责工蜂 + 中输目标 + 右侧等高「仅登记 / 下达推进」）-->
         <div class="px-4 py-3 border-t border-zinc-800/80 bg-[#0e0e11] flex items-center gap-2 shrink-0">
-          <select
-            v-if="agents.length > 0"
-            v-model="selectedLeadId"
-            class="h-8 px-2.5 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-zinc-700 text-xs font-mono text-amber-300 focus:outline-none cursor-pointer max-w-[144px] truncate shrink-0"
-          >
-            <option value="" class="bg-zinc-950 text-amber-300">
-              @{{ t('workspace.bbAutoLead') }}
-            </option>
-            <option
-              v-for="ag in orderedRosterAgents"
-              :key="ag.id"
-              :value="ag.id"
-              class="bg-zinc-950 text-zinc-200"
+          <div v-if="agents.length > 0" class="relative shrink-0">
+            <select
+              v-model="selectedLeadId"
+              class="appearance-none h-8 pl-2.5 pr-7 rounded-[4px] border border-zinc-800 bg-zinc-900/90 hover:border-zinc-700 text-xs leading-none text-amber-300 focus:outline-none cursor-pointer max-w-[148px] truncate"
             >
-              @{{ ag.display_name || ag.slug }}
-            </option>
-          </select>
+              <option value="" class="bg-zinc-950 text-amber-300">
+                @{{ t('workspace.bbAutoLead') }}
+              </option>
+              <option
+                v-for="ag in orderedRosterAgents"
+                :key="ag.id"
+                :value="ag.id"
+                class="bg-zinc-950 text-zinc-200"
+              >
+                @{{ ag.display_name || ag.slug }}
+              </option>
+            </select>
+            <ChevronDown class="w-3.5 h-3.5 text-zinc-500 pointer-events-none absolute right-2 top-1/2 -translate-y-1/2" />
+          </div>
 
           <input
             ref="newObjectiveInputRef"
