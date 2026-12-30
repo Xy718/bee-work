@@ -42,6 +42,7 @@ class LocalStatusServer:
         state: BridgeRuntimeStatus,
         registry: ProviderRegistry | None = None,
         on_refresh_probe: Callable[[], Awaitable[None]] | None = None,
+        on_corridor_call: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]] | None = None,
         list_all_local_sessions: Callable[[], list[dict[str, Any]]] | None = None,
         list_all_local_skills: Callable[[], list[dict[str, Any]]] | None = None,
         config_path: Path = DEFAULT_CONFIG_PATH,
@@ -50,6 +51,7 @@ class LocalStatusServer:
         self._state = state
         self._registry = registry
         self._on_refresh_probe = on_refresh_probe
+        self._on_corridor_call = on_corridor_call
         self._list_all_local_sessions = list_all_local_sessions
         self._list_all_local_skills = list_all_local_skills
         self._config_path = config_path
@@ -322,6 +324,24 @@ class LocalStatusServer:
             except Exception as exc:
                 resp_body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
                 await self._write_http(writer, "400 Bad Request", "application/json", resp_body)
+            return
+
+        if method == "POST" and path == "/api/local/corridor/call":
+            if self._on_corridor_call is None:
+                resp_body = json.dumps(
+                    {"ok": False, "error": "Corridor RPC handler is not attached"},
+                    ensure_ascii=False,
+                ).encode("utf-8")
+                await self._write_http(writer, "503 Service Unavailable", "application/json; charset=utf-8", resp_body)
+                return
+            try:
+                payload = json.loads(body_bytes.decode("utf-8") or "{}")
+                result = await self._on_corridor_call(payload if isinstance(payload, dict) else {})
+                resp_body = json.dumps(result, ensure_ascii=False).encode("utf-8")
+                await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
+            except Exception as exc:
+                resp_body = json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False).encode("utf-8")
+                await self._write_http(writer, "200 OK", "application/json; charset=utf-8", resp_body)
             return
 
         if method == "POST" and path == "/api/local/probe-refresh":

@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 import time
 import uuid
 from collections import deque
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePosixPath
 from typing import Any
@@ -22,6 +24,7 @@ from app.models.device import BridgeDevice
 from app.models.usage import UsageLog
 from app.models.workspace import Workspace
 from app.services.session_watch_service import sync_device_watched_sessions
+from app.services.topology_service import WorkspaceTopology, build_workspace_topology
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +32,15 @@ MENTION_RE = re.compile(r"@([a-zA-Z0-9_-]+)")
 DELEGATE_RE = re.compile(r"(?im)^\s*delegate:([a-zA-Z0-9_-]+)\s*(.*)$")
 ESCALATE_RE = re.compile(r"(?im)^\s*escalate:human\s*(.*)$")
 PASS_TOKENS = {"[pass]", "pass", "[no_reply]", "[skip]"}
+
+
+@dataclass
+class AgentTurnOutcome:
+    ok: bool
+    text: str = ""
+    error: str = ""
+    message_id: str | None = None
+    passed: bool = False
 
 
 def parse_mentions(text: str) -> list[str]:
@@ -65,10 +77,38 @@ def might_be_pass_prefix(text: str) -> bool:
     return False
 
 
+def _extract_corridors(workspace: Workspace) -> list[dict[str, Any]]:
+    cfg = workspace.layout_config or {}
+    raw = cfg.get("corridors") if isinstance(cfg, dict) else []
+    return [dict(c) for c in (raw or []) if isinstance(c, dict)]
+
+
+def _resolve_fork_tier(provider_id: str, device: BridgeDevice | None, driver_id: str | None) -> str:
+    if device and isinstance(device.providers_report, list):
+        for p in device.providers_report:
+            if not isinstance(p, dict) or p.get("provider_id") != provider_id:
+                continue
+            for drv in p.get("drivers") or []:
+                if not isinstance(drv, dict):
+                    continue
+                if driver_id and drv.get("driver_id") != driver_id:
+                    continue
+                caps = drv.get("capabilities")
+                if isinstance(caps, dict) and isinstance(caps.get("fork_tier"), str):
+                    return str(caps["fork_tier"])
+    if provider_id in ("claude", "codex"):
+        return "native_cow"
+    if provider_id == "antigravity":
+        return "sidecar_digest"
+    return "stateless"
+
+
 class Orchestrator:
     def __init__(self) -> None:
         self._exec_locks: dict[str, asyncio.Lock] = {}
-        self._active_turns: dict[str, tuple[str, str]] = {}  # agent_id -> (device_id, turn_id)
+        self._active_turns: dict[str, tuple[str, str]] = {}  # agent_id -> (device_id, trunk_turn_id)
+        self._active_fork_turns: dict[str, dict[str, str]] = {}  # agent_id -> {turn_id: device_id}
+        self._trunk_waiting_counts: dict[str, int] = {}  # agent_id -> queued trunk tasks waiting on lock
         self._seen_external_records: deque[str] = deque(maxlen=512)
 
     def _get_execution_lock(self, agent: AgentProfile) -> asyncio.Lock:
@@ -80,33 +120,42 @@ class Orchestrator:
             self._exec_locks[key] = asyncio.Lock()
         return self._exec_locks[key]
 
+    def get_trunk_queue_counts(self, agent_ids: list[str] | None = None) -> dict[str, int]:
+        if agent_ids is None:
+            return {aid: cnt for aid, cnt in self._trunk_waiting_counts.items() if cnt > 0}
+        return {aid: int(self._trunk_waiting_counts.get(aid, 0)) for aid in agent_ids}
+
     async def cancel_agent_turn(self, agent_id: str) -> bool:
         pair = self._active_turns.get(agent_id)
-        if not pair:
-            return False
-        device_id, turn_id = pair
-        return await bridge_hub.send_json(device_id, {"type": "turn.cancel", "turn_id": turn_id})
+        sent = False
+        if pair:
+            device_id, turn_id = pair
+            sent = await bridge_hub.send_json(device_id, {"type": "turn.cancel", "turn_id": turn_id})
+        fork_map = dict(self._active_fork_turns.get(agent_id) or {})
+        for f_turn_id, f_device_id in fork_map.items():
+            ok = await bridge_hub.send_json(f_device_id, {"type": "turn.cancel", "turn_id": f_turn_id})
+            sent = sent or ok
+        return sent
 
-    async def _select_relevant_targets(
+    async def _select_roundtable_targets(
         self,
         db: AsyncSession,
         workspace_id: str,
         content: str,
-        agents: list[AgentProfile],
+        seated_agents: list[AgentProfile],
     ) -> tuple[list[AgentProfile], bool]:
-        """未指定 @呼号 时，筛选沾边的在线 Session，并允许各 Session 自主决定回复或 [PASS]。"""
-        online = [a for a in agents if a.device_id and bridge_hub.is_online(a.device_id)]
+        """仅从连入 (0, 0) 中央黑板连通域的在席工蜂中选择圆桌 Shadow Fork 参与者。"""
+        online = [a for a in seated_agents if a.device_id and bridge_hub.is_online(a.device_id)]
         if not online:
-            coordinators = [a for a in agents if a.is_coordinator]
-            return (coordinators if coordinators else [agents[0]]), False
+            coordinators = [a for a in seated_agents if a.is_coordinator]
+            return (coordinators if coordinators else [seated_agents[0]]), False
 
         if len(online) == 1:
             return online, False
 
-        if len(online) <= 4:
+        if len(online) <= 6:
             return online, True
 
-        # 工位数 > 4 时按目录名/呼号/标题命中 + 近期参与度 + 待办任务打分筛选沾边候选
         lowered = (content or "").lower()
         recent_msgs = (
             await db.execute(
@@ -148,36 +197,43 @@ class Orchestrator:
                 score += 1
             if seat.is_coordinator:
                 score += 1
-            if score > 0:
-                scored.append((score, seat))
-
-        if not scored:
-            return online[:5], True
+            scored.append((score, seat))
 
         scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [seat for _, seat in scored[:5]], True
+        return [seat for _, seat in scored[:6]], True
 
-    async def _build_system_prompt(
+    def _build_static_identity_prompt(self, agent: AgentProfile) -> str:
+        """首轮建档专用静态身份前缀（绝不塞入动态黑板/任务/群聊历史，确保后续续接 100% 锁定 KV Cache）。"""
+        parts: list[str] = []
+        if agent.system_prompt and agent.system_prompt.strip():
+            parts.append(agent.system_prompt.strip())
+        parts.append(
+            "[Station Identity & 3D Corridor Protocol]\n"
+            f"Your handle: @{agent.slug} ({agent.display_name})\n"
+            "Your live 3D hexagonal corridor neighbors and Workspace Blackboard snapshot (when connected to (0, 0)) "
+            "are synced at `.bee/corridor-context.json` inside your working directory, and accessible via "
+            "`bee_corridor_neighbors`, `bee_consult_peer`, and `bee_handoff_task` MCP tools.\n"
+            "To escalate a blocker to the human operator, put `escalate:human <reason>` on its own line."
+        )
+        return "\n\n".join(parts)
+
+    async def _build_corridor_context(
         self,
         db: AsyncSession,
         workspace: Workspace,
         agent: AgentProfile,
-        roster: list[AgentProfile],
-        allow_pass: bool = False,
-    ) -> str:
-        parts: list[str] = []
-        if agent.system_prompt and agent.system_prompt.strip():
-            parts.append(agent.system_prompt.strip())
-
-        bb = (
-            await db.execute(
-                select(Blackboard)
-                .where(Blackboard.workspace_id == workspace.id, Blackboard.deleted_at.is_(None))
-                .limit(1)
-            )
-        ).scalar_one_or_none()
-        if bb and bb.content.strip():
-            parts.append(f"[Workspace Blackboard]\n{bb.content.strip()[:3000]}")
+        topology: WorkspaceTopology,
+    ) -> dict[str, Any]:
+        connected_to_bb = topology.is_connected_to_blackboard(agent.id)
+        bb: Blackboard | None = None
+        if connected_to_bb:
+            bb = (
+                await db.execute(
+                    select(Blackboard)
+                    .where(Blackboard.workspace_id == workspace.id, Blackboard.deleted_at.is_(None))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
 
         tasks = (
             await db.execute(
@@ -189,89 +245,125 @@ class Orchestrator:
                 )
             )
         ).scalars().all()
-        if tasks:
-            task_lines = "\n".join(f"- [{t.status}] {t.title}: {t.description[:200]}" for t in tasks)
-            parts.append(f"[Assigned Tasks]\n{task_lines}")
 
-        peers = [
-            f"@{a.slug} ({a.display_name}, dir={a.working_dir or '-'})"
-            for a in roster
-            if a.id != agent.id
-        ]
-        if peers:
-            parts.append(
-                "[Shared Room Protocol]\n"
-                f"Your handle: @{agent.slug}\n"
-                f"Other mounted sessions in this room: {', '.join(peers)}\n"
-                "To delegate a follow-up action to another session, put `delegate:<slug> <task>` on its own line.\n"
-                "To escalate to the human operator, put `escalate:human <reason>` on its own line."
+        reachable_peers = topology.reachable_peers_for(agent.id)
+        return {
+            "workspace_id": workspace.id,
+            "workspace_name": workspace.name,
+            "agent_slug": agent.slug,
+            "display_name": agent.display_name,
+            "hex_q": int(agent.hex_q or 0),
+            "hex_r": int(agent.hex_r or 0),
+            "connected_to_blackboard": connected_to_bb,
+            "blackboard_version": int(bb.version) if (connected_to_bb and bb) else 0,
+            "blackboard_content": (bb.content or "")[:4000] if (connected_to_bb and bb) else "",
+            "assigned_tasks": [
+                {"id": t.id, "status": t.status, "title": t.title, "description": (t.description or "")[:300]}
+                for t in tasks
+            ],
+            "reachable_peers": [
+                {
+                    "slug": p["slug"],
+                    "display_name": p["display_name"],
+                    "role_title": p["role_title"],
+                    "provider_id": p["provider_id"],
+                    "working_dir": p["working_dir"],
+                    "hop_distance": p["hop_distance"],
+                }
+                for p in reachable_peers
+            ],
+        }
+
+    async def push_workspace_corridor_contexts(self, db: AsyncSession, workspace_id: str) -> None:
+        """当 3D 过道、工位坐标或黑板变更时，主动把最新 .bee/corridor-context.json 推送到在线设备。"""
+        ws = (
+            await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+        ).scalar_one_or_none()
+        if not ws:
+            return
+        agents = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace_id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        topology = build_workspace_topology(agents, _extract_corridors(ws))
+        for agent in agents:
+            if not agent.device_id or not agent.working_dir or not bridge_hub.is_online(agent.device_id):
+                continue
+            ctx = await self._build_corridor_context(db, ws, agent, topology)
+            await bridge_hub.send_json(
+                agent.device_id,
+                {
+                    "type": "corridor.sync_context",
+                    "workspace_id": ws.id,
+                    "agent_profile_id": agent.id,
+                    "working_dir": agent.working_dir,
+                    "corridor_context": ctx,
+                },
             )
 
-        if allow_pass:
-            parts.append(
-                "[Group Chat Self-Selection Rule]\n"
-                "This room message did not explicitly @mention a single session. "
-                "Decide whether it is relevant to your session context, working directory, or domain. "
-                "If it is NOT relevant to you or needs no action/input from you, output ONLY `[PASS]` and nothing else."
-            )
-        return "\n\n".join(parts)
-
-    async def _build_incremental_prompt(
+    async def _build_roundtable_tail_prompt(
         self,
         db: AsyncSession,
-        workspace_id: str,
+        workspace: Workspace,
         agent: AgentProfile,
-        current_prompt: str,
+        human_content: str,
         causation_id: str,
-    ) -> tuple[str, str | None]:
-        """拼接自该 Session 上次交互以来房间群聊中的增量上下文，并返回最新消息游标。"""
+        allow_pass: bool,
+    ) -> str:
+        """构造追加在 Shadow Fork 队尾的圆桌议事提示词（不碰前序缓存前缀，跑完零落盘）。"""
         recent_rows = (
             await db.execute(
                 select(WorkspaceMessage)
-                .where(WorkspaceMessage.workspace_id == workspace_id, WorkspaceMessage.deleted_at.is_(None))
+                .where(WorkspaceMessage.workspace_id == workspace.id, WorkspaceMessage.deleted_at.is_(None))
                 .order_by(WorkspaceMessage.created_at.desc())
-                .limit(16)
+                .limit(6)
             )
         ).scalars().all()
 
-        if not recent_rows:
-            return current_prompt, None
-
-        latest_id = recent_rows[0].id
-        chronological = list(reversed(recent_rows))
-
-        start_idx = 0
-        if agent.last_seen_message_id:
-            for idx, m in enumerate(chronological):
-                if m.id == agent.last_seen_message_id:
-                    start_idx = idx + 1
-                    break
-
-        unseen_lines: list[str] = []
-        for m in chronological[start_idx:]:
+        recent_lines: list[str] = []
+        for m in reversed(recent_rows):
             if m.id == causation_id:
-                continue
-            if m.sender_id == agent.id:
                 continue
             snippet = (m.content or "").strip()
             if not snippet:
                 continue
-            if len(snippet) > 600:
-                snippet = snippet[:600] + "…"
-            unseen_lines.append(f"[{m.sender_name}]: {snippet}")
+            if len(snippet) > 480:
+                snippet = snippet[:480] + "..."
+            recent_lines.append(f"- [{m.sender_name}]: {snippet}")
 
-        if not unseen_lines:
-            return current_prompt, latest_id
+        bb = (
+            await db.execute(
+                select(Blackboard)
+                .where(Blackboard.workspace_id == workspace.id, Blackboard.deleted_at.is_(None))
+                .limit(1)
+            )
+        ).scalar_one_or_none()
 
-        context_block = "\n".join(unseen_lines[-8:])
-        merged = (
-            f"[Room Updates Since Your Last Turn]\n{context_block}\n\n"
-            f"[Current Room Message]\n{current_prompt}"
-        )
-        return merged, latest_id
+        sections: list[str] = [
+            "[Blackboard Roundtable - Read-Only Shadow Fork]\n"
+            f"You are seated at the central Blackboard Roundtable as @{agent.slug} ({agent.display_name}).\n"
+            "This turn runs inside an ephemeral read-only Shadow Fork: do NOT modify files, and do NOT emit `delegate:` commands.\n"
+            "Contribute concrete, high-signal insights grounded in your working directory and accumulated session memory."
+        ]
+        if allow_pass:
+            sections.append(
+                "Self-selection rule: if this question is outside your domain or needs no input from you, output ONLY `[PASS]`."
+            )
+        if bb and (bb.content or "").strip():
+            sections.append(f"[Blackboard Snapshot v{bb.version}]\n{bb.content.strip()[:1200]}")
+        if recent_lines:
+            sections.append("[Recent Roundtable Context]\n" + "\n".join(recent_lines[-4:]))
+        sections.append(f"[Current Roundtable Topic]\n{human_content}")
+        return "\n\n".join(sections)
 
     async def handle_external_session_turn(self, device_id: str, payload: dict[str, Any]) -> None:
-        """处理 Bridge 监听到的本机终端直接对话，实时投射进房间群聊流（仅显式 @其他工位 时跨端唤醒队友）。"""
+        """处理 Bridge 监听到的本机终端直接对话，实时投射进房间群聊流（仅显式 @连通队友 时跨过道唤醒）。"""
         workspace_id = str(payload.get("workspace_id") or "")
         agent_id = str(payload.get("agent_profile_id") or "")
         ext_sid = str(payload.get("external_session_id") or "")
@@ -307,6 +399,7 @@ class Orchestrator:
             sender_name = f"终端 (@{agent.slug})" if is_human else agent.display_name
             meta = {
                 "source": "terminal_sync",
+                "execution_mode": "trunk",
                 "terminal_role": role,
                 "agent_slug": agent.slug,
                 "provider_id": agent.provider_id,
@@ -346,20 +439,24 @@ class Orchestrator:
                 workspace_id=workspace.id,
             )
 
-            # 终端同步消息默认仅做展示与上下文同步；仅当用户在终端输入中显式 @了房间其他工位呼号时才跨端唤醒队友
             if is_human and mentions:
                 other_mentions = {m for m in mentions if m != agent.slug.lower()}
                 if other_mentions:
-                    peers = (
-                        await db.execute(
-                            select(AgentProfile).where(
-                                AgentProfile.workspace_id == workspace.id,
-                                AgentProfile.deleted_at.is_(None),
+                    peers = list(
+                        (
+                            await db.execute(
+                                select(AgentProfile).where(
+                                    AgentProfile.workspace_id == workspace.id,
+                                    AgentProfile.deleted_at.is_(None),
+                                )
                             )
-                        )
-                    ).scalars().all()
+                        ).scalars().all()
+                    )
+                    topology = build_workspace_topology(peers, _extract_corridors(workspace))
+                    reachable_slugs = {str(p["slug"]).lower() for p in topology.reachable_peers_for(agent.id)}
                     for peer in peers:
-                        if peer.id != agent.id and peer.slug.lower() in other_mentions:
+                        pslug = peer.slug.lower()
+                        if peer.id != agent.id and pslug in other_mentions and pslug in reachable_slugs:
                             asyncio.create_task(
                                 self._run_agent_turn(
                                     workspace_id=workspace.id,
@@ -367,8 +464,10 @@ class Orchestrator:
                                     prompt=content,
                                     causation_id=msg.id,
                                     collaboration_depth=0,
-                                    visited_slugs={agent.slug.lower(), peer.slug.lower()},
+                                    visited_slugs={agent.slug.lower(), pslug},
                                     allow_pass=False,
+                                    execution_mode="trunk",
+                                    turn_source="terminal_mention",
                                 )
                             )
 
@@ -385,8 +484,30 @@ class Orchestrator:
         collaboration_depth: int = 0,
         visited_slugs: set[str] | None = None,
         force_target_ids: list[str] | None = None,
+        mode: str = "auto",  # auto | roundtable | trunk
     ) -> WorkspaceMessage:
         mentions = parse_mentions(content)
+        agents = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace.id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        topology = build_workspace_topology(agents, _extract_corridors(workspace))
+
+        lower_content = (content or "").lower()
+        name_matched = [
+            a
+            for a in agents
+            if a.display_name.strip() and f"@{a.display_name.strip().lower()}" in lower_content
+        ]
+        is_directed = bool(force_target_ids) or (bool(mentions or name_matched) and mode != "roundtable") or mode == "trunk"
+        routing_mode = "trunk" if is_directed else "roundtable"
+
         msg = WorkspaceMessage(
             workspace_id=workspace.id,
             sender_type=sender_type,
@@ -397,10 +518,17 @@ class Orchestrator:
             causation_id=causation_id,
             collaboration_depth=collaboration_depth,
             status="done",
+            meta={"routing_mode": routing_mode},
         )
         db.add(msg)
         await db.commit()
         await db.refresh(msg)
+
+        msg_meta = dict(msg.meta or {})
+        if routing_mode == "roundtable":
+            msg_meta["round_id"] = msg.id
+            msg.meta = msg_meta
+            await db.commit()
 
         await event_bus.publish(
             "message.created",
@@ -417,6 +545,127 @@ class Orchestrator:
             workspace_id=workspace.id,
         )
 
+        if not agents:
+            return msg
+
+        visited = set(visited_slugs or set())
+
+        if routing_mode == "trunk":
+            if force_target_ids is not None:
+                targets = [a for a in agents if a.id in set(force_target_ids)]
+            elif mentions or name_matched:
+                mention_set = set(mentions)
+                matched_ids = {a.id for a in name_matched}
+                targets = [a for a in agents if a.slug.lower() in mention_set or a.id in matched_ids]
+            else:
+                bb_ids = set(topology.blackboard_agent_ids())
+                seated = [a for a in agents if a.id in bb_ids]
+                targets = seated[:1] if seated else agents[:1]
+
+            for target in targets:
+                if target.slug.lower() in visited:
+                    continue
+                path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
+                await event_bus.publish(
+                    "corridor.pulse",
+                    {"kind": "trunk_dispatch", "from_slug": "blackboard", "to_slug": target.slug, "path": path_coords},
+                    workspace_id=workspace.id,
+                )
+                asyncio.create_task(
+                    self._run_agent_turn(
+                        workspace_id=workspace.id,
+                        agent_id=target.id,
+                        prompt=content,
+                        causation_id=msg.id,
+                        collaboration_depth=collaboration_depth,
+                        visited_slugs=visited | {target.slug.lower()},
+                        allow_pass=False,
+                        execution_mode="trunk",
+                        turn_source="direct",
+                    )
+                )
+            return msg
+
+        # Roundtable Mode (Shadow Fork): ONLY workers physically connected to (0, 0) Blackboard
+        bb_id_set = set(topology.blackboard_agent_ids())
+        seated_agents = [a for a in agents if a.id in bb_id_set]
+        if not seated_agents:
+            notice = WorkspaceMessage(
+                workspace_id=workspace.id,
+                sender_type="system",
+                sender_id=None,
+                sender_name="System",
+                content="No worker stations are connected to the central Blackboard (0, 0). Lay a 3D corridor tile to connect outer stations, or @mention a worker handle directly.",
+                causation_id=msg.id,
+                collaboration_depth=collaboration_depth,
+                status="done",
+                meta={"notice_code": "no_blackboard_seats"},
+            )
+            db.add(notice)
+            await db.commit()
+            await db.refresh(notice)
+            await event_bus.publish(
+                "message.created",
+                {
+                    "id": notice.id,
+                    "sender_type": notice.sender_type,
+                    "sender_id": notice.sender_id,
+                    "sender_name": notice.sender_name,
+                    "content": notice.content,
+                    "meta": notice.meta or {},
+                    "created_at": notice.created_at.isoformat(),
+                },
+                workspace_id=workspace.id,
+            )
+            return msg
+
+        targets, allow_pass = await self._select_roundtable_targets(db, workspace.id, content, seated_agents)
+        for target in targets:
+            if target.slug.lower() in visited:
+                continue
+            roundtable_prompt = await self._build_roundtable_tail_prompt(
+                db=db,
+                workspace=workspace,
+                agent=target,
+                human_content=content,
+                causation_id=msg.id,
+                allow_pass=allow_pass,
+            )
+            path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
+            await event_bus.publish(
+                "corridor.pulse",
+                {"kind": "roundtable_broadcast", "from_slug": "blackboard", "to_slug": target.slug, "path": path_coords},
+                workspace_id=workspace.id,
+            )
+            asyncio.create_task(
+                self._run_agent_turn(
+                    workspace_id=workspace.id,
+                    agent_id=target.id,
+                    prompt=roundtable_prompt,
+                    causation_id=msg.id,
+                    collaboration_depth=collaboration_depth,
+                    visited_slugs=visited | {target.slug.lower()},
+                    allow_pass=allow_pass,
+                    execution_mode="shadow_fork",
+                    turn_source="roundtable",
+                    round_id=msg.id,
+                )
+            )
+        return msg
+
+    async def commit_roundtable(
+        self,
+        *,
+        db: AsyncSession,
+        workspace: Workspace,
+        sender_name: str,
+        sender_id: str | None,
+        target_agent_ids: list[str],
+        contract_summary: str,
+        instruction: str,
+        round_id: str | None = None,
+    ) -> WorkspaceMessage:
+        """将圆桌分身讨论达成的干净共识契约一键拍板派发进指定工蜂的 Main Trunk。"""
         agents = list(
             (
                 await db.execute(
@@ -427,41 +676,302 @@ class Orchestrator:
                 )
             ).scalars().all()
         )
-        if not agents:
-            return msg
+        wanted = set(target_agent_ids)
+        targets = [a for a in agents if a.id in wanted]
+        if not targets:
+            raise ValueError("No valid target workers selected for Trunk commit")
 
-        allow_pass = False
-        lower_content = (content or "").lower()
-        name_matched = [
-            a
-            for a in agents
-            if a.display_name.strip() and f"@{a.display_name.strip().lower()}" in lower_content
-        ]
-        if force_target_ids is not None:
-            targets = [a for a in agents if a.id in set(force_target_ids)]
-        elif mentions or name_matched:
-            mention_set = set(mentions)
-            matched_ids = {a.id for a in name_matched}
-            targets = [a for a in agents if a.slug.lower() in mention_set or a.id in matched_ids]
-        else:
-            targets, allow_pass = await self._select_relevant_targets(db, workspace.id, content, agents)
+        topology = build_workspace_topology(agents, _extract_corridors(workspace))
+        mention_slugs = [a.slug for a in targets]
+        mention_prefix = " ".join(f"@{s}" for s in mention_slugs)
+        clean_summary = (contract_summary or "").strip()
+        clean_instruction = instruction.strip()
 
-        visited = set(visited_slugs or set())
+        display_body = f"{mention_prefix} {clean_instruction}"
+        if clean_summary:
+            display_body = f"{display_body}\n\n> {clean_summary.replace(chr(10), chr(10) + '> ')}"
+
+        msg = WorkspaceMessage(
+            workspace_id=workspace.id,
+            sender_type="human",
+            sender_id=sender_id,
+            sender_name=sender_name,
+            content=display_body,
+            mentions=[s.lower() for s in mention_slugs],
+            collaboration_depth=0,
+            status="done",
+            meta={
+                "routing_mode": "trunk",
+                "turn_source": "commit_contract",
+                "round_id": round_id or "",
+                "contract_summary": clean_summary,
+                "target_slugs": mention_slugs,
+            },
+        )
+        db.add(msg)
+        await db.commit()
+        await db.refresh(msg)
+
+        await event_bus.publish(
+            "message.created",
+            {
+                "id": msg.id,
+                "sender_type": msg.sender_type,
+                "sender_id": msg.sender_id,
+                "sender_name": msg.sender_name,
+                "content": msg.content,
+                "mentions": msg.mentions,
+                "meta": msg.meta,
+                "created_at": msg.created_at.isoformat(),
+            },
+            workspace_id=workspace.id,
+        )
+
         for target in targets:
-            if target.slug.lower() in visited:
-                continue
+            trunk_prompt = (
+                "[Committed Roundtable Action Contract]\n"
+                + (f"Agreed Decisions & Interface Constraints:\n{clean_summary}\n\n" if clean_summary else "")
+                + f"Execution Objective for @{target.slug}:\n{clean_instruction}"
+            )
+            path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
+            await event_bus.publish(
+                "corridor.pulse",
+                {"kind": "commit_contract", "from_slug": "blackboard", "to_slug": target.slug, "path": path_coords},
+                workspace_id=workspace.id,
+            )
             asyncio.create_task(
                 self._run_agent_turn(
                     workspace_id=workspace.id,
                     agent_id=target.id,
-                    prompt=content,
+                    prompt=trunk_prompt,
                     causation_id=msg.id,
-                    collaboration_depth=collaboration_depth,
-                    visited_slugs=visited | {target.slug.lower()},
-                    allow_pass=allow_pass,
+                    collaboration_depth=0,
+                    visited_slugs={target.slug.lower()},
+                    allow_pass=False,
+                    execution_mode="trunk",
+                    turn_source="commit_contract",
+                    round_id=round_id,
                 )
             )
         return msg
+
+    async def handle_corridor_mcp_call(self, device_id: str, msg: dict[str, Any]) -> dict[str, Any]:
+        """处理工蜂通过本地 stdio MCP 发起的跨 3D 过道邻居查询、无痕分身请教与正式主干派单。"""
+        caller_id = str(msg.get("agent_profile_id") or "").strip()
+        tool_name = str(msg.get("tool") or "").strip()
+        arguments = msg.get("arguments") if isinstance(msg.get("arguments"), dict) else {}
+        caller_mode = str(msg.get("execution_mode") or "trunk")
+
+        if not caller_id:
+            return {"ok": False, "error": "Missing caller agent_profile_id"}
+
+        factory = get_session_factory()
+        async with factory() as db:
+            caller = (
+                await db.execute(
+                    select(AgentProfile).where(AgentProfile.id == caller_id, AgentProfile.deleted_at.is_(None))
+                )
+            ).scalar_one_or_none()
+            if not caller:
+                return {"ok": False, "error": "Caller worker profile not found"}
+            if caller.device_id != device_id:
+                return {"ok": False, "error": "Device mismatch for caller worker"}
+
+            workspace = (
+                await db.execute(
+                    select(Workspace).where(Workspace.id == caller.workspace_id, Workspace.deleted_at.is_(None))
+                )
+            ).scalar_one_or_none()
+            if not workspace:
+                return {"ok": False, "error": "Workspace not found"}
+
+            roster = list(
+                (
+                    await db.execute(
+                        select(AgentProfile).where(
+                            AgentProfile.workspace_id == workspace.id,
+                            AgentProfile.deleted_at.is_(None),
+                        )
+                    )
+                ).scalars().all()
+            )
+            topology = build_workspace_topology(roster, _extract_corridors(workspace))
+
+            if tool_name == "bee_corridor_neighbors":
+                ctx = await self._build_corridor_context(db, workspace, caller, topology)
+                return {
+                    "ok": True,
+                    "result": ctx,
+                    "text": json.dumps(ctx, ensure_ascii=False, indent=2),
+                }
+
+            raw_peer_slug = str(arguments.get("peer_slug") or "").strip().lstrip("@").lower()
+            if not raw_peer_slug:
+                return {"ok": False, "error": "peer_slug is required"}
+
+            reachable_peers = topology.reachable_peers_for(caller.id)
+            peer_info = next((p for p in reachable_peers if str(p["slug"]).lower() == raw_peer_slug), None)
+            if not peer_info:
+                exists_in_room = any(a.slug.lower() == raw_peer_slug for a in roster if a.id != caller.id)
+                if exists_in_room:
+                    return {
+                        "ok": False,
+                        "error": (
+                            f"Peer '@{raw_peer_slug}' is physically disconnected from @{caller.slug} on the 3D hex grid. "
+                            "Lay a corridor tile between your stations to enable corridor communication."
+                        ),
+                    }
+                return {"ok": False, "error": f"No worker with slug '@{raw_peer_slug}' exists in this workspace."}
+
+            peer = next(a for a in roster if a.id == peer_info["id"])
+            path_coords = peer_info["path"]
+
+            if tool_name == "bee_consult_peer":
+                if caller_mode == "shadow_fork":
+                    return {
+                        "ok": False,
+                        "error": "Read-only Shadow Fork cannot recursively consult another peer; answer from your own domain memory.",
+                    }
+                question = str(arguments.get("question") or "").strip()
+                if not question:
+                    return {"ok": False, "error": "question is required"}
+                if not peer.device_id or not bridge_hub.is_online(peer.device_id):
+                    return {"ok": False, "error": f"Peer '@{peer.slug}' bridge device is currently offline."}
+
+                await event_bus.publish(
+                    "corridor.pulse",
+                    {
+                        "kind": "consult_request",
+                        "from_slug": caller.slug,
+                        "to_slug": peer.slug,
+                        "path": path_coords,
+                    },
+                    workspace_id=workspace.id,
+                )
+
+                consult_prompt = (
+                    f"[3D Corridor Peer Consultation from @{caller.slug} ({caller.display_name})]\n"
+                    "You are answering via a read-only Shadow Fork (0 writes to your main session; do NOT edit files).\n"
+                    "Inspect your working directory or recall your session context as needed and answer concisely:\n\n"
+                    f"{question}"
+                )
+                outcome = await self._run_agent_turn(
+                    workspace_id=workspace.id,
+                    agent_id=peer.id,
+                    prompt=consult_prompt,
+                    causation_id=None,
+                    collaboration_depth=1,
+                    visited_slugs={caller.slug.lower(), peer.slug.lower()},
+                    allow_pass=False,
+                    execution_mode="shadow_fork",
+                    turn_source="corridor_consult",
+                    peer_origin_slug=caller.slug,
+                )
+                await event_bus.publish(
+                    "corridor.pulse",
+                    {
+                        "kind": "consult_reply",
+                        "from_slug": peer.slug,
+                        "to_slug": caller.slug,
+                        "path": list(reversed(path_coords)),
+                    },
+                    workspace_id=workspace.id,
+                )
+                if not outcome.ok:
+                    return {"ok": False, "error": outcome.error or f"Consultation with @{peer.slug} failed"}
+                return {
+                    "ok": True,
+                    "text": f"[Shadow Fork Reply from @{peer.slug} ({peer.display_name})]\n{outcome.text}",
+                }
+
+            if tool_name == "bee_handoff_task":
+                if caller_mode == "shadow_fork":
+                    return {
+                        "ok": False,
+                        "error": "Read-only Shadow Fork cannot dispatch Main Trunk tasks; propose the action in Roundtable for human commit.",
+                    }
+                task_instruction = str(arguments.get("task_instruction") or "").strip()
+                contract_summary = str(arguments.get("contract_summary") or "").strip()
+                if not task_instruction:
+                    return {"ok": False, "error": "task_instruction is required"}
+
+                handoff_msg = WorkspaceMessage(
+                    workspace_id=workspace.id,
+                    sender_type="agent",
+                    sender_id=caller.id,
+                    sender_name=caller.display_name,
+                    content=(
+                        f"@{peer.slug} {task_instruction}"
+                        + (f"\n\n> {contract_summary.replace(chr(10), chr(10) + '> ')}" if contract_summary else "")
+                    ),
+                    mentions=[peer.slug.lower()],
+                    collaboration_depth=1,
+                    status="done",
+                    meta={
+                        "routing_mode": "trunk",
+                        "turn_source": "corridor_handoff",
+                        "from_slug": caller.slug,
+                        "to_slug": peer.slug,
+                        "contract_summary": contract_summary,
+                    },
+                )
+                db.add(handoff_msg)
+                await db.commit()
+                await db.refresh(handoff_msg)
+
+                await event_bus.publish(
+                    "message.created",
+                    {
+                        "id": handoff_msg.id,
+                        "sender_type": handoff_msg.sender_type,
+                        "sender_id": handoff_msg.sender_id,
+                        "sender_name": handoff_msg.sender_name,
+                        "content": handoff_msg.content,
+                        "mentions": handoff_msg.mentions,
+                        "meta": handoff_msg.meta,
+                        "created_at": handoff_msg.created_at.isoformat(),
+                    },
+                    workspace_id=workspace.id,
+                )
+                await event_bus.publish(
+                    "agent.delegated",
+                    {"from_slug": caller.slug, "to_slug": peer.slug, "instruction": task_instruction, "path": path_coords},
+                    workspace_id=workspace.id,
+                )
+                await event_bus.publish(
+                    "corridor.pulse",
+                    {"kind": "handoff", "from_slug": caller.slug, "to_slug": peer.slug, "path": path_coords},
+                    workspace_id=workspace.id,
+                )
+
+                handoff_prompt = (
+                    f"[3D Corridor Task Ticket from @{caller.slug} ({caller.display_name})]\n"
+                    + (f"Upstream Contract & Context:\n{contract_summary}\n\n" if contract_summary else "")
+                    + f"Action Objective for @{peer.slug}:\n{task_instruction}"
+                )
+                peer_lock = self._get_execution_lock(peer)
+                will_queue = peer_lock.locked()
+                asyncio.create_task(
+                    self._run_agent_turn(
+                        workspace_id=workspace.id,
+                        agent_id=peer.id,
+                        prompt=handoff_prompt,
+                        causation_id=handoff_msg.id,
+                        collaboration_depth=1,
+                        visited_slugs={caller.slug.lower(), peer.slug.lower()},
+                        allow_pass=False,
+                        execution_mode="trunk",
+                        turn_source="corridor_handoff",
+                        peer_origin_slug=caller.slug,
+                    )
+                )
+                queue_note = "queued behind active Trunk turn (will auto-run serially on lock release)" if will_queue else "started immediately"
+                return {
+                    "ok": True,
+                    "text": f"Dispatched Main Trunk task ticket to @{peer.slug} ({queue_note}).",
+                }
+
+            return {"ok": False, "error": f"Unknown corridor tool: {tool_name}"}
 
     async def _run_agent_turn(
         self,
@@ -469,12 +979,18 @@ class Orchestrator:
         workspace_id: str,
         agent_id: str,
         prompt: str,
-        causation_id: str,
+        causation_id: str | None,
         collaboration_depth: int,
         visited_slugs: set[str],
         allow_pass: bool = False,
-    ) -> None:
+        execution_mode: str = "trunk",  # trunk | shadow_fork
+        turn_source: str = "direct",
+        round_id: str | None = None,
+        peer_origin_slug: str | None = None,
+    ) -> AgentTurnOutcome:
+        is_shadow = execution_mode == "shadow_fork"
         factory = get_session_factory()
+
         async with factory() as pre_db:
             pre_agent = (
                 await pre_db.execute(
@@ -482,32 +998,112 @@ class Orchestrator:
                 )
             ).scalar_one_or_none()
             if not pre_agent:
-                return
-            lock = self._get_execution_lock(pre_agent)
+                return AgentTurnOutcome(ok=False, error="Agent not found")
+            pre_slug = pre_agent.slug
+            lock = None if is_shadow else self._get_execution_lock(pre_agent)
 
-        async with lock:
-            async with factory() as db:
-                workspace = (
-                    await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
-                ).scalar_one_or_none()
-                agent = (
-                    await db.execute(select(AgentProfile).where(AgentProfile.id == agent_id, AgentProfile.deleted_at.is_(None)))
-                ).scalar_one_or_none()
-                if not workspace or not agent:
-                    return
+        if lock is not None:
+            queued_ahead = lock.locked()
+            if queued_ahead:
+                self._trunk_waiting_counts[agent_id] = self._trunk_waiting_counts.get(agent_id, 0) + 1
+                await event_bus.publish(
+                    "agent.queue",
+                    {
+                        "agent_id": agent_id,
+                        "slug": pre_slug,
+                        "queued_count": self._trunk_waiting_counts[agent_id],
+                    },
+                    workspace_id=workspace_id,
+                )
+            try:
+                await lock.acquire()
+            except BaseException:
+                if queued_ahead:
+                    rem = max(0, self._trunk_waiting_counts.get(agent_id, 1) - 1)
+                    if rem:
+                        self._trunk_waiting_counts[agent_id] = rem
+                    else:
+                        self._trunk_waiting_counts.pop(agent_id, None)
+                    await event_bus.publish(
+                        "agent.queue",
+                        {"agent_id": agent_id, "slug": pre_slug, "queued_count": rem},
+                        workspace_id=workspace_id,
+                    )
+                raise
 
-                roster = list(
-                    (
-                        await db.execute(
-                            select(AgentProfile).where(
-                                AgentProfile.workspace_id == workspace_id,
-                                AgentProfile.deleted_at.is_(None),
-                            )
-                        )
-                    ).scalars().all()
+            if queued_ahead:
+                rem = max(0, self._trunk_waiting_counts.get(agent_id, 1) - 1)
+                if rem:
+                    self._trunk_waiting_counts[agent_id] = rem
+                else:
+                    self._trunk_waiting_counts.pop(agent_id, None)
+                await event_bus.publish(
+                    "agent.queue",
+                    {"agent_id": agent_id, "slug": pre_slug, "queued_count": rem},
+                    workspace_id=workspace_id,
                 )
 
-                if not agent.device_id or not bridge_hub.is_online(agent.device_id):
+        try:
+            return await self._execute_turn_body(
+                factory=factory,
+                workspace_id=workspace_id,
+                agent_id=agent_id,
+                prompt=prompt,
+                causation_id=causation_id,
+                collaboration_depth=collaboration_depth,
+                visited_slugs=visited_slugs,
+                allow_pass=allow_pass,
+                execution_mode=execution_mode,
+                turn_source=turn_source,
+                round_id=round_id,
+                peer_origin_slug=peer_origin_slug,
+            )
+        finally:
+            if lock is not None and lock.locked():
+                lock.release()
+
+    async def _execute_turn_body(
+        self,
+        *,
+        factory: Any,
+        workspace_id: str,
+        agent_id: str,
+        prompt: str,
+        causation_id: str | None,
+        collaboration_depth: int,
+        visited_slugs: set[str],
+        allow_pass: bool,
+        execution_mode: str,
+        turn_source: str,
+        round_id: str | None,
+        peer_origin_slug: str | None,
+    ) -> AgentTurnOutcome:
+        is_shadow = execution_mode == "shadow_fork"
+
+        async with factory() as db:
+            workspace = (
+                await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+            ).scalar_one_or_none()
+            agent = (
+                await db.execute(select(AgentProfile).where(AgentProfile.id == agent_id, AgentProfile.deleted_at.is_(None)))
+            ).scalar_one_or_none()
+            if not workspace or not agent:
+                return AgentTurnOutcome(ok=False, error="Workspace or agent missing")
+
+            roster = list(
+                (
+                    await db.execute(
+                        select(AgentProfile).where(
+                            AgentProfile.workspace_id == workspace_id,
+                            AgentProfile.deleted_at.is_(None),
+                        )
+                    )
+                ).scalars().all()
+            )
+            topology = build_workspace_topology(roster, _extract_corridors(workspace))
+
+            if not agent.device_id or not bridge_hub.is_online(agent.device_id):
+                if not is_shadow or agent.id not in self._active_turns:
                     agent.runtime_state = "offline"
                     agent.last_error = "Bound bridge device is offline"
                     await db.commit()
@@ -516,249 +1112,330 @@ class Orchestrator:
                         {"agent_id": agent.id, "slug": agent.slug, "state": "offline", "error": agent.last_error},
                         workspace_id=workspace_id,
                     )
-                    return
+                return AgentTurnOutcome(ok=False, error="Bound bridge device is offline")
 
-                session_row = (
-                    await db.execute(
-                        select(AgentSession)
-                        .where(AgentSession.agent_profile_id == agent.id, AgentSession.deleted_at.is_(None))
-                        .order_by(AgentSession.created_at.desc())
-                        .limit(1)
-                    )
-                ).scalar_one_or_none()
-                if session_row is None:
-                    session_row = AgentSession(
-                        agent_profile_id=agent.id,
-                        external_session_id=agent.external_session_id,
-                        driver_id=agent.driver_id or "",
-                    )
-                    db.add(session_row)
-                    await db.commit()
-                    await db.refresh(session_row)
-                elif agent.external_session_id and session_row.external_session_id != agent.external_session_id:
-                    session_row.external_session_id = agent.external_session_id
-                    await db.commit()
+            dev_row = (
+                await db.execute(select(BridgeDevice).where(BridgeDevice.id == agent.device_id))
+            ).scalar_one_or_none()
+            fork_tier = _resolve_fork_tier(agent.provider_id, dev_row, agent.driver_id)
 
-                active_ext_sid = agent.external_session_id or session_row.external_session_id
+            session_row = (
+                await db.execute(
+                    select(AgentSession)
+                    .where(AgentSession.agent_profile_id == agent.id, AgentSession.deleted_at.is_(None))
+                    .order_by(AgentSession.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if session_row is None and not is_shadow:
+                session_row = AgentSession(
+                    agent_profile_id=agent.id,
+                    external_session_id=agent.external_session_id,
+                    driver_id=agent.driver_id or "",
+                )
+                db.add(session_row)
+                await db.commit()
+                await db.refresh(session_row)
+            elif not is_shadow and session_row is not None and agent.external_session_id and session_row.external_session_id != agent.external_session_id:
+                session_row.external_session_id = agent.external_session_id
+                await db.commit()
 
-                turn_id = str(uuid.uuid4())
-                stream_q = bridge_hub.open_turn_stream(turn_id)
+            active_ext_sid = agent.external_session_id or (session_row.external_session_id if session_row else None)
+
+            turn_id = str(uuid.uuid4())
+            stream_q = bridge_hub.open_turn_stream(turn_id)
+            if is_shadow:
+                self._active_fork_turns.setdefault(agent.id, {})[turn_id] = agent.device_id
+            else:
                 self._active_turns[agent.id] = (agent.device_id, turn_id)
 
+            trunk_busy_elsewhere = is_shadow and (agent.id in self._active_turns)
+            if not trunk_busy_elsewhere:
                 agent.runtime_state = "thinking"
                 agent.last_error = ""
                 await db.commit()
                 await event_bus.publish(
                     "agent.state",
-                    {"agent_id": agent.id, "slug": agent.slug, "state": "thinking", "turn_id": turn_id},
+                    {
+                        "agent_id": agent.id,
+                        "slug": agent.slug,
+                        "state": "thinking",
+                        "turn_id": turn_id,
+                        "execution_mode": execution_mode,
+                    },
                     workspace_id=workspace_id,
                 )
 
-                system_prompt = await self._build_system_prompt(db, workspace, agent, roster, allow_pass=allow_pass)
-                effective_prompt, seen_cursor_id = await self._build_incremental_prompt(
-                    db, workspace_id, agent, prompt, causation_id
-                )
+            # 冻结 System Prefix：已有 external_session_id 时绝不传动态 system_prompt，100% 保护原会话 KV Cache
+            system_prompt = "" if active_ext_sid else self._build_static_identity_prompt(agent)
+            corridor_context = await self._build_corridor_context(db, workspace, agent, topology)
 
-                sent = await bridge_hub.send_json(
-                    agent.device_id,
-                    {
-                        "type": "turn.start",
-                        "turn_id": turn_id,
-                        "agent_profile_id": agent.id,
-                        "provider_id": agent.provider_id,
-                        "driver_id": agent.driver_id,
-                        "model": agent.model,
-                        "working_dir": agent.working_dir,
-                        "prompt": effective_prompt,
-                        "system_prompt": system_prompt,
-                        "external_session_id": active_ext_sid,
-                        "permission_mode": agent.permission_mode,
-                    },
-                )
-                if not sent:
-                    bridge_hub.close_turn_stream(turn_id)
+            sent = await bridge_hub.send_json(
+                agent.device_id,
+                {
+                    "type": "turn.start",
+                    "turn_id": turn_id,
+                    "workspace_id": workspace.id,
+                    "agent_profile_id": agent.id,
+                    "provider_id": agent.provider_id,
+                    "driver_id": agent.driver_id,
+                    "model": agent.model,
+                    "working_dir": agent.working_dir,
+                    "prompt": prompt,
+                    "system_prompt": system_prompt,
+                    "external_session_id": active_ext_sid,
+                    "permission_mode": "plan" if is_shadow else agent.permission_mode,
+                    "execution_mode": execution_mode,
+                    "corridor_context": corridor_context,
+                },
+            )
+            if not sent:
+                bridge_hub.close_turn_stream(turn_id)
+                if is_shadow:
+                    (self._active_fork_turns.get(agent.id) or {}).pop(turn_id, None)
+                else:
                     self._active_turns.pop(agent.id, None)
+                if not (is_shadow and agent.id in self._active_turns):
                     agent.runtime_state = "offline"
                     agent.last_error = "Failed to send turn to bridge"
                     await db.commit()
-                    return
+                return AgentTurnOutcome(ok=False, error="Failed to send turn to bridge")
 
-                t0 = time.monotonic()
-                text_parts: list[str] = []
-                hold_buffer: list[str] = []
-                holding_for_pass_check = allow_pass
-                thoughts: list[str] = []
-                tool_calls: list[dict[str, Any]] = []
-                usage_data: dict[str, Any] = {}
-                used_driver = agent.driver_id or ""
-                final_state = "idle"
-                error_msg = ""
-                newly_bound_sid = False
+            t0 = time.monotonic()
+            text_parts: list[str] = []
+            hold_buffer: list[str] = []
+            holding_for_pass_check = allow_pass
+            thoughts: list[str] = []
+            tool_calls: list[dict[str, Any]] = []
+            usage_data: dict[str, Any] = {}
+            used_driver = agent.driver_id or ""
+            final_state = "idle"
+            error_msg = ""
+            newly_bound_sid = False
 
-                try:
-                    while True:
-                        try:
-                            payload = await asyncio.wait_for(stream_q.get(), timeout=300.0)
-                        except TimeoutError:
-                            error_msg = "Turn timed out waiting for bridge response"
-                            final_state = "error"
-                            break
+            try:
+                while True:
+                    try:
+                        payload = await asyncio.wait_for(stream_q.get(), timeout=300.0)
+                    except TimeoutError:
+                        error_msg = "Turn timed out waiting for bridge response"
+                        final_state = "error"
+                        break
 
-                        used_driver = str(payload.get("driver_id") or used_driver)
-                        ev = payload.get("event") or {}
-                        ev_type = str(ev.get("type") or "")
-                        ev_content = str(ev.get("content") or "")
-                        ev_data = ev.get("data") or {}
+                    used_driver = str(payload.get("driver_id") or used_driver)
+                    ev = payload.get("event") or {}
+                    ev_type = str(ev.get("type") or "")
+                    ev_content = str(ev.get("content") or "")
+                    ev_data = ev.get("data") or {}
 
-                        if ev_type == "session_ref" and ev_content:
-                            if agent.external_session_id != ev_content:
-                                agent.external_session_id = ev_content
-                                newly_bound_sid = True
+                    if ev_type == "session_ref" and ev_content:
+                        # 双重纵深防御：Shadow Fork 严禁改写工位绑定的主 external_session_id
+                        if is_shadow:
+                            continue
+                        if agent.external_session_id != ev_content:
+                            agent.external_session_id = ev_content
+                            newly_bound_sid = True
+                        if session_row is not None:
                             session_row.external_session_id = ev_content
                             session_row.driver_id = used_driver
                             session_row.last_used_at = datetime.now(UTC)
-                            await db.commit()
-                            if newly_bound_sid:
+                        await db.commit()
+                        if newly_bound_sid:
+                            await event_bus.publish(
+                                "agent.updated",
+                                {
+                                    "agent_id": agent.id,
+                                    "slug": agent.slug,
+                                    "external_session_id": ev_content,
+                                },
+                                workspace_id=workspace_id,
+                            )
+                    elif ev_type == "thought_delta":
+                        thoughts.append(ev_content)
+                        if not holding_for_pass_check:
+                            await event_bus.publish(
+                                "agent.stream",
+                                {
+                                    "agent_id": agent.id,
+                                    "turn_id": turn_id,
+                                    "kind": "thought",
+                                    "delta": ev_content,
+                                    "execution_mode": execution_mode,
+                                },
+                                workspace_id=workspace_id,
+                            )
+                    elif ev_type == "tool_call":
+                        if holding_for_pass_check:
+                            holding_for_pass_check = False
+                            buffered = "".join(hold_buffer)
+                            hold_buffer.clear()
+                            if buffered:
                                 await event_bus.publish(
-                                    "agent.updated",
+                                    "agent.stream",
                                     {
                                         "agent_id": agent.id,
-                                        "slug": agent.slug,
-                                        "external_session_id": ev_content,
+                                        "turn_id": turn_id,
+                                        "kind": "text",
+                                        "delta": buffered,
+                                        "execution_mode": execution_mode,
                                     },
                                     workspace_id=workspace_id,
                                 )
-                        elif ev_type == "thought_delta":
-                            thoughts.append(ev_content)
-                            if not holding_for_pass_check:
-                                await event_bus.publish(
-                                    "agent.stream",
-                                    {"agent_id": agent.id, "turn_id": turn_id, "kind": "thought", "delta": ev_content},
-                                    workspace_id=workspace_id,
-                                )
-                        elif ev_type == "tool_call":
-                            # 一旦发起了工具调用，显然不是 [PASS]，立即释放缓冲
-                            if holding_for_pass_check:
-                                holding_for_pass_check = False
-                                buffered = "".join(hold_buffer)
-                                hold_buffer.clear()
-                                if buffered:
-                                    await event_bus.publish(
-                                        "agent.stream",
-                                        {"agent_id": agent.id, "turn_id": turn_id, "kind": "text", "delta": buffered},
-                                        workspace_id=workspace_id,
-                                    )
-                            tool_calls.append({"name": ev_content, **ev_data})
+                        tool_calls.append({"name": ev_content, **ev_data})
+                        if not (is_shadow and agent.id in self._active_turns):
                             agent.runtime_state = "tool_running"
                             await db.commit()
                             await event_bus.publish(
                                 "agent.state",
-                                {"agent_id": agent.id, "slug": agent.slug, "state": "tool_running"},
+                                {
+                                    "agent_id": agent.id,
+                                    "slug": agent.slug,
+                                    "state": "tool_running",
+                                    "execution_mode": execution_mode,
+                                },
                                 workspace_id=workspace_id,
                             )
-                            await event_bus.publish(
-                                "agent.stream",
-                                {"agent_id": agent.id, "turn_id": turn_id, "kind": "tool_call", "name": ev_content, "data": ev_data},
-                                workspace_id=workspace_id,
-                            )
-                        elif ev_type == "text_delta":
-                            text_parts.append(ev_content)
-                            if holding_for_pass_check:
-                                hold_buffer.append(ev_content)
-                                candidate = "".join(hold_buffer)
-                                if not might_be_pass_prefix(candidate):
-                                    holding_for_pass_check = False
-                                    hold_buffer.clear()
-                                    if thoughts:
-                                        await event_bus.publish(
-                                            "agent.stream",
-                                            {
-                                                "agent_id": agent.id,
-                                                "turn_id": turn_id,
-                                                "kind": "thought",
-                                                "delta": "".join(thoughts),
-                                            },
-                                            workspace_id=workspace_id,
-                                        )
+                        await event_bus.publish(
+                            "agent.stream",
+                            {
+                                "agent_id": agent.id,
+                                "turn_id": turn_id,
+                                "kind": "tool_call",
+                                "name": ev_content,
+                                "data": ev_data,
+                                "execution_mode": execution_mode,
+                            },
+                            workspace_id=workspace_id,
+                        )
+                    elif ev_type == "text_delta":
+                        text_parts.append(ev_content)
+                        if holding_for_pass_check:
+                            hold_buffer.append(ev_content)
+                            candidate = "".join(hold_buffer)
+                            if not might_be_pass_prefix(candidate):
+                                holding_for_pass_check = False
+                                hold_buffer.clear()
+                                if thoughts:
                                     await event_bus.publish(
                                         "agent.stream",
-                                        {"agent_id": agent.id, "turn_id": turn_id, "kind": "text", "delta": candidate},
+                                        {
+                                            "agent_id": agent.id,
+                                            "turn_id": turn_id,
+                                            "kind": "thought",
+                                            "delta": "".join(thoughts),
+                                            "execution_mode": execution_mode,
+                                        },
                                         workspace_id=workspace_id,
                                     )
-                            else:
                                 await event_bus.publish(
                                     "agent.stream",
-                                    {"agent_id": agent.id, "turn_id": turn_id, "kind": "text", "delta": ev_content},
+                                    {
+                                        "agent_id": agent.id,
+                                        "turn_id": turn_id,
+                                        "kind": "text",
+                                        "delta": candidate,
+                                        "execution_mode": execution_mode,
+                                    },
                                     workspace_id=workspace_id,
                                 )
-                        elif ev_type == "usage":
-                            usage_data = dict(ev_data)
-                        elif ev_type == "error":
-                            error_msg = ev_content or "Execution error"
-                            final_state = "error"
-                            break
-                        elif ev_type == "done":
-                            final_state = "idle"
-                            break
-                finally:
-                    bridge_hub.close_turn_stream(turn_id)
+                        else:
+                            await event_bus.publish(
+                                "agent.stream",
+                                {
+                                    "agent_id": agent.id,
+                                    "turn_id": turn_id,
+                                    "kind": "text",
+                                    "delta": ev_content,
+                                    "execution_mode": execution_mode,
+                                },
+                                workspace_id=workspace_id,
+                            )
+                    elif ev_type == "usage":
+                        usage_data = dict(ev_data)
+                    elif ev_type == "error":
+                        error_msg = ev_content or "Execution error"
+                        final_state = "error"
+                        break
+                    elif ev_type == "done":
+                        final_state = "idle"
+                        break
+            finally:
+                bridge_hub.close_turn_stream(turn_id)
+                if is_shadow:
+                    fmap = self._active_fork_turns.get(agent.id)
+                    if fmap is not None:
+                        fmap.pop(turn_id, None)
+                        if not fmap:
+                            self._active_fork_turns.pop(agent.id, None)
+                else:
                     self._active_turns.pop(agent.id, None)
 
-                if newly_bound_sid:
-                    if agent.device_id and agent.display_name.strip():
-                        dev_row = (
-                            await db.execute(select(BridgeDevice).where(BridgeDevice.id == agent.device_id))
-                        ).scalar_one_or_none()
-                        if dev_row:
-                            caps = dict(dev_row.capabilities or {})
-                            smap = dict(caps.get("session_names") or {})
-                            smap.setdefault(f"{agent.provider_id}:{newly_bound_sid}", agent.display_name.strip())
-                            caps["session_names"] = smap
-                            dev_row.capabilities = caps
-                    await sync_device_watched_sessions(db, agent.device_id)
+            if newly_bound_sid and not is_shadow:
+                if agent.device_id and agent.display_name.strip() and dev_row:
+                    caps = dict(dev_row.capabilities or {})
+                    smap = dict(caps.get("session_names") or {})
+                    smap.setdefault(f"{agent.provider_id}:{agent.external_session_id}", agent.display_name.strip())
+                    caps["session_names"] = smap
+                    dev_row.capabilities = caps
+                await sync_device_watched_sessions(db, agent.device_id)
 
-                latency_ms = int(usage_data.get("latency_ms") or (time.monotonic() - t0) * 1000)
-                full_text = "".join(text_parts).strip()
+            latency_ms = int(usage_data.get("latency_ms") or (time.monotonic() - t0) * 1000)
+            full_text = "".join(text_parts).strip()
 
+            still_running_trunk = is_shadow and (agent.id in self._active_turns)
+            if not still_running_trunk:
                 agent.runtime_state = final_state
                 agent.last_error = error_msg
-                if seen_cursor_id and not error_msg:
-                    agent.last_seen_message_id = seen_cursor_id
 
-                # 若沾边唤醒后 Session 自主判定 [PASS]，静默结束不刷任何废话气泡
-                if allow_pass and not error_msg and not tool_calls and (not full_text or is_pass_response(full_text)):
-                    db.add(
-                        UsageLog(
-                            workspace_id=workspace_id,
-                            agent_profile_id=agent.id,
-                            device_id=agent.device_id,
-                            provider_id=agent.provider_id,
-                            driver_id=used_driver,
-                            model=agent.model,
-                            prompt_tokens=int(usage_data.get("prompt_tokens") or 0),
-                            completion_tokens=int(usage_data.get("completion_tokens") or 0),
-                            cached_tokens=int(usage_data.get("cached_tokens") or 0),
-                            latency_ms=latency_ms,
-                            estimated_cost_usd=float(usage_data.get("estimated_cost_usd") or 0.0),
-                            status="passed",
-                        )
+            if allow_pass and not error_msg and not tool_calls and (not full_text or is_pass_response(full_text)):
+                db.add(
+                    UsageLog(
+                        workspace_id=workspace_id,
+                        agent_profile_id=agent.id,
+                        device_id=agent.device_id,
+                        provider_id=agent.provider_id,
+                        driver_id=used_driver,
+                        model=agent.model,
+                        prompt_tokens=int(usage_data.get("prompt_tokens") or 0),
+                        completion_tokens=int(usage_data.get("completion_tokens") or 0),
+                        cached_tokens=int(usage_data.get("cached_tokens") or 0),
+                        latency_ms=latency_ms,
+                        estimated_cost_usd=float(usage_data.get("estimated_cost_usd") or 0.0),
+                        status="passed",
                     )
-                    await db.commit()
+                )
+                await db.commit()
+                if not still_running_trunk:
                     await event_bus.publish(
                         "agent.state",
-                        {"agent_id": agent.id, "slug": agent.slug, "state": "idle", "passed": True, "error": ""},
+                        {
+                            "agent_id": agent.id,
+                            "slug": agent.slug,
+                            "state": "idle",
+                            "passed": True,
+                            "error": "",
+                            "execution_mode": execution_mode,
+                        },
                         workspace_id=workspace_id,
                     )
-                    return
+                return AgentTurnOutcome(ok=True, text="", passed=True)
 
-                await db.commit()
+            await db.commit()
+            if not still_running_trunk:
                 await event_bus.publish(
                     "agent.state",
-                    {"agent_id": agent.id, "slug": agent.slug, "state": final_state, "error": error_msg},
+                    {
+                        "agent_id": agent.id,
+                        "slug": agent.slug,
+                        "state": final_state,
+                        "error": error_msg,
+                        "execution_mode": execution_mode,
+                    },
                     workspace_id=workspace_id,
                 )
 
-                if error_msg and not full_text:
+            if error_msg and not full_text:
+                if turn_source != "corridor_consult":
                     err_msg_row = WorkspaceMessage(
                         workspace_id=workspace_id,
                         sender_type="system",
@@ -768,6 +1445,7 @@ class Orchestrator:
                         causation_id=causation_id,
                         collaboration_depth=collaboration_depth,
                         status="error",
+                        meta={"execution_mode": execution_mode, "turn_source": turn_source},
                     )
                     db.add(err_msg_row)
                     await db.commit()
@@ -784,64 +1462,76 @@ class Orchestrator:
                         },
                         workspace_id=workspace_id,
                     )
-                    return
+                return AgentTurnOutcome(ok=False, error=error_msg)
 
-                reply_msg = WorkspaceMessage(
+            reply_meta: dict[str, Any] = {
+                "provider_id": agent.provider_id,
+                "driver_id": used_driver,
+                "external_session_id": agent.external_session_id,
+                "execution_mode": execution_mode,
+                "fork_tier": fork_tier if is_shadow else "trunk",
+                "turn_source": turn_source,
+                "thoughts": "".join(thoughts),
+                "tool_calls": tool_calls,
+                "usage": usage_data,
+                "latency_ms": latency_ms,
+            }
+            if round_id:
+                reply_meta["round_id"] = round_id
+            if peer_origin_slug:
+                reply_meta["peer_origin_slug"] = peer_origin_slug
+
+            reply_msg = WorkspaceMessage(
+                workspace_id=workspace_id,
+                sender_type="agent",
+                sender_id=agent.id,
+                sender_name=agent.display_name,
+                content=full_text or "(empty response)",
+                mentions=parse_mentions(full_text),
+                causation_id=causation_id,
+                collaboration_depth=collaboration_depth,
+                status="done",
+                meta=reply_meta,
+            )
+            db.add(reply_msg)
+            db.add(
+                UsageLog(
                     workspace_id=workspace_id,
-                    sender_type="agent",
-                    sender_id=agent.id,
-                    sender_name=agent.display_name,
-                    content=full_text or "(empty response)",
-                    mentions=parse_mentions(full_text),
-                    causation_id=causation_id,
-                    collaboration_depth=collaboration_depth,
-                    status="done",
-                    meta={
-                        "provider_id": agent.provider_id,
-                        "driver_id": used_driver,
-                        "external_session_id": agent.external_session_id,
-                        "thoughts": "".join(thoughts),
-                        "tool_calls": tool_calls,
-                        "usage": usage_data,
-                        "latency_ms": latency_ms,
-                    },
+                    agent_profile_id=agent.id,
+                    device_id=agent.device_id,
+                    provider_id=agent.provider_id,
+                    driver_id=used_driver,
+                    model=agent.model,
+                    prompt_tokens=int(usage_data.get("prompt_tokens") or 0),
+                    completion_tokens=int(usage_data.get("completion_tokens") or 0),
+                    cached_tokens=int(usage_data.get("cached_tokens") or 0),
+                    latency_ms=latency_ms,
+                    estimated_cost_usd=float(usage_data.get("estimated_cost_usd") or 0.0),
+                    status="error" if error_msg else "success",
                 )
-                db.add(reply_msg)
-                db.add(
-                    UsageLog(
-                        workspace_id=workspace_id,
-                        agent_profile_id=agent.id,
-                        device_id=agent.device_id,
-                        provider_id=agent.provider_id,
-                        driver_id=used_driver,
-                        model=agent.model,
-                        prompt_tokens=int(usage_data.get("prompt_tokens") or 0),
-                        completion_tokens=int(usage_data.get("completion_tokens") or 0),
-                        cached_tokens=int(usage_data.get("cached_tokens") or 0),
-                        latency_ms=latency_ms,
-                        estimated_cost_usd=float(usage_data.get("estimated_cost_usd") or 0.0),
-                        status="error" if error_msg else "success",
-                    )
-                )
-                await db.flush()
+            )
+            await db.flush()
+            if not is_shadow:
                 agent.last_seen_message_id = reply_msg.id
-                await db.commit()
-                await db.refresh(reply_msg)
+            await db.commit()
+            await db.refresh(reply_msg)
 
-                await event_bus.publish(
-                    "message.created",
-                    {
-                        "id": reply_msg.id,
-                        "sender_type": "agent",
-                        "sender_id": agent.id,
-                        "sender_name": reply_msg.sender_name,
-                        "content": reply_msg.content,
-                        "meta": reply_msg.meta,
-                        "created_at": reply_msg.created_at.isoformat(),
-                    },
-                    workspace_id=workspace_id,
-                )
+            await event_bus.publish(
+                "message.created",
+                {
+                    "id": reply_msg.id,
+                    "sender_type": "agent",
+                    "sender_id": agent.id,
+                    "sender_name": reply_msg.sender_name,
+                    "content": reply_msg.content,
+                    "meta": reply_msg.meta,
+                    "created_at": reply_msg.created_at.isoformat(),
+                },
+                workspace_id=workspace_id,
+            )
 
+            # Shadow Fork 严禁触发自动写派单；仅 Main Trunk 允许沿真实连通的 3D 过道委派
+            if not is_shadow:
                 delegates, escalate_reason = parse_collaboration_directives(full_text)
                 if escalate_reason:
                     await event_bus.publish(
@@ -851,27 +1541,49 @@ class Orchestrator:
                     )
 
                 if delegates and collaboration_depth < workspace.max_collaboration_depth:
+                    reachable_map = {str(p["slug"]).lower(): p for p in topology.reachable_peers_for(agent.id)}
                     slug_map = {a.slug.lower(): a for a in roster}
                     for target_slug, instruction in delegates:
                         target_agent = slug_map.get(target_slug)
-                        if not target_agent or target_slug in visited_slugs:
+                        peer_edge = reachable_map.get(target_slug)
+                        if not target_agent or not peer_edge or target_slug in visited_slugs:
                             continue
                         await event_bus.publish(
                             "agent.delegated",
-                            {"from_slug": agent.slug, "to_slug": target_slug, "instruction": instruction},
+                            {
+                                "from_slug": agent.slug,
+                                "to_slug": target_slug,
+                                "instruction": instruction,
+                                "path": peer_edge["path"],
+                            },
+                            workspace_id=workspace_id,
+                        )
+                        await event_bus.publish(
+                            "corridor.pulse",
+                            {
+                                "kind": "handoff",
+                                "from_slug": agent.slug,
+                                "to_slug": target_slug,
+                                "path": peer_edge["path"],
+                            },
                             workspace_id=workspace_id,
                         )
                         asyncio.create_task(
                             self._run_agent_turn(
                                 workspace_id=workspace_id,
                                 agent_id=target_agent.id,
-                                prompt=f"[Delegated from @{agent.slug}]\n{instruction}",
+                                prompt=f"[3D Corridor Task Ticket from @{agent.slug}]\n{instruction}",
                                 causation_id=reply_msg.id,
                                 collaboration_depth=collaboration_depth + 1,
                                 visited_slugs=visited_slugs | {target_slug},
                                 allow_pass=False,
+                                execution_mode="trunk",
+                                turn_source="corridor_handoff",
+                                peer_origin_slug=agent.slug,
                             )
                         )
+
+            return AgentTurnOutcome(ok=not bool(error_msg), text=full_text, error=error_msg, message_id=reply_msg.id)
 
 
 orchestrator = Orchestrator()

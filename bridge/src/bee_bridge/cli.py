@@ -12,6 +12,7 @@ import httpx
 
 from bee_bridge.client import BridgeClient
 from bee_bridge.config import DEFAULT_CONFIG_PATH, load_config, save_config
+from bee_bridge.mcp_corridor import run_stdio_server
 from bee_bridge.providers.registry import ProviderRegistry
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s [%(name)s] %(message)s")
@@ -65,6 +66,80 @@ def _cmd_run(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mcp_corridor(args: argparse.Namespace) -> int:
+    return run_stdio_server(
+        agent_id=args.agent_id,
+        workspace_id=args.workspace_id,
+        port=args.port,
+        working_dir=args.working_dir,
+        execution_mode=args.execution_mode,
+    )
+
+
+def _cmd_corridor(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.config))
+    work_dir = Path(args.working_dir).expanduser().resolve() if args.working_dir else Path.cwd()
+    ctx_file = work_dir / ".bee" / "corridor-context.json"
+    local_ctx: dict = {}
+    if ctx_file.exists():
+        try:
+            local_ctx = json.loads(ctx_file.read_text(encoding="utf-8"))
+        except Exception:
+            local_ctx = {}
+
+    agent_id = args.agent_id or str(local_ctx.get("agent_profile_id") or "")
+    workspace_id = args.workspace_id or str(local_ctx.get("workspace_id") or "")
+    port = int(args.port or local_ctx.get("local_status_port") or cfg.local_status_port)
+    if not agent_id:
+        print("Error: --agent-id not provided and no .bee/corridor-context.json found in working directory.")
+        return 1
+
+    action = args.corridor_action
+    if action == "neighbors":
+        tool_name = "bee_corridor_neighbors"
+        tool_args: dict = {}
+    elif action == "consult":
+        tool_name = "bee_consult_peer"
+        tool_args = {"peer_slug": args.peer_slug.lstrip("@"), "question": args.question}
+    elif action == "handoff":
+        tool_name = "bee_handoff_task"
+        tool_args = {
+            "peer_slug": args.peer_slug.lstrip("@"),
+            "contract_summary": args.summary or "",
+            "task_instruction": args.instruction,
+        }
+    else:
+        print(f"Unknown corridor action: {action}")
+        return 1
+
+    try:
+        resp = httpx.post(
+            f"http://127.0.0.1:{port}/api/local/corridor/call",
+            json={
+                "agent_profile_id": agent_id,
+                "workspace_id": workspace_id,
+                "tool": tool_name,
+                "arguments": tool_args,
+                "execution_mode": "trunk",
+            },
+            timeout=180.0,
+        )
+        data = resp.json()
+    except Exception as exc:
+        print(f"Error calling local bridge corridor IPC: {exc}")
+        return 1
+
+    if not data.get("ok"):
+        print(f"Error: {data.get('error') or 'Corridor call failed'}")
+        return 1
+
+    if isinstance(data.get("text"), str):
+        print(data["text"])
+    else:
+        print(json.dumps(data.get("result") or data, ensure_ascii=False, indent=2))
+    return 0
+
+
 def _cmd_menubar(args: argparse.Namespace) -> int:
     if platform.system() != "Darwin":
         print("Error: menu bar app is only supported on macOS.")
@@ -106,6 +181,30 @@ def main() -> int:
     mb_p = sub.add_parser("menubar", help="Build and open the macOS menu bar status app")
     mb_p.add_argument("--rebuild", action="store_true", help="Force rebuild BeeBridge.app before opening")
     mb_p.set_defaults(func=_cmd_menubar)
+
+    mcp_p = sub.add_parser("mcp-corridor", help="Run stdio MCP server for 3D corridor neighbor collaboration")
+    mcp_p.add_argument("--agent-id", required=True, help="Caller agent profile ID")
+    mcp_p.add_argument("--workspace-id", default="", help="Caller workspace ID")
+    mcp_p.add_argument("--port", type=int, default=4519, help="Local bridge IPC port")
+    mcp_p.add_argument("--working-dir", default="", help="Caller working directory")
+    mcp_p.add_argument("--execution-mode", default="trunk", help="trunk or shadow_fork")
+    mcp_p.set_defaults(func=_cmd_mcp_corridor)
+
+    corr_p = sub.add_parser("corridor", help="Interact with 3D corridor neighbors directly from terminal")
+    corr_p.add_argument("--agent-id", default="", help="Caller agent profile ID (auto-read from .bee/ if omitted)")
+    corr_p.add_argument("--workspace-id", default="", help="Workspace ID (auto-read from .bee/ if omitted)")
+    corr_p.add_argument("--port", type=int, default=0, help="Local bridge IPC port")
+    corr_p.add_argument("--working-dir", default="", help="Working directory")
+    corr_sub = corr_p.add_subparsers(dest="corridor_action", required=True)
+    corr_sub.add_parser("neighbors", help="List connected 3D corridor neighbors and blackboard status")
+    c_consult = corr_sub.add_parser("consult", help="Consult a corridor neighbor's read-only Shadow Fork")
+    c_consult.add_argument("peer_slug", help="Connected peer slug")
+    c_consult.add_argument("question", help="Question to ask")
+    c_handoff = corr_sub.add_parser("handoff", help="Dispatch a task ticket to a corridor neighbor's Main Trunk")
+    c_handoff.add_argument("peer_slug", help="Connected peer slug")
+    c_handoff.add_argument("instruction", help="Task instruction for the peer")
+    c_handoff.add_argument("--summary", default="", help="Upstream contract summary")
+    corr_p.set_defaults(func=_cmd_corridor)
 
     args = parser.parse_args()
     return int(args.func(args))

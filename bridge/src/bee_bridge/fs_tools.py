@@ -47,7 +47,7 @@ def list_directory(config: BridgeConfig, raw_path: str) -> dict[str, Any]:
 
     entries: list[dict[str, Any]] = []
     for item in sorted(target.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
-        if item.name.startswith(".git"):
+        if item.name.startswith(".git") or item.name == ".bee":
             continue
         stat = item.stat()
         entries.append(
@@ -195,7 +195,12 @@ def git_status(config: BridgeConfig, raw_path: str) -> dict[str, Any]:
         rel_path = line[3:].strip()
         if " -> " in rel_path and ("R" in xy or "C" in xy):
             rel_path = rel_path.split(" -> ", 1)[1].strip()
-        if rel_path.endswith(".DS_Store") or rel_path.startswith(".bee-attachments/"):
+        if (
+            rel_path.endswith(".DS_Store")
+            or rel_path == ".bee"
+            or rel_path.startswith(".bee/")
+            or rel_path.startswith(".bee-attachments/")
+        ):
             continue
         files.append({"status": _normalize_git_xy(xy), "path": rel_path})
 
@@ -302,7 +307,13 @@ def git_diff(config: BridgeConfig, raw_path: str, file_path: str = "") -> dict[s
     if untracked_res.returncode == 0 and untracked_res.stdout.strip():
         for rel in untracked_res.stdout.splitlines()[:15]:
             rel_clean = rel.strip()
-            if not rel_clean or rel_clean.endswith(".DS_Store") or rel_clean.startswith(".bee-attachments/"):
+            if (
+                not rel_clean
+                or rel_clean.endswith(".DS_Store")
+                or rel_clean == ".bee"
+                or rel_clean.startswith(".bee/")
+                or rel_clean.startswith(".bee-attachments/")
+            ):
                 continue
             try:
                 validate_path_in_roots(str(repo_root / rel_clean), config.allowed_roots)

@@ -44,11 +44,13 @@ import ChatMarkdown from '@/components/ChatMarkdown.vue'
 import HexWorkspace3D, {
   type WorkspaceAgentItem,
   type WorkspaceCorridorItem,
+  type WorkspaceCorridorPulse,
 } from '@/components/hex3d/HexWorkspace3D.vue'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { spiralLayout } from '@/composables/useHexLayout'
 import { formatCompactPath } from '@/lib/path'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
+import { computeWorkspaceTopology } from '@/lib/topology'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
@@ -83,14 +85,27 @@ interface ChatMessage {
   sender_id: string | null
   sender_name: string
   content: string
+  mentions?: string[]
   meta?: {
     source?: string
     terminal_role?: string
+    execution_mode?: 'trunk' | 'shadow_fork'
+    routing_mode?: 'trunk' | 'roundtable'
+    turn_source?: string
+    fork_tier?: string
+    round_id?: string
+    peer_origin_slug?: string
+    contract_summary?: string
     thoughts?: string
     tool_calls?: ToolCallEntry[]
     provider_id?: string
     driver_id?: string
     external_session_id?: string
+    usage?: {
+      prompt_tokens?: number
+      completion_tokens?: number
+      cached_tokens?: number
+    }
   }
   created_at: string
 }
@@ -220,9 +235,28 @@ const uploadingAttachment = ref(false)
 const composerError = ref('')
 const chatScrollRef = ref<HTMLElement | null>(null)
 const streamingBuffers = ref<
-  Record<string, { text: string; thoughts: string; tools: Array<{ name: string; detail: string }> }>
+  Record<
+    string,
+    {
+      text: string
+      thoughts: string
+      tools: Array<{ name: string; detail: string }>
+      executionMode?: string
+    }
+  >
 >({})
 const copiedResumeId = ref(false)
+const trunkQueueCounts = ref<Record<string, number>>({})
+const activeCorridorPulses = ref<Array<WorkspaceCorridorPulse & { expiresAt: number }>>([])
+let corridorPulseSweepTimer: ReturnType<typeof setTimeout> | null = null
+
+// Roundtable Commit-to-Trunk inline composer state
+const commitBarOpen = ref(false)
+const commitRoundId = ref('')
+const commitTargetIds = ref<string[]>([])
+const commitContractSummary = ref('')
+const commitInstruction = ref('')
+const committingRoundtable = ref(false)
 
 // @ keyboard autocomplete state
 const mentionOpen = ref(false)
@@ -497,6 +531,127 @@ const savingSelectedRename = ref(false)
 // 3D Hex ref + Tactical Worker Spawn / Arrival HUD feedback + Corridor / Empty Slot Action Bar
 const hex3dRef = ref<InstanceType<typeof HexWorkspace3D> | null>(null)
 const corridors = ref<WorkspaceCorridorItem[]>([])
+
+const workspaceTopology = computed(() => computeWorkspaceTopology(agents.value, corridors.value))
+const seatedRoundtableAgents = computed(() =>
+  agents.value.filter((a) => workspaceTopology.value.blackboardAgentIds.has(a.id)),
+)
+const isolatedFocusAgents = computed(() =>
+  agents.value.filter((a) => workspaceTopology.value.isolatedAgentIds.has(a.id)),
+)
+const selectedAgentInRoundtable = computed(() =>
+  selectedAgent.value ? workspaceTopology.value.blackboardAgentIds.has(selectedAgent.value.id) : false,
+)
+const selectedAgentPeerCount = computed(() =>
+  selectedAgent.value ? (workspaceTopology.value.peerIdsByAgent[selectedAgent.value.id] || []).length : 0,
+)
+const selectedAgentQueueCount = computed(() =>
+  selectedAgent.value ? trunkQueueCounts.value[selectedAgent.value.id] || 0 : 0,
+)
+
+const composerTargetedAgents = computed(() => {
+  const txt = chatInput.value.trim()
+  if (!txt) return []
+  const lower = txt.toLowerCase()
+  return agents.value.filter((a) => {
+    const slugHit = a.slug && new RegExp(`(^|\\s)@${a.slug.toLowerCase()}(\\b|\\s|$)`).test(lower)
+    const nameClean = (a.display_name || '').trim().toLowerCase()
+    const nameHit = nameClean && lower.includes(`@${nameClean}`)
+    return Boolean(slugHit || nameHit)
+  })
+})
+
+function recordCorridorPulse(kind: string, path: unknown, ttlMs = 4200) {
+  if (!Array.isArray(path) || path.length < 2) return
+  const cleanPath: number[][] = []
+  for (const step of path) {
+    if (Array.isArray(step) && step.length >= 2) {
+      cleanPath.push([Number(step[0]), Number(step[1])])
+    }
+  }
+  if (cleanPath.length < 2) return
+  const id = `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+  activeCorridorPulses.value = [
+    ...activeCorridorPulses.value.slice(-10),
+    { id, kind, path: cleanPath, expiresAt: Date.now() + ttlMs },
+  ]
+  scheduleCorridorPulseSweep()
+}
+
+function scheduleCorridorPulseSweep() {
+  if (corridorPulseSweepTimer) clearTimeout(corridorPulseSweepTimer)
+  if (activeCorridorPulses.value.length === 0) return
+  corridorPulseSweepTimer = setTimeout(() => {
+    const now = Date.now()
+    activeCorridorPulses.value = activeCorridorPulses.value.filter((p) => p.expiresAt > now)
+    if (activeCorridorPulses.value.length > 0) {
+      scheduleCorridorPulseSweep()
+    }
+  }, 900)
+}
+
+function openCommitFromMessage(m: ChatMessage) {
+  const roundId = m.meta?.round_id || ''
+  commitRoundId.value = roundId
+  const roundReplies = roundId
+    ? messages.value.filter(
+        (item) => item.sender_type === 'agent' && item.meta?.round_id === roundId,
+      )
+    : [m]
+
+  const responderIds = Array.from(
+    new Set(roundReplies.map((item) => item.sender_id).filter((id): id is string => Boolean(id))),
+  )
+  commitTargetIds.value =
+    m.sender_id && agents.value.some((a) => a.id === m.sender_id)
+      ? [m.sender_id]
+      : responderIds.length > 0
+        ? responderIds
+        : seatedRoundtableAgents.value.slice(0, 1).map((a) => a.id)
+
+  const summaryLines = (roundReplies.length > 0 ? roundReplies : [m]).map((item) => {
+    const compact = (item.content || '').replace(/\s+/g, ' ').trim()
+    const clipped = compact.length > 260 ? `${compact.slice(0, 260)}...` : compact
+    return `[${item.sender_name}]: ${clipped}`
+  })
+  commitContractSummary.value = summaryLines.slice(-4).join('\n')
+  if (!commitInstruction.value.trim()) {
+    commitInstruction.value = t('workspace.commitDefaultInstruction')
+  }
+  commitBarOpen.value = true
+}
+
+function toggleCommitTarget(agentId: string) {
+  if (commitTargetIds.value.includes(agentId)) {
+    commitTargetIds.value = commitTargetIds.value.filter((id) => id !== agentId)
+  } else {
+    commitTargetIds.value = [...commitTargetIds.value, agentId]
+  }
+}
+
+async function submitCommitRoundtable() {
+  if (commitTargetIds.value.length === 0 || !commitInstruction.value.trim() || committingRoundtable.value) {
+    return
+  }
+  committingRoundtable.value = true
+  composerError.value = ''
+  try {
+    await api.post(`/workspaces/${workspaceId.value}/commit-roundtable`, {
+      target_agent_ids: commitTargetIds.value,
+      contract_summary: commitContractSummary.value.trim(),
+      instruction: commitInstruction.value.trim(),
+      round_id: commitRoundId.value || null,
+    })
+    commitBarOpen.value = false
+    commitInstruction.value = ''
+    commitContractSummary.value = ''
+    commitRoundId.value = ''
+  } catch (err: unknown) {
+    composerError.value = extractApiError(err, t('workspace.commitRoundtableFailed'))
+  } finally {
+    committingRoundtable.value = false
+  }
+}
 const activeHexAction = ref<
   | { kind: 'empty'; q: number; r: number }
   | { kind: 'corridor'; q: number; r: number; corridor: WorkspaceCorridorItem }
@@ -1044,6 +1199,7 @@ async function loadWorkspace() {
   workspaceName.value = wsResp.data.name
   agents.value = wsResp.data.agents || []
   corridors.value = wsResp.data.corridors || wsResp.data.layout_config?.corridors || []
+  trunkQueueCounts.value = wsResp.data.trunk_queue_counts || {}
   messages.value = msgResp.data.items || []
   devices.value = devResp.data.items || []
   const rawBb = bbResp.data.content || ''
@@ -1135,7 +1291,14 @@ async function connectSse() {
     const parsed = JSON.parse((ev as MessageEvent).data)
     const d = parsed.data
     if (!streamingBuffers.value[d.agent_id]) {
-      streamingBuffers.value[d.agent_id] = { text: '', thoughts: '', tools: [] }
+      streamingBuffers.value[d.agent_id] = {
+        text: '',
+        thoughts: '',
+        tools: [],
+        executionMode: d.execution_mode || 'trunk',
+      }
+    } else if (d.execution_mode) {
+      streamingBuffers.value[d.agent_id].executionMode = d.execution_mode
     }
     const buf = streamingBuffers.value[d.agent_id]
     if (d.kind === 'text') {
@@ -1150,6 +1313,24 @@ async function connectSse() {
       }
     }
     scrollChatToBottom()
+  })
+  eventSource.addEventListener('agent.queue', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    const d = parsed.data || {}
+    if (!d.agent_id) return
+    const next = { ...trunkQueueCounts.value }
+    const count = Number(d.queued_count || 0)
+    if (count > 0) {
+      next[d.agent_id] = count
+    } else {
+      delete next[d.agent_id]
+    }
+    trunkQueueCounts.value = next
+  })
+  eventSource.addEventListener('corridor.pulse', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    const d = parsed.data || {}
+    recordCorridorPulse(String(d.kind || 'pulse'), d.path, 4500)
   })
   eventSource.addEventListener('blackboard.updated', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
@@ -1917,6 +2098,7 @@ onUnmounted(() => {
   if (spawnBannerTimer) clearTimeout(spawnBannerTimer)
   if (spawnHighlightTimer) clearTimeout(spawnHighlightTimer)
   if (delegationSweepTimer) clearTimeout(delegationSweepTimer)
+  if (corridorPulseSweepTimer) clearTimeout(corridorPulseSweepTimer)
   for (const a of pendingAttachments.value) {
     if (a.previewUrl) URL.revokeObjectURL(a.previewUrl)
   }
@@ -2052,6 +2234,8 @@ onUnmounted(() => {
           :agents="agents"
           :corridors="corridors"
           :delegations="activeDelegations"
+          :pulses="activeCorridorPulses"
+          :queued-trunk-counts="trunkQueueCounts"
           :selected-agent-id="selectedAgent?.id || null"
           :selected-slot="activeSlotCoord"
           :selected-corridor-id="activeCorridorId"
@@ -2586,6 +2770,18 @@ onUnmounted(() => {
             <span class="text-xs font-semibold text-zinc-100">{{ t('workspace.chatTitle') }}</span>
             <span class="text-[10px] font-mono text-zinc-500">{{ messages.length }}</span>
           </div>
+          <div v-if="agents.length > 0" class="flex items-center gap-1.5 text-[10px] font-mono">
+            <span
+              class="px-1.5 py-0.5 rounded border"
+              :class="
+                seatedRoundtableAgents.length > 0
+                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                  : 'border-zinc-800 bg-zinc-900 text-zinc-500'
+              "
+            >
+              {{ t('workspace.roundtableSeatedBadge', { seated: seatedRoundtableAgents.length, total: agents.length }) }}
+            </span>
+          </div>
         </div>
 
         <!-- Selected Session Strip -->
@@ -2639,6 +2835,28 @@ onUnmounted(() => {
               <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-4.5 shrink-0">
                 {{ formatAgentRuntimeState(selectedAgent.runtime_state) }}
               </Badge>
+              <span
+                class="text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0"
+                :class="
+                  selectedAgentInRoundtable
+                    ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                    : 'border-zinc-800 bg-zinc-950 text-zinc-400'
+                "
+              >
+                {{ selectedAgentInRoundtable ? t('workspace.connectedRoundtable') : t('workspace.isolatedFocus') }}
+              </span>
+              <span
+                v-if="selectedAgentPeerCount > 0"
+                class="text-[10px] font-mono px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 text-emerald-400/90 shrink-0"
+              >
+                {{ t('workspace.reachablePeersShort', { count: selectedAgentPeerCount }) }}
+              </span>
+              <span
+                v-if="selectedAgentQueueCount > 0"
+                class="text-[10px] font-mono px-1.5 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 text-amber-200 animate-pulse shrink-0"
+              >
+                {{ t('workspace.trunkQueuedShort', { count: selectedAgentQueueCount }) }}
+              </span>
             </div>
 
             <div class="flex items-center gap-1 shrink-0">
@@ -2844,11 +3062,13 @@ onUnmounted(() => {
             :class="
               m.sender_type === 'human' || m.sender_type === 'user'
                 ? 'border-amber-500/25 bg-amber-500/5'
-                : 'border-zinc-800/90 bg-zinc-900/70'
+                : m.meta?.execution_mode === 'shadow_fork'
+                  ? 'border-zinc-800 bg-zinc-900/45'
+                  : 'border-zinc-800/90 bg-zinc-900/75'
             "
           >
             <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
-              <div class="flex items-center gap-1.5 min-w-0">
+              <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                 <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
                 <span
                   v-if="m.meta?.source === 'terminal_sync'"
@@ -2856,6 +3076,43 @@ onUnmounted(() => {
                 >
                   <Terminal class="w-2.5 h-2.5" />
                   {{ t('workspace.terminalSync') }}
+                </span>
+                <span
+                  v-else-if="m.meta?.turn_source === 'corridor_consult'"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 shrink-0"
+                >
+                  {{ t('workspace.badgeCorridorConsult') }}
+                </span>
+                <span
+                  v-else-if="m.meta?.execution_mode === 'shadow_fork'"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/35 text-amber-300 shrink-0"
+                >
+                  {{ t('workspace.badgeShadowFork') }}
+                </span>
+                <span
+                  v-else-if="m.meta?.turn_source === 'commit_contract'"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/45 text-amber-200 shrink-0"
+                >
+                  {{ t('workspace.badgeCommittedTrunk') }}
+                </span>
+                <span
+                  v-else-if="m.meta?.turn_source === 'corridor_handoff'"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-amber-300 shrink-0"
+                >
+                  {{ t('workspace.badgeCorridorTicket') }}
+                </span>
+                <span
+                  v-else-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'trunk'"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0"
+                >
+                  {{ t('workspace.badgeMainTrunk') }}
+                </span>
+                <span
+                  v-if="(m.meta?.usage?.cached_tokens || 0) > 0"
+                  :title="`Cached: ${m.meta?.usage?.cached_tokens}`"
+                  class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0"
+                >
+                  {{ t('workspace.badgeCacheHit') }}
                 </span>
               </div>
               <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0">
@@ -2887,6 +3144,21 @@ onUnmounted(() => {
               <pre class="whitespace-pre-wrap mt-1.5 font-mono text-[11px]">{{ m.meta.thoughts }}</pre>
             </details>
             <ChatMarkdown :content="m.content" />
+
+            <!-- Commit Roundtable Fork Consensus into Main Trunk -->
+            <div
+              v-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'shadow_fork' && m.meta?.turn_source !== 'corridor_consult'"
+              class="pt-1 flex items-center justify-end"
+            >
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 hover:text-amber-200 transition-colors"
+                @click="openCommitFromMessage(m)"
+              >
+                <Check class="w-3 h-3" />
+                <span>{{ t('workspace.commitToTrunkBtn') }}</span>
+              </button>
+            </div>
           </div>
 
           <div
@@ -2894,13 +3166,20 @@ onUnmounted(() => {
             :key="aid"
             class="rounded-md border border-amber-500/40 p-3 text-sm space-y-2 bg-amber-500/5"
           >
-            <div class="text-xs text-amber-400 font-medium flex items-center gap-1.5">
-              <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-              {{
-                agents.find((a) => a.id === aid)?.display_name ||
-                agents.find((a) => a.id === aid)?.slug ||
-                t('sessions.title')
-              }}
+            <div class="text-xs text-amber-400 font-medium flex items-center justify-between gap-1.5">
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                <span class="truncate">
+                  {{
+                    agents.find((a) => a.id === aid)?.display_name ||
+                    agents.find((a) => a.id === aid)?.slug ||
+                    t('sessions.title')
+                  }}
+                </span>
+              </div>
+              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0">
+                {{ buf.executionMode === 'shadow_fork' ? t('workspace.badgeShadowFork') : t('workspace.badgeMainTrunk') }}
+              </span>
             </div>
             <div v-if="buf.tools?.length" class="flex flex-wrap gap-1">
               <span
@@ -2941,6 +3220,69 @@ onUnmounted(() => {
             >
               {{ qPrompt }}
             </button>
+          </div>
+        </div>
+
+        <!-- Inline Roundtable Commit-to-Trunk Action Drawer -->
+        <div
+          v-if="commitBarOpen"
+          class="border-t border-amber-500/35 bg-zinc-900/95 px-3 py-2.5 space-y-2 shrink-0 text-xs"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <span class="font-semibold text-amber-300 flex items-center gap-1.5">
+              <Check class="w-3.5 h-3.5" />
+              {{ t('workspace.commitPanelTitle') }}
+            </span>
+            <button
+              type="button"
+              class="p-0.5 rounded text-zinc-400 hover:text-zinc-100"
+              @click="commitBarOpen = false"
+            >
+              <X class="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div class="flex flex-wrap gap-1">
+            <button
+              v-for="ag in agents"
+              :key="ag.id"
+              type="button"
+              class="px-2 py-0.5 rounded border text-[11px] inline-flex items-center gap-1 transition-colors"
+              :class="
+                commitTargetIds.includes(ag.id)
+                  ? 'border-amber-500/60 bg-amber-500/20 text-amber-200 font-medium'
+                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
+              "
+              @click="toggleCommitTarget(ag.id)"
+            >
+              <ProviderGlyph :provider-id="ag.provider_id" class="w-3 h-3 shrink-0" />
+              <span>@{{ ag.display_name || ag.slug }}</span>
+            </button>
+          </div>
+
+          <Textarea
+            v-model="commitContractSummary"
+            rows="2"
+            :placeholder="t('workspace.commitSummaryPlaceholder')"
+            class="text-[11px] font-mono bg-zinc-950 border-zinc-800 min-h-[48px]"
+          />
+
+          <div class="flex items-center gap-1.5">
+            <Input
+              v-model="commitInstruction"
+              :placeholder="t('workspace.commitInstructionPlaceholder')"
+              class="h-7 text-xs bg-zinc-950 border-zinc-800 flex-1"
+              @keydown.enter.prevent="submitCommitRoundtable"
+            />
+            <Button
+              size="sm"
+              class="h-7 px-2.5 text-xs gap-1 shrink-0"
+              :disabled="committingRoundtable || commitTargetIds.length === 0 || !commitInstruction.trim()"
+              @click="submitCommitRoundtable"
+            >
+              <Play class="w-3 h-3" />
+              <span>{{ committingRoundtable ? t('common.saving') : t('workspace.commitDispatchBtn') }}</span>
+            </Button>
           </div>
         </div>
 
@@ -3009,16 +3351,47 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <div v-if="agents.length" class="flex flex-wrap gap-1">
-            <button
-              v-for="a in agents"
-              :key="a.id"
-              type="button"
-              class="text-[11px] px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300 transition-colors"
-              @click="insertMention(a.display_name || a.slug)"
-            >
-              @{{ a.display_name || a.slug }}
-            </button>
+          <div v-if="agents.length" class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex flex-wrap gap-1">
+              <button
+                v-for="a in agents"
+                :key="a.id"
+                type="button"
+                class="text-[11px] px-2 py-0.5 rounded border transition-colors"
+                :class="
+                  workspaceTopology.blackboardAgentIds.has(a.id)
+                    ? 'bg-zinc-900 border-zinc-800 text-zinc-200 hover:border-amber-500/40 hover:text-amber-300'
+                    : 'bg-zinc-950 border-zinc-800/70 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300'
+                "
+                @click="insertMention(a.display_name || a.slug)"
+              >
+                @{{ a.display_name || a.slug }}
+              </button>
+            </div>
+
+            <div class="flex items-center gap-1 text-[10px] font-mono shrink-0">
+              <span
+                v-if="composerTargetedAgents.length > 0"
+                class="px-1.5 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 text-amber-200"
+              >
+                {{
+                  t('workspace.routeModeTrunk', {
+                    targets: composerTargetedAgents.map((a) => a.display_name || a.slug).join(', '),
+                  })
+                }}
+              </span>
+              <template v-else>
+                <span class="px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-900 text-amber-300/90">
+                  {{ t('workspace.routeModeRoundtable', { count: seatedRoundtableAgents.length }) }}
+                </span>
+                <span
+                  v-if="isolatedFocusAgents.length > 0"
+                  class="px-1.5 py-0.5 rounded border border-zinc-800/80 bg-zinc-950 text-zinc-500"
+                >
+                  {{ t('workspace.isolatedCountBadge', { count: isolatedFocusAgents.length }) }}
+                </span>
+              </template>
+            </div>
           </div>
 
           <input

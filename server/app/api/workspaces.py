@@ -21,6 +21,7 @@ from app.models.collaboration import Blackboard, WorkspaceMessage
 from app.models.device import BridgeDevice
 from app.models.workspace import Workspace, WorkspaceTemplate
 from app.services.orchestrator import orchestrator
+from app.services.topology_service import build_workspace_topology
 
 router = APIRouter(tags=["workspaces"])
 
@@ -181,6 +182,14 @@ class UpdateWorkspaceRequest(BaseModel):
 
 class ChatRequest(BaseModel):
     content: str = Field(min_length=1, max_length=20000)
+    mode: str = Field(default="auto", pattern=r"^(auto|roundtable|trunk)$")
+
+
+class CommitRoundtableRequest(BaseModel):
+    target_agent_ids: list[str] = Field(min_length=1, max_length=12)
+    contract_summary: str = Field(default="", max_length=8000)
+    instruction: str = Field(min_length=1, max_length=12000)
+    round_id: str | None = Field(default=None, max_length=64)
 
 
 class CreateFromTemplateRequest(BaseModel):
@@ -246,6 +255,9 @@ def _serialize_workspace(ws: Workspace, agents: list[AgentProfile] | None = None
     }
     if agents is not None:
         data["agents"] = [_serialize_agent(a) for a in agents]
+        topology = build_workspace_topology(agents, corridors)
+        data["topology"] = topology.to_dict()
+        data["trunk_queue_counts"] = orchestrator.get_trunk_queue_counts([a.id for a in agents])
     return data
 
 
@@ -406,8 +418,14 @@ async def create_workspace_corridor(
     cfg["corridors"] = corridors
     ws.layout_config = cfg
     await db.commit()
-    await event_bus.publish("corridor.updated", {"corridors": corridors}, workspace_id=workspace_id)
-    return {"item": new_item, "corridors": corridors}
+    topology = build_workspace_topology(agents, corridors)
+    await event_bus.publish(
+        "corridor.updated",
+        {"corridors": corridors, "topology": topology.to_dict()},
+        workspace_id=workspace_id,
+    )
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+    return {"item": new_item, "corridors": corridors, "topology": topology.to_dict()}
 
 
 @router.patch("/workspaces/{workspace_id}/corridors/{corridor_id}")
@@ -446,8 +464,14 @@ async def update_workspace_corridor(
     cfg["corridors"] = corridors
     ws.layout_config = cfg
     await db.commit()
-    await event_bus.publish("corridor.updated", {"corridors": corridors}, workspace_id=workspace_id)
-    return {"item": target, "corridors": corridors}
+    topology = build_workspace_topology(agents, corridors)
+    await event_bus.publish(
+        "corridor.updated",
+        {"corridors": corridors, "topology": topology.to_dict()},
+        workspace_id=workspace_id,
+    )
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+    return {"item": target, "corridors": corridors, "topology": topology.to_dict()}
 
 
 @router.delete("/workspaces/{workspace_id}/corridors/{corridor_id}")
@@ -457,15 +481,21 @@ async def delete_workspace_corridor(
     _ctx: AuthContext = Depends(require_auth),
     db: AsyncSession = Depends(get_db),
 ):
-    ws, _ = await _load_workspace_and_agents(db, workspace_id)
+    ws, agents = await _load_workspace_and_agents(db, workspace_id)
     cfg = dict(ws.layout_config or {})
     old_list = [dict(c) for c in (cfg.get("corridors") or []) if isinstance(c, dict)]
     corridors = [c for c in old_list if c.get("id") != corridor_id]
     cfg["corridors"] = corridors
     ws.layout_config = cfg
     await db.commit()
-    await event_bus.publish("corridor.updated", {"corridors": corridors}, workspace_id=workspace_id)
-    return {"ok": True, "corridors": corridors}
+    topology = build_workspace_topology(agents, corridors)
+    await event_bus.publish(
+        "corridor.updated",
+        {"corridors": corridors, "topology": topology.to_dict()},
+        workspace_id=workspace_id,
+    )
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
+    return {"ok": True, "corridors": corridors, "topology": topology.to_dict()}
 
 
 @router.get("/workspaces/{workspace_id}/messages")
@@ -519,8 +549,37 @@ async def send_chat(
         sender_name=ctx.display_name or ctx.username,
         sender_id=ctx.user_id,
         content=payload.content,
+        mode=payload.mode,
     )
-    return {"id": msg.id, "mentions": msg.mentions}
+    return {"id": msg.id, "mentions": msg.mentions, "meta": msg.meta or {}}
+
+
+@router.post("/workspaces/{workspace_id}/commit-roundtable")
+async def commit_workspace_roundtable(
+    workspace_id: str,
+    payload: CommitRoundtableRequest,
+    ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    ws = (
+        await db.execute(select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    try:
+        msg = await orchestrator.commit_roundtable(
+            db=db,
+            workspace=ws,
+            sender_name=ctx.display_name or ctx.username,
+            sender_id=ctx.user_id,
+            target_agent_ids=payload.target_agent_ids,
+            contract_summary=payload.contract_summary,
+            instruction=payload.instruction,
+            round_id=payload.round_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"ok": True, "id": msg.id, "mentions": msg.mentions, "meta": msg.meta or {}}
 
 
 @router.get("/workspaces/{workspace_id}/events")

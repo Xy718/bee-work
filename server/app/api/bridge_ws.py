@@ -27,6 +27,19 @@ def _extract_ws_token(ws: WebSocket) -> str:
     return (ws.query_params.get("token") or "").strip()
 
 
+async def _dispatch_corridor_call(device_id: str, msg: dict) -> None:
+    req_id = str(msg.get("request_id") or "")
+    try:
+        res = await orchestrator.handle_corridor_mcp_call(device_id, msg)
+    except Exception as exc:
+        logger.exception("Corridor MCP call failed for device %s", device_id)
+        res = {"ok": False, "error": str(exc)}
+    await bridge_hub.send_json(
+        device_id,
+        {"type": "corridor.call_result", "request_id": req_id, **res},
+    )
+
+
 @router.websocket("/bridge/ws")
 async def bridge_websocket(websocket: WebSocket):
     raw_token = _extract_ws_token(websocket)
@@ -98,6 +111,9 @@ async def bridge_websocket(websocket: WebSocket):
 
             elif msg_type == "session.external_turn":
                 asyncio.create_task(orchestrator.handle_external_session_turn(device_id, msg))
+
+            elif msg_type == "corridor.call":
+                asyncio.create_task(_dispatch_corridor_call(device_id, msg))
 
             elif msg_type in ("fs.response", "skill.sync_result", "session.list_result", "skill.list_result"):
                 bridge_hub.resolve_rpc(msg)

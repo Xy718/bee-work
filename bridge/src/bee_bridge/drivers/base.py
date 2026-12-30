@@ -17,8 +17,10 @@ class CapabilityDescriptor:
     supports_tool_calls: bool = False
     supports_skill_sync: bool = True
     supports_usage_metrics: bool = False
+    fork_tier: str = "stateless"  # native_cow | sidecar_digest | stateless
+    supports_ephemeral_mcp: bool = False
 
-    def to_dict(self) -> dict[str, bool]:
+    def to_dict(self) -> dict[str, Any]:
         return {
             "supports_streaming": self.supports_streaming,
             "supports_session_resume": self.supports_session_resume,
@@ -29,6 +31,8 @@ class CapabilityDescriptor:
             "supports_tool_calls": self.supports_tool_calls,
             "supports_skill_sync": self.supports_skill_sync,
             "supports_usage_metrics": self.supports_usage_metrics,
+            "fork_tier": self.fork_tier,
+            "supports_ephemeral_mcp": self.supports_ephemeral_mcp,
         }
 
 
@@ -68,6 +72,10 @@ class TurnRequest:
     system_prompt: str = ""
     external_session_id: str | None = None
     permission_mode: str = "default"
+    execution_mode: str = "trunk"  # trunk | shadow_fork
+    ephemeral_mcp_json: str = ""
+    codex_mcp_override: str = ""
+    corridor_context: dict[str, Any] = field(default_factory=dict)
     extra: dict[str, Any] = field(default_factory=dict)
 
 

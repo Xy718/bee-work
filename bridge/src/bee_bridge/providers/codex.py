@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from bee_bridge.config import BridgeConfig
 from bee_bridge.drivers.base import CapabilityDescriptor, TurnRequest, TurnStreamEvent
@@ -9,6 +10,8 @@ from bee_bridge.providers.base import ProviderProfile
 from bee_bridge.session_store import CodexJsonlSessionAdapter
 
 CODEX_MODELS = [
+    "gpt-6-luna",
+    "gpt-5.6-luna",
     "gpt-5.4",
     "gpt-5.3-codex",
     "gpt-5",
@@ -17,10 +20,61 @@ CODEX_MODELS = [
 ]
 
 
+def _discover_codex_models() -> list[str]:
+    cache_file = Path.home() / ".codex" / "models_cache.json"
+    if cache_file.exists():
+        try:
+            raw = json.loads(cache_file.read_text(encoding="utf-8"))
+            dynamic = [
+                str(m["slug"])
+                for m in (raw.get("models") or [])
+                if isinstance(m, dict) and m.get("slug") and m.get("visibility") == "list"
+            ]
+            if dynamic:
+                return list(dict.fromkeys([*dynamic, *CODEX_MODELS]))
+        except Exception:
+            pass
+    return list(CODEX_MODELS)
+
+
 def _build_codex_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]:
     prompt_text = req.prompt
     if req.system_prompt and not req.external_session_id:
         prompt_text = f"[System Instructions]\n{req.system_prompt}\n\n[User Request]\n{req.prompt}"
+
+    mcp_args = ["-c", req.codex_mcp_override] if req.codex_mcp_override else []
+    model_args = ["-m", req.model] if req.model else []
+
+    if req.execution_mode == "shadow_fork":
+        if req.external_session_id:
+            args = [
+                exe,
+                "exec",
+                "fork",
+                "--ephemeral",
+                "--json",
+                "--skip-git-repo-check",
+                "-c",
+                'sandbox_mode="read-only"',
+                *mcp_args,
+                *model_args,
+                req.external_session_id,
+                "-",
+            ]
+            return args, prompt_text
+        args = [
+            exe,
+            "exec",
+            "--ephemeral",
+            "--json",
+            "--skip-git-repo-check",
+            "-s",
+            "read-only",
+            *mcp_args,
+            *model_args,
+            "-",
+        ]
+        return args, prompt_text
 
     if req.external_session_id:
         args = [exe, "exec", "resume", req.external_session_id, "--json", "--skip-git-repo-check"]
@@ -30,8 +84,8 @@ def _build_codex_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]
             args.extend(["-c", 'sandbox_mode="read-only"'])
         elif req.permission_mode == "acceptEdits":
             args.extend(["-c", 'sandbox_mode="workspace-write"'])
-        if req.model:
-            args.extend(["-m", req.model])
+        args.extend(mcp_args)
+        args.extend(model_args)
         args.append("-")
         return args, prompt_text
 
@@ -42,8 +96,8 @@ def _build_codex_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]
         args.extend(["-s", "read-only"])
     elif req.permission_mode == "acceptEdits":
         args.extend(["-s", "workspace-write", "--approve-for-me"])
-    if req.model:
-        args.extend(["-m", req.model])
+    args.extend(mcp_args)
+    args.extend(model_args)
     args.append("-")
     return args, prompt_text
 
@@ -127,7 +181,7 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
             driver_id="codex.cli",
             executable="codex",
             version_args=["--version"],
-            models=CODEX_MODELS,
+            models=_discover_codex_models(),
             capabilities=CapabilityDescriptor(
                 supports_streaming=True,
                 supports_session_resume=True,
@@ -138,6 +192,8 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
                 supports_tool_calls=True,
                 supports_skill_sync=True,
                 supports_usage_metrics=True,
+                fork_tier="native_cow",
+                supports_ephemeral_mcp=True,
             ),
             build_command=_build_codex_cmd,
             parse_line=parse_codex_stream_line,

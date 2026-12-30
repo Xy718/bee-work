@@ -26,22 +26,33 @@ def _build_claude_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None
         "stream-json",
         "--include-partial-messages",
     ]
-    if req.external_session_id:
-        args.extend(["--resume", req.external_session_id])
-    if req.system_prompt:
-        args.extend(["--append-system-prompt", req.system_prompt])
+    if req.execution_mode == "shadow_fork":
+        if req.external_session_id:
+            args.extend(["--resume", req.external_session_id, "--fork-session", "--no-session-persistence"])
+        else:
+            args.append("--no-session-persistence")
+            if req.system_prompt:
+                args.extend(["--append-system-prompt", req.system_prompt])
+        args.extend(["--permission-mode", "plan"])
+    else:
+        if req.external_session_id:
+            args.extend(["--resume", req.external_session_id])
+        elif req.system_prompt:
+            args.extend(["--append-system-prompt", req.system_prompt])
+        if req.permission_mode and req.permission_mode in (
+            "acceptEdits",
+            "bypassPermissions",
+            "default",
+            "dontAsk",
+            "plan",
+        ):
+            args.extend(["--permission-mode", req.permission_mode])
+
+    if req.ephemeral_mcp_json:
+        args.extend(["--mcp-config", req.ephemeral_mcp_json])
     if req.model:
         args.extend(["--model", req.model])
-    if req.permission_mode and req.permission_mode in (
-        "acceptEdits",
-        "bypassPermissions",
-        "default",
-        "dontAsk",
-        "plan",
-    ):
-        args.extend(["--permission-mode", req.permission_mode])
-    args.append(req.prompt)
-    return args, None
+    return args, req.prompt
 
 
 def parse_claude_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
@@ -152,6 +163,8 @@ def build_claude_provider(config: BridgeConfig) -> ProviderProfile:
                 supports_tool_calls=True,
                 supports_skill_sync=True,
                 supports_usage_metrics=True,
+                fork_tier="native_cow",
+                supports_ephemeral_mcp=True,
             ),
             build_command=_build_claude_cmd,
             parse_line=parse_claude_stream_line,

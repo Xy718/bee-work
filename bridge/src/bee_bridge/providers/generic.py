@@ -28,6 +28,7 @@ def build_custom_provider(custom: CustomProviderConfig, config: BridgeConfig) ->
                         supports_streaming=True,
                         supports_cancel=True,
                         supports_skill_sync=True,
+                        fork_tier="stateless",
                     ),
                     build_command=_build,
                     parse_line=_parse,

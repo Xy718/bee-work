@@ -153,6 +153,7 @@ async def create_agent(
     if corridors_changed:
         await event_bus.publish("corridor.updated", {"corridors": remaining_corridors}, workspace_id=workspace_id)
     await sync_device_watched_sessions(db, agent.device_id)
+    await orchestrator.push_workspace_corridor_contexts(db, workspace_id)
     return {
         "id": agent.id,
         "slug": agent.slug,
@@ -203,6 +204,7 @@ async def update_agent(
     if old_device_id and old_device_id != agent.device_id:
         await sync_device_watched_sessions(db, old_device_id)
     await sync_device_watched_sessions(db, agent.device_id)
+    await orchestrator.push_workspace_corridor_contexts(db, agent.workspace_id)
     return {"ok": True, "id": agent.id, "external_session_id": agent.external_session_id}
 
 
@@ -311,7 +313,9 @@ async def delete_agent(
     if not agent:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
     device_id = agent.device_id
+    ws_id = agent.workspace_id
     agent.deleted_at = utc_now()
     await db.commit()
     await sync_device_watched_sessions(db, device_id)
+    await orchestrator.push_workspace_corridor_contexts(db, ws_id)
     return {"ok": True}

@@ -42,10 +42,18 @@ export interface WorkspaceDelegationLink {
   toAgentId: string
 }
 
+export interface WorkspaceCorridorPulse {
+  id: string
+  kind: string
+  path: number[][]
+}
+
 const props = defineProps<{
   agents: WorkspaceAgentItem[]
   corridors?: WorkspaceCorridorItem[]
   delegations?: WorkspaceDelegationLink[]
+  pulses?: WorkspaceCorridorPulse[]
+  queuedTrunkCounts?: Record<string, number>
   selectedAgentId: string | null
   selectedSlot?: { q: number; r: number } | null
   selectedCorridorId?: string | null
@@ -640,68 +648,6 @@ function registerPulsePolyline(
     mat: pMat,
   })
 }
-/**
- * 计算工蜂回到中央黑板 (0, 0) 的最优六边形路径（优先走显式过道与相邻已占用节点）
- */
-function findBestHexRouteToBlackboard(
-  targetQ: number,
-  targetR: number,
-  corridorSet: Set<string>,
-  agentSet: Set<string>,
-  maxRadius: number,
-): Array<{ q: number; r: number }> {
-  const startKey = '0:0'
-  const goalKey = coordKey(targetQ, targetR)
-  if (startKey === goalKey) return [{ q: 0, r: 0 }]
-
-  // Dijkstra: corridor step cost 1, occupied agent/blackboard step cost 2, empty cell fallback cost 6
-  const dist = new Map<string, number>([[startKey, 0]])
-  const prev = new Map<string, string>()
-  const queue: Array<{ q: number; r: number; cost: number }> = [{ q: 0, r: 0, cost: 0 }]
-
-  while (queue.length > 0) {
-    queue.sort((a, b) => a.cost - b.cost)
-    const cur = queue.shift()!
-    const curKey = coordKey(cur.q, cur.r)
-    if (curKey === goalKey) break
-    if (cur.cost > (dist.get(curKey) ?? Infinity)) continue
-
-    for (const [dq, dr] of AXIAL_DIRS) {
-      const nq = cur.q + dq
-      const nr = cur.r + dr
-      if (hexDistance(nq, nr, 0, 0) > maxRadius + 1) continue
-      const nKey = coordKey(nq, nr)
-      let stepCost = 6
-      if (nKey === goalKey || corridorSet.has(nKey)) {
-        stepCost = 1
-      } else if (agentSet.has(nKey) || nKey === startKey) {
-        stepCost = 2
-      }
-      const nextCost = cur.cost + stepCost
-      if (nextCost < (dist.get(nKey) ?? Infinity)) {
-        dist.set(nKey, nextCost)
-        prev.set(nKey, curKey)
-        queue.push({ q: nq, r: nr, cost: nextCost })
-      }
-    }
-  }
-
-  const path: Array<{ q: number; r: number }> = []
-  let cursor: string | undefined = goalKey
-  if (!prev.has(goalKey)) {
-    return [
-      { q: 0, r: 0 },
-      { q: targetQ, r: targetR },
-    ]
-  }
-  while (cursor) {
-    const [qStr, rStr] = cursor.split(':')
-    path.unshift({ q: Number(qStr), r: Number(rStr) })
-    cursor = prev.get(cursor)
-  }
-  return path
-}
-
 function rebuildScene() {
   clearWorldGroup()
   const usedLabelKeys = new Set<string>()
@@ -729,7 +675,7 @@ function rebuildScene() {
   }
   maxRing = Math.min(maxRing, 6)
 
-  // Record every rendered catwalk edge into a unified graph for demand-driven signal pulse routing
+  // True physical catwalk connectivity graph: ONLY adjacent occupied hexes (distance == 1) link!
   const catwalkGraph = new Map<string, Set<string>>()
   function linkCatwalkNodes(aKey: string, bKey: string) {
     if (!catwalkGraph.has(aKey)) catwalkGraph.set(aKey, new Set())
@@ -737,14 +683,28 @@ function rebuildScene() {
     catwalkGraph.get(aKey)!.add(bKey)
     catwalkGraph.get(bKey)!.add(aKey)
   }
-  // Precompute unoccupied cells acting as auto-transit corridor junctions
-  const autoTransitCells = new Map<string, { q: number; r: number }>()
-  for (const ag of props.agents) {
-    const route = findBestHexRouteToBlackboard(ag.hex_q, ag.hex_r, corridorSet, agentSet, maxRing)
-    for (const step of route) {
-      const sKey = coordKey(step.q, step.r)
-      if (!occupied.has(sKey)) {
-        autoTransitCells.set(sKey, { q: step.q, r: step.r })
+
+  for (const uKey of occupied) {
+    const [qStr, rStr] = uKey.split(':')
+    const uq = Number(qStr)
+    const ur = Number(rStr)
+    for (const [dq, dr] of AXIAL_DIRS) {
+      const vKey = coordKey(uq + dq, ur + dr)
+      if (occupied.has(vKey)) {
+        linkCatwalkNodes(uKey, vKey)
+      }
+    }
+  }
+
+  // BFS from (0, 0) Blackboard to identify which hexes are physically connected to the Roundtable zone
+  const blackboardConnectedKeys = new Set<string>(['0:0'])
+  const bfsQueue: string[] = ['0:0']
+  while (bfsQueue.length > 0) {
+    const cur = bfsQueue.shift()!
+    for (const nxt of catwalkGraph.get(cur) || []) {
+      if (!blackboardConnectedKeys.has(nxt)) {
+        blackboardConnectedKeys.add(nxt)
+        bfsQueue.push(nxt)
       }
     }
   }
@@ -868,14 +828,13 @@ function rebuildScene() {
     beacon.position.set(0, 0.078, 0)
     cGroup.add(beacon)
 
-    // Radiate dual-rail illuminated catwalk arms to every adjacent occupied hex
+    // Radiate dual-rail illuminated catwalk arms ONLY to adjacent occupied hexes (strict physical topology!)
     let connectedArms = 0
     for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
       const [dq, dr] = AXIAL_DIRS[dirIdx]
       const nKey = coordKey(corridor.hex_q + dq, corridor.hex_r + dr)
-      if (!occupied.has(nKey) && !autoTransitCells.has(nKey)) continue
+      if (!occupied.has(nKey)) continue
       connectedArms++
-      linkCatwalkNodes(cKey, nKey)
       // Dock cleanly onto neighbor platform's outer rim (HEX_CENTER_DIST - PLATFORM_RIM_OFFSET) without invading its deck
       const neighborIsPlatform = nKey === '0:0' || agentSet.has(nKey)
       const neighborAg = agentMap.get(nKey)
@@ -930,34 +889,62 @@ function rebuildScene() {
   // 3. Worker Bee Stations (工蜂工位)
   props.agents.forEach((agent, idx) => {
     const { x, y: z } = axialToWorld(agent.hex_q, agent.hex_r)
+    const agKey = coordKey(agent.hex_q, agent.hex_r)
     const hexTag = `agent:${agent.id}`
     const isSelected = agent.id === props.selectedAgentId
     const isHovered = hoveredId.value === hexTag
+    const inRoundtableZone = blackboardConnectedKeys.has(agKey)
+    const queuedCount = props.queuedTrunkCounts?.[agent.id] || 0
     const { color: statusColor, active } = resolveAgentStatus(agent)
 
     const agentGroup = new THREE.Group()
     agentGroup.position.set(x, 0, z)
 
     const baseMat = new THREE.MeshStandardMaterial({
-      color: isSelected ? 0x26221b : isHovered ? 0x1e1d1a : 0x161619,
-      emissive: new THREE.Color(isSelected ? 0x92400e : isHovered ? 0x3f3f46 : 0x09090b),
-      emissiveIntensity: isSelected ? 0.38 : 0.18,
+      color: isSelected ? 0x26221b : isHovered ? 0x1e1d1a : inRoundtableZone ? 0x181716 : 0x131316,
+      emissive: new THREE.Color(
+        isSelected ? 0x92400e : isHovered ? 0x3f3f46 : inRoundtableZone ? 0x451a03 : 0x09090b,
+      ),
+      emissiveIntensity: isSelected ? 0.38 : inRoundtableZone ? 0.16 : 0.1,
       metalness: 0.45,
       roughness: 0.44,
     })
     const hexMesh = new THREE.Mesh(hexGeo, baseMat)
     agentGroup.add(hexMesh)
 
+    const outerRimColor = isSelected
+      ? 0xfbbf24
+      : isHovered
+        ? 0xe4e4e7
+        : inRoundtableZone
+          ? 0xd97706
+          : 0x3f3f46
     agentGroup.add(
       new THREE.Line(
         new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(HEX_SIZE * 0.85, 0.068)),
         new THREE.LineBasicMaterial({
-          color: isSelected ? 0xf59e0b : isHovered ? 0xe4e4e7 : 0x4b4b55,
+          color: outerRimColor,
           transparent: true,
-          opacity: isSelected ? 1 : 0.82,
+          opacity: isSelected ? 1 : inRoundtableZone ? 0.78 : 0.55,
         }),
       ),
     )
+
+    // Queued Main Trunk Ticket Beacon Ring (amber tactical ring hovering at station gate)
+    if (queuedCount > 0) {
+      agentGroup.add(
+        new THREE.Line(
+          new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.56, 0.28)),
+          new THREE.LineBasicMaterial({ color: 0xfbbf24, transparent: true, opacity: 0.95 }),
+        ),
+      )
+      const qBeacon = new THREE.Mesh(
+        corridorBeaconGeo,
+        new THREE.MeshBasicMaterial({ color: 0xfde68a }),
+      )
+      qBeacon.position.set(0.52, 0.3, 0)
+      agentGroup.add(qBeacon)
+    }
 
     const plinthMat = new THREE.MeshStandardMaterial({
       color: 0x242428,
@@ -1014,15 +1001,15 @@ function rebuildScene() {
     })
 
     const baseLabel = agent.display_name || `@${agent.slug}`
-    const tagLabel = agent.external_session_id
-      ? `${baseLabel} #${agent.external_session_id.slice(0, 6)}`
-      : baseLabel
+    const sidSuffix = agent.external_session_id ? ` #${agent.external_session_id.slice(0, 6)}` : ''
+    const queueSuffix = queuedCount > 0 ? ` [Q${queuedCount}]` : ''
+    const tagLabel = `${baseLabel}${sidSuffix}${queueSuffix}`
     agentGroup.add(
       acquireBillboardLabel(
         hexTag,
         usedLabelKeys,
         tagLabel,
-        isSelected ? 0xfbbf24 : 0xf4f4f5,
+        isSelected ? 0xfbbf24 : inRoundtableZone ? 0xf4f4f5 : 0xa1a1aa,
         0.86,
         0.165,
       ),
@@ -1078,78 +1065,7 @@ function rebuildScene() {
     }
   }
 
-  // 4b. Auto-transit corridor cells: connect into ALL adjacent occupied stations & neighboring transit/corridor cells
-  for (const [, tCell] of autoTransitCells) {
-    const { x: tx, y: tz } = axialToWorld(tCell.q, tCell.r)
-    const connectedNeighbors: Array<{
-      dirIdx: number
-      nKey: string
-      isPlatform: boolean
-      active: boolean
-      highlighted: boolean
-    }> = []
-
-    for (let dirIdx = 0; dirIdx < 6; dirIdx++) {
-      const [dq, dr] = AXIAL_DIRS[dirIdx]
-      const nKey = coordKey(tCell.q + dq, tCell.r + dr)
-      if (!occupied.has(nKey) && !autoTransitCells.has(nKey)) continue
-      linkCatwalkNodes(coordKey(tCell.q, tCell.r), nKey)
-      const neighborPlat = platformByCoord.get(nKey)
-      connectedNeighbors.push({
-        dirIdx,
-        nKey,
-        isPlatform: Boolean(neighborPlat),
-        active: Boolean(neighborPlat?.active),
-        highlighted: Boolean(neighborPlat?.selected),
-      })
-    }
-
-    if (connectedNeighbors.length === 0) continue
-
-    const isStraightPassThrough =
-      connectedNeighbors.length === 2 &&
-      Math.abs(connectedNeighbors[0].dirIdx - connectedNeighbors[1].dirIdx) === 3
-    const needsJunctionHub = !isStraightPassThrough
-
-    if (needsJunctionHub) {
-      const anyActive = connectedNeighbors.some((n) => n.active)
-      const anyHi = connectedNeighbors.some((n) => n.highlighted)
-      const hubMat = new THREE.MeshStandardMaterial({
-        color: 0x262017,
-        emissive: new THREE.Color(anyActive ? 0xf59e0b : anyHi ? 0xd97706 : 0x92400e),
-        emissiveIntensity: anyActive ? 0.65 : anyHi ? 0.5 : 0.36,
-        metalness: 0.58,
-        roughness: 0.34,
-      })
-      const hubMesh = new THREE.Mesh(corridorHubGeo, hubMat)
-      hubMesh.position.set(tx, 0.056, tz)
-      worldGroup.add(hubMesh)
-
-      const hubRim = new THREE.Line(
-        new THREE.BufferGeometry().setFromPoints(makeHexLoopPoints(0.265, 0.089)),
-        new THREE.LineBasicMaterial({
-          color: anyActive || anyHi ? 0xfde68a : 0xf59e0b,
-          transparent: true,
-          opacity: 0.92,
-        }),
-      )
-      hubRim.position.set(tx, 0, tz)
-      worldGroup.add(hubRim)
-    }
-
-    for (const nb of connectedNeighbors) {
-      const startOff = needsJunctionHub ? 0.23 : 0
-      const endOff = nb.isPlatform ? HEX_CENTER_DIST - PLATFORM_RIM_OFFSET : HALF_CENTER_DIST
-      buildDualRailCatwalkSegment(worldGroup, tx, tz, nb.dirIdx, startOff, endOff, {
-        y: 0.07,
-        active: nb.active,
-        highlighted: nb.highlighted,
-        withDockCollars: nb.isPlatform,
-      })
-    }
-  }
-
-  // 4c. Demand-driven signal pulses: silent when idle; active only on thinking/replying, peer delegation, or selected worker
+  // 4b. Demand-driven signal pulses along REAL connected catwalk paths (zero phantom auto-bridges!)
   const platformKeySet = new Set<string>(platformByCoord.keys())
   const emittedRouteKeys = new Set<string>()
   let pulsePhaseIdx = 0
@@ -1159,11 +1075,33 @@ function rebuildScene() {
     opts: { color: number; speed: number; peakOpacity: number },
   ) {
     if (pathKeys.length < 2) return
-    const sig = pathKeys.join('->')
+    const sig = `${opts.color}:${pathKeys.join('->')}`
     if (emittedRouteKeys.has(sig)) return
     emittedRouteKeys.add(sig)
     const pts = buildRimClippedPolyline(pathKeys, platformKeySet)
     registerPulsePolyline(pts, { ...opts, phaseIndex: pulsePhaseIdx++ })
+  }
+
+  // (0) Live corridor.pulse SSE events (bidirectional consult_request amber / consult_reply emerald / commit / handoff)
+  for (const cp of props.pulses || []) {
+    if (!Array.isArray(cp.path) || cp.path.length < 2) continue
+    const pathKeys = cp.path.map((pair) => coordKey(Number(pair[0]), Number(pair[1])))
+    // Only render pulse across physically connected catwalk hops
+    let connectedChain = true
+    for (let i = 0; i < pathKeys.length - 1; i++) {
+      if (!catwalkGraph.get(pathKeys[i])?.has(pathKeys[i + 1])) {
+        connectedChain = false
+        break
+      }
+    }
+    if (!connectedChain) continue
+    const pulseColor =
+      cp.kind === 'consult_reply'
+        ? 0x34d399
+        : cp.kind === 'commit_contract' || cp.kind === 'handoff' || cp.kind === 'trunk_dispatch'
+          ? 0xf59e0b
+          : 0xfef3c7
+    emitGraphPulse(pathKeys, { color: pulseColor, speed: 2.05, peakOpacity: 0.98 })
   }
 
   // (i) Peer-to-peer delegation links (fromAgent -> toAgent)
@@ -1260,6 +1198,8 @@ watch(
     props.agents,
     props.corridors,
     props.delegations,
+    props.pulses,
+    props.queuedTrunkCounts,
     props.selectedAgentId,
     props.selectedSlot,
     props.selectedCorridorId,

@@ -17,17 +17,33 @@ ANTIGRAVITY_MODELS = [
 
 def _build_agy_cmd(exe: str, req: TurnRequest) -> tuple[list[str], str | None]:
     prompt_text = req.prompt
-    if req.permission_mode == "plan":
-        prompt_text = (
-            "[Execution Mode: Read-Only Plan. Analyze, inspect, and output a concrete plan without modifying files or running destructive commands.]\n\n"
-            + prompt_text
-        )
+    if req.execution_mode == "shadow_fork":
+        digest = str(req.extra.get("session_digest") or "").strip()
+        if digest:
+            prompt_text = (
+                "[Read-Only Shadow Fork of Your Ongoing Session Memory]\n"
+                f"{digest}\n\n"
+                "[Current Request]\n"
+                f"{prompt_text}"
+            )
+        elif req.system_prompt:
+            prompt_text = f"[System Instructions]\n{req.system_prompt}\n\n[User Request]\n{prompt_text}"
+
+        args = [exe, "-p", prompt_text, "--mode", "plan", "--output-format", "stream-json"]
+        if req.model:
+            args.extend(["--model", req.model])
+        return args, None
+
     if req.system_prompt and not req.external_session_id:
         prompt_text = f"[System Instructions]\n{req.system_prompt}\n\n[User Request]\n{prompt_text}"
 
     args = [exe, "-p", prompt_text, "--output-format", "stream-json"]
-    if req.permission_mode in ("bypassPermissions", "acceptEdits"):
-        args.append("--dangerously-skip-permissions")
+    if req.permission_mode == "plan":
+        args.extend(["--mode", "plan"])
+    elif req.permission_mode == "acceptEdits":
+        args.extend(["--mode", "accept-edits"])
+    elif req.permission_mode == "bypassPermissions":
+        args.extend(["--mode", "auto", "--dangerously-skip-permissions"])
     if req.external_session_id:
         args.extend(["--conversation", req.external_session_id])
     if req.model:
@@ -146,6 +162,7 @@ def build_antigravity_provider(config: BridgeConfig) -> ProviderProfile:
                 supports_tool_calls=True,
                 supports_skill_sync=True,
                 supports_usage_metrics=True,
+                fork_tier="sidecar_digest",
             ),
             build_command=_build_agy_cmd,
             parse_line=parse_agy_stream_line,

@@ -330,3 +330,271 @@ def test_build_enhanced_env_strips_dead_local_proxy():
     )
     assert env.get("HTTP_PROXY") != "http://127.0.0.1:59997"
     assert env.get("HTTPS_PROXY") != "http://127.0.0.1:59997"
+
+
+def test_dual_port_shadow_fork_and_prefix_freeze_builders():
+    # 1. Claude trunk initial vs trunk resume vs shadow_fork
+    c_init, c_init_stdin = _build_claude_cmd(
+        "claude",
+        TurnRequest(
+            turn_id="c1",
+            agent_profile_id="ag-c",
+            provider_id="claude",
+            driver_id="claude.cli",
+            model="",
+            working_dir="/tmp",
+            prompt="init work",
+            system_prompt="You are Architect",
+            permission_mode="acceptEdits",
+            execution_mode="trunk",
+            ephemeral_mcp_json='{"mcpServers":{"bee_corridor":{}}}',
+        ),
+    )
+    assert "--append-system-prompt" in c_init
+    assert "--mcp-config" in c_init
+    assert "init work" not in c_init  # Passed via stdin so variadic --mcp-config never swallows prompt!
+    assert c_init_stdin == "init work"
+
+    c_resume, _ = _build_claude_cmd(
+        "claude",
+        TurnRequest(
+            turn_id="c2",
+            agent_profile_id="ag-c",
+            provider_id="claude",
+            driver_id="claude.cli",
+            model="sonnet",
+            working_dir="/tmp",
+            prompt="next step",
+            system_prompt="Dynamic text that MUST NOT be injected on resume",
+            external_session_id="claude-sid-1",
+            permission_mode="acceptEdits",
+            execution_mode="trunk",
+        ),
+    )
+    assert "--resume" in c_resume
+    assert "--append-system-prompt" not in c_resume
+
+    c_fork, _ = _build_claude_cmd(
+        "claude",
+        TurnRequest(
+            turn_id="c3",
+            agent_profile_id="ag-c",
+            provider_id="claude",
+            driver_id="claude.cli",
+            model="sonnet",
+            working_dir="/tmp",
+            prompt="roundtable question",
+            system_prompt="Ignored on resumed fork",
+            external_session_id="claude-sid-1",
+            permission_mode="bypassPermissions",
+            execution_mode="shadow_fork",
+        ),
+    )
+    assert "--resume" in c_fork
+    assert "--fork-session" in c_fork
+    assert "--no-session-persistence" in c_fork
+    assert c_fork[c_fork.index("--permission-mode") + 1] == "plan"
+    assert "--append-system-prompt" not in c_fork
+
+    # 2. Codex shadow_fork with & without existing session
+    x_fork, x_stdin = _build_codex_cmd(
+        "codex",
+        TurnRequest(
+            turn_id="x1",
+            agent_profile_id="ag-x",
+            provider_id="codex",
+            driver_id="codex.cli",
+            model="gpt-5.4",
+            working_dir="/tmp",
+            prompt="consult question",
+            system_prompt="Should not prepend on resumed fork",
+            external_session_id="codex-thread-9",
+            execution_mode="shadow_fork",
+            codex_mcp_override='mcp_servers.bee_corridor={command="python", args=[]}',
+        ),
+    )
+    assert x_fork[:3] == ["codex", "exec", "fork"]
+    assert "--ephemeral" in x_fork
+    assert 'sandbox_mode="read-only"' in x_fork
+    assert x_fork[-2:] == ["codex-thread-9", "-"]
+    assert x_stdin == "consult question"
+
+    # 3. Antigravity native --mode & sidecar digest shadow_fork (never passes --conversation)
+    a_fork, _ = _build_agy_cmd(
+        "agy",
+        TurnRequest(
+            turn_id="a1",
+            agent_profile_id="ag-a",
+            provider_id="antigravity",
+            driver_id="antigravity.cli",
+            model="pro",
+            working_dir="/tmp",
+            prompt="review api contract",
+            external_session_id="agy-main-cid",
+            permission_mode="bypassPermissions",
+            execution_mode="shadow_fork",
+            extra={"session_digest": "- [User]: Build auth\n- [Agent]: Implemented JWT"},
+        ),
+    )
+    assert "--conversation" not in a_fork
+    assert a_fork[a_fork.index("--mode") + 1] == "plan"
+    assert "[Read-Only Shadow Fork of Your Ongoing Session Memory]" in a_fork[2]
+
+
+def test_corridor_mailbox_git_info_exclude_and_agy_digest(tmp_path: Path):
+    import json
+    import subprocess
+
+    from bee_bridge.fs_tools import list_directory
+    from bee_bridge.mailbox import extract_session_digest, sync_corridor_mailbox
+
+    repo = tmp_path / "clean-repo"
+    repo.mkdir()
+    (repo / "app.py").write_text("print('ok')\n", encoding="utf-8")
+    subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+    subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+    subprocess.run(["git", "-C", str(repo), "add", "app.py"], check=True)
+    subprocess.run(["git", "-C", str(repo), "commit", "-m", "init"], check=True, capture_output=True)
+
+    cfg = BridgeConfig(allowed_roots=[str(tmp_path)])
+    ctx_path = sync_corridor_mailbox(
+        cfg,
+        str(repo),
+        {
+            "connected_to_blackboard": True,
+            "reachable_peers": [{"slug": "coder", "display_name": "Coder", "provider_id": "codex"}],
+        },
+    )
+    assert ctx_path is not None and ctx_path.exists()
+    assert not (repo / ".gitignore").exists()
+    exclude_text = (repo / ".git" / "info" / "exclude").read_text(encoding="utf-8")
+    assert ".bee/" in exclude_text
+
+    # git status, git diff, and list_directory stay 100% clean
+    st = git_status(cfg, str(repo))
+    assert st["changed_count"] == 0
+    assert git_diff(cfg, str(repo))["diff"] == ""
+    names = [e["name"] for e in list_directory(cfg, str(repo))["entries"]]
+    assert ".bee" not in names
+
+    # Antigravity transcript digest extraction & mtime caching
+    brain_root = tmp_path / "brain"
+    logs_dir = brain_root / "cid-123" / ".system_generated" / "logs"
+    logs_dir.mkdir(parents=True)
+    transcript = logs_dir / "transcript.jsonl"
+    transcript.write_text(
+        json.dumps({"role": "user", "content": "<USER_REQUEST>Design order schema</USER_REQUEST>"})
+        + "\n"
+        + json.dumps({"role": "assistant", "response": "Created orders and order_items tables."})
+        + "\n",
+        encoding="utf-8",
+    )
+    digest = extract_session_digest("antigravity", "cid-123", agy_brain_root=brain_root)
+    assert "Design order schema" in digest
+    assert "Created orders and order_items tables." in digest
+
+
+async def test_mcp_corridor_jsonrpc_and_shadow_fork_session_ref_suppression(tmp_path: Path):
+    import httpx
+
+    from bee_bridge.client import BridgeClient
+    from bee_bridge.drivers.base import DriverProbeResult, TurnStreamEvent
+    from bee_bridge.mcp_corridor import handle_mcp_jsonrpc_request
+
+    # 1. MCP JSON-RPC initialize, tools/list (static cache-safe schema), and tools/call via LocalStatusServer
+    calls: list[dict] = []
+
+    async def _on_corridor(payload: dict) -> dict:
+        calls.append(payload)
+        return {"ok": True, "text": "Peer @coder says: schema is ready"}
+
+    cfg = BridgeConfig(local_status_port=14523, allowed_roots=[str(tmp_path)])
+    srv = LocalStatusServer(
+        cfg,
+        BridgeRuntimeStatus(connected=True),
+        on_corridor_call=_on_corridor,
+        config_path=tmp_path / "bridge.json",
+    )
+    await srv.start()
+    try:
+        init_resp = handle_mcp_jsonrpc_request(
+            {"jsonrpc": "2.0", "id": 1, "method": "initialize"},
+            agent_id="ag-1",
+            workspace_id="ws-1",
+            port=14523,
+            working_dir=str(tmp_path),
+        )
+        assert init_resp is not None
+        assert init_resp["result"]["serverInfo"]["name"] == "bee-corridor"
+
+        tools_a = handle_mcp_jsonrpc_request(
+            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+            agent_id="ag-1",
+            workspace_id="ws-1",
+            port=14523,
+            working_dir=str(tmp_path),
+        )
+        assert tools_a is not None
+        tool_names = [t["name"] for t in tools_a["result"]["tools"]]
+        assert tool_names == ["bee_corridor_neighbors", "bee_consult_peer", "bee_handoff_task"]
+
+        async with httpx.AsyncClient() as ac:
+            r = await ac.post(
+                "http://127.0.0.1:14523/api/local/corridor/call",
+                json={
+                    "agent_profile_id": "ag-1",
+                    "workspace_id": "ws-1",
+                    "tool": "bee_consult_peer",
+                    "arguments": {"peer_slug": "coder", "question": "status?"},
+                },
+            )
+            assert r.status_code == 200
+            assert r.json()["ok"] is True
+            assert len(calls) == 1
+    finally:
+        await srv.stop()
+
+    # 2. BridgeClient._handle_turn_start MUST suppress session_ref during shadow_fork
+    sent_messages: list[dict] = []
+    bc = BridgeClient(cfg)
+
+    async def _capture_send(payload: dict) -> None:
+        sent_messages.append(payload)
+
+    class _FakeForkDriver:
+        driver_id = "claude.cli"
+        driver_kind = "cli_stream"
+
+        async def probe(self) -> DriverProbeResult:
+            return DriverProbeResult(driver_id="claude.cli", driver_kind="cli_stream", available=True, status="ready")
+
+        async def run_turn(self, request: TurnRequest, cancel_event):
+            assert request.execution_mode == "shadow_fork"
+            yield TurnStreamEvent(type="session_ref", content="ephemeral-fork-sid-999")
+            yield TurnStreamEvent(type="text_delta", content="Fork reply")
+            yield TurnStreamEvent(type="done")
+
+    async def _fake_select_driver(provider_id: str, driver_id: str | None = None):
+        return (None, _FakeForkDriver())
+
+    bc._send_json = _capture_send  # type: ignore[method-assign]
+    bc._registry.select_driver = _fake_select_driver  # type: ignore[method-assign]
+
+    await bc._handle_turn_start(
+        {
+            "turn_id": "turn-fork-1",
+            "agent_profile_id": "ag-1",
+            "workspace_id": "ws-1",
+            "provider_id": "claude",
+            "working_dir": str(tmp_path),
+            "external_session_id": "primary-sid-001",
+            "prompt": "Roundtable check",
+            "execution_mode": "shadow_fork",
+            "corridor_context": {"connected_to_blackboard": True, "reachable_peers": []},
+        }
+    )
+    emitted_types = [m["event"]["type"] for m in sent_messages if m.get("type") == "turn.event"]
+    assert "session_ref" not in emitted_types
+    assert "text_delta" in emitted_types
+    assert (tmp_path / ".bee" / "corridor-context.json").exists()

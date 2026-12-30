@@ -5,6 +5,7 @@ import json
 import logging
 import platform
 import ssl
+import uuid
 from contextlib import AsyncExitStack
 from datetime import UTC, datetime
 from typing import Any
@@ -22,6 +23,11 @@ from bee_bridge.fs_tools import (
     make_directory,
     read_text_file,
     write_attachment,
+)
+from bee_bridge.mailbox import (
+    build_ephemeral_mcp_configs,
+    extract_session_digest,
+    sync_corridor_mailbox,
 )
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
@@ -68,6 +74,7 @@ class BridgeClient:
             self._state,
             registry=self._registry,
             on_refresh_probe=self._refresh_probe,
+            on_corridor_call=self._handle_local_corridor_call,
             list_all_local_sessions=lambda: self._list_local_sessions("", "", 40, shared_only=False),
             list_all_local_skills=lambda: [
                 s.to_dict(include_content=False)
@@ -77,9 +84,35 @@ class BridgeClient:
         self._watch_manager = SessionWatchManager(config, self._registry, on_external_turn=self._send_json)
         self._turn_cancels: dict[str, asyncio.Event] = {}
         self._session_locks: dict[tuple[str, str], asyncio.Lock] = {}
+        self._pending_server_rpc: dict[str, asyncio.Future[dict[str, Any]]] = {}
         self._send_lock = asyncio.Lock()
         self._ws: Any = None
         self._stop_event = asyncio.Event()
+
+    async def call_server_rpc(
+        self,
+        msg_type: str,
+        payload: dict[str, Any],
+        timeout: float = 180.0,
+    ) -> dict[str, Any]:
+        if self._ws is None or not self._state.connected:
+            return {"ok": False, "error": "Bridge is not connected to bee-work server"}
+        req_id = str(uuid.uuid4())
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+        self._pending_server_rpc[req_id] = fut
+        try:
+            await self._send_json({"type": msg_type, "request_id": req_id, **payload})
+            return await asyncio.wait_for(fut, timeout=timeout)
+        except TimeoutError:
+            return {"ok": False, "error": "Timed out waiting for corridor response from server"}
+        except Exception as exc:
+            return {"ok": False, "error": str(exc)}
+        finally:
+            self._pending_server_rpc.pop(req_id, None)
+
+    async def _handle_local_corridor_call(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self.call_server_rpc("corridor.call", payload, timeout=180.0)
 
     def _get_session_lock(self, provider_id: str, external_session_id: str) -> asyncio.Lock:
         key = (provider_id, external_session_id)
@@ -150,11 +183,15 @@ class BridgeClient:
     async def _handle_turn_start(self, msg: dict[str, Any]) -> None:
         turn_id = str(msg["turn_id"])
         agent_profile_id = str(msg["agent_profile_id"])
+        workspace_id = str(msg.get("workspace_id") or "")
         provider_id = str(msg["provider_id"])
         driver_id = msg.get("driver_id")
         working_dir = str(msg.get("working_dir") or "")
         ext_sid: str | None = str(msg.get("external_session_id") or "").strip() or None
         prompt_text = str(msg.get("prompt") or "")
+        execution_mode = str(msg.get("execution_mode") or "trunk")
+        is_shadow = execution_mode == "shadow_fork"
+        corridor_context = msg.get("corridor_context") if isinstance(msg.get("corridor_context"), dict) else {}
 
         cancel_event = asyncio.Event()
         self._turn_cancels[turn_id] = cancel_event
@@ -164,6 +201,7 @@ class BridgeClient:
             "provider_id": provider_id,
             "external_session_id": ext_sid,
             "working_dir": working_dir,
+            "execution_mode": execution_mode,
             "state": "starting",
         }
 
@@ -193,6 +231,21 @@ class BridgeClient:
             elif self._config.allowed_roots:
                 working_dir = self._config.allowed_roots[0]
 
+            if working_dir and corridor_context:
+                try:
+                    sync_corridor_mailbox(
+                        self._config,
+                        working_dir,
+                        {
+                            **corridor_context,
+                            "agent_profile_id": agent_profile_id,
+                            "workspace_id": workspace_id,
+                            "local_status_port": self._config.local_status_port,
+                        },
+                    )
+                except Exception:
+                    logger.debug("Failed to sync corridor mailbox for %s", working_dir, exc_info=True)
+
             selected = await self._registry.select_driver(provider_id, driver_id)
             if not selected:
                 await self._send_json(
@@ -210,6 +263,19 @@ class BridgeClient:
                 return
 
             _, driver = selected
+            claude_mcp_json, codex_mcp_override = build_ephemeral_mcp_configs(
+                agent_profile_id=agent_profile_id,
+                workspace_id=workspace_id,
+                working_dir=working_dir,
+                local_status_port=self._config.local_status_port,
+                execution_mode=execution_mode,
+            )
+            extra: dict[str, Any] = {}
+            if is_shadow:
+                digest = extract_session_digest(provider_id, ext_sid)
+                if digest:
+                    extra["session_digest"] = digest
+
             req = TurnRequest(
                 turn_id=turn_id,
                 agent_profile_id=agent_profile_id,
@@ -221,18 +287,27 @@ class BridgeClient:
                 system_prompt=str(msg.get("system_prompt") or ""),
                 external_session_id=ext_sid,
                 permission_mode=str(msg.get("permission_mode") or "default"),
+                execution_mode=execution_mode,
+                ephemeral_mcp_json=claude_mcp_json,
+                codex_mcp_override=codex_mcp_override,
+                corridor_context=corridor_context,
+                extra=extra,
             )
 
             async with AsyncExitStack() as stack:
-                if ext_sid:
-                    await stack.enter_async_context(self._get_session_lock(provider_id, ext_sid))
-                self._watch_manager.begin_managed_turn(provider_id, ext_sid, prompt_text)
-                managed_started = bool(ext_sid)
+                if not is_shadow:
+                    if ext_sid:
+                        await stack.enter_async_context(self._get_session_lock(provider_id, ext_sid))
+                    self._watch_manager.begin_managed_turn(provider_id, ext_sid, prompt_text)
+                    managed_started = bool(ext_sid)
 
                 async for ev in driver.run_turn(req, cancel_event):
                     if ev.type == "state":
                         self._state.active_turns[turn_id]["state"] = ev.data.get("state", "running")
                     elif ev.type == "session_ref" and ev.content:
+                        # 严守分身不变量：Shadow Fork 产生的临时会话 ID 绝不覆盖主工位的 external_session_id
+                        if is_shadow:
+                            continue
                         if not ext_sid:
                             ext_sid = ev.content
                             self._watch_manager.bind_managed_session_ref(provider_id, ext_sid, prompt_text)
@@ -394,6 +469,25 @@ class BridgeClient:
                 await self._send_json({"type": "fs.response", "request_id": req_id, "ok": True, "result": res})
             except Exception as exc:
                 await self._send_json({"type": "fs.response", "request_id": req_id, "ok": False, "error": str(exc)})
+        elif msg_type == "corridor.call_result":
+            req_id = str(msg.get("request_id") or "")
+            fut = self._pending_server_rpc.get(req_id)
+            if fut and not fut.done():
+                fut.set_result(msg)
+        elif msg_type == "corridor.sync_context":
+            try:
+                sync_corridor_mailbox(
+                    self._config,
+                    str(msg.get("working_dir") or ""),
+                    {
+                        **(msg.get("corridor_context") if isinstance(msg.get("corridor_context"), dict) else {}),
+                        "agent_profile_id": str(msg.get("agent_profile_id") or ""),
+                        "workspace_id": str(msg.get("workspace_id") or ""),
+                        "local_status_port": self._config.local_status_port,
+                    },
+                )
+            except Exception:
+                logger.debug("Failed to handle corridor.sync_context", exc_info=True)
 
     async def _heartbeat_loop(self) -> None:
         while not self._stop_event.is_set() and self._ws is not None:
@@ -438,6 +532,10 @@ class BridgeClient:
                             hb_task.cancel()
                             self._ws = None
                             self._state.connected = False
+                            for pending_fut in list(self._pending_server_rpc.values()):
+                                if not pending_fut.done():
+                                    pending_fut.set_result({"ok": False, "error": "Bridge WebSocket disconnected"})
+                            self._pending_server_rpc.clear()
                 except Exception as exc:
                     self._ws = None
                     self._state.connected = False
