@@ -3253,7 +3253,7 @@ onUnmounted(() => {
           <!-- Per-Group-Chat Roundtable Responder Order Popover -->
           <div
             v-if="roundtableOrderOpen && agents.length > 0"
-            class="absolute right-3 top-10 mt-1 z-40 w-72 rounded-[5px] border border-zinc-800 bg-[#0c0c0f] shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden text-xs"
+            class="absolute right-3 top-10 mt-1 z-40 w-80 max-w-[calc(100%-24px)] rounded-[5px] border border-zinc-800 bg-[#0c0c0f] shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden text-xs"
           >
             <div class="h-px w-full bg-gradient-to-r from-amber-400/75 via-amber-500/20 to-transparent" />
             <div class="px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/75 flex items-center justify-between gap-2">
