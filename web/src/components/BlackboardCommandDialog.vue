@@ -117,13 +117,8 @@ const { t } = useI18n()
 
 const errorMsg = ref('')
 
-//顶部目标筛选栏与新建目标状态
+//顶部目标筛选栏状态（新建目标统一在右侧黑板群聊通过 @工蜂 + 目标下达 Skill 发起）
 const selectedObjectiveId = ref<string>('all')
-const creatingObjectiveOpen = ref(false)
-const newObjectiveTitle = ref('')
-const newObjectiveLeadId = ref('')
-const newObjectiveInputRef = ref<HTMLInputElement | null>(null)
-const submittingObjective = ref(false)
 const launchingObjectiveId = ref('')
 const showArchivedPopover = ref(false)
 
@@ -309,7 +304,6 @@ watch(
     errorMsg.value = ''
     editingTaskId.value = null
     showArchivedPopover.value = false
-    creatingObjectiveOpen.value = false
   },
 )
 
@@ -328,40 +322,6 @@ function openNewCardComposer() {
   nextTick(() => {
     newCardInputRef.value?.focus()
   })
-}
-
-function openNewObjectiveComposer() {
-  creatingObjectiveOpen.value = !creatingObjectiveOpen.value
-  if (creatingObjectiveOpen.value) {
-    nextTick(() => {
-      newObjectiveInputRef.value?.focus()
-    })
-  }
-}
-
-async function submitNewObjective(autoDispatch: boolean) {
-  const title = newObjectiveTitle.value.trim()
-  if (!title || submittingObjective.value) return
-  submittingObjective.value = true
-  errorMsg.value = ''
-  try {
-    const { data } = await api.post(`/workspaces/${props.workspaceId}/objectives`, {
-      title,
-      lead_agent_id: newObjectiveLeadId.value || null,
-      auto_dispatch: autoDispatch,
-    })
-    newObjectiveTitle.value = ''
-    creatingObjectiveOpen.value = false
-    if (data?.id) {
-      selectedObjectiveId.value = data.id
-    }
-    emit('objectives-changed')
-    emit('tasks-changed')
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('common.requestFailed'))
-  } finally {
-    submittingObjective.value = false
-  }
 }
 
 async function kickoffObjective(objectiveId: string) {
@@ -705,15 +665,6 @@ async function submitUnblock(card: BlackboardTaskItem) {
                 <X class="w-3 h-3" />
               </button>
             </div>
-
-            <button
-              type="button"
-              class="h-6 px-2 rounded-[3px] border border-dashed border-zinc-700/80 hover:border-amber-500/45 text-xs leading-none text-zinc-400 hover:text-amber-300 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 focus:outline-none"
-              @click="openNewObjectiveComposer"
-            >
-              <Plus class="w-3 h-3" />
-              <span>{{ t('workspace.bbNewObjectiveBtn') }}</span>
-            </button>
           </div>
 
           <div class="flex items-center gap-1.5 shrink-0">
@@ -782,62 +733,6 @@ async function submitUnblock(card: BlackboardTaskItem) {
               <span>{{ t('workspace.bbNewCardBtn') }}</span>
             </button>
           </div>
-        </div>
-
-        <!--按需滑出的单行新建目标条-->
-        <div
-          v-if="creatingObjectiveOpen"
-          class="px-4 py-2 border-b border-zinc-800/75 bg-zinc-900/55 flex items-center gap-2 shrink-0"
-        >
-          <div v-if="agents.length > 0" class="relative shrink-0">
-            <select
-              v-model="newObjectiveLeadId"
-              class="appearance-none h-7 pl-2.5 pr-6 rounded-[3px] border border-zinc-800 bg-zinc-950 text-xs leading-none text-amber-300 focus:outline-none cursor-pointer max-w-[136px] truncate"
-            >
-              <option value="" class="bg-zinc-950 text-amber-300">@{{ t('workspace.bbAutoLead') }}</option>
-              <option v-for="ag in orderedRosterAgents" :key="ag.id" :value="ag.id" class="bg-zinc-950 text-zinc-200">
-                @{{ ag.display_name || ag.slug }}
-              </option>
-            </select>
-            <ChevronDown class="w-3 h-3 text-zinc-500 pointer-events-none absolute right-1.5 top-1/2 -translate-y-1/2" />
-          </div>
-
-          <input
-            ref="newObjectiveInputRef"
-            v-model="newObjectiveTitle"
-            type="text"
-            :placeholder="t('workspace.bbObjectiveInputPlaceholder')"
-            class="h-7 flex-1 min-w-0 px-2.5 rounded-[3px] border border-zinc-800 bg-zinc-950 focus:border-amber-500/55 text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-            @keydown.enter.prevent="submitNewObjective(false)"
-            @keydown.esc.prevent="creatingObjectiveOpen = false"
-          />
-
-          <button
-            type="button"
-            class="h-7 px-2.5 rounded-[3px] border border-zinc-800 bg-zinc-900 hover:border-zinc-700 disabled:opacity-40 text-xs leading-none text-zinc-200 inline-flex items-center cursor-pointer shrink-0"
-            :disabled="submittingObjective || !newObjectiveTitle.trim()"
-            @click="submitNewObjective(false)"
-          >
-            {{ t('workspace.bbCreateObjectiveOnly') }}
-          </button>
-
-          <button
-            type="button"
-            class="h-7 px-2.5 rounded-[3px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-xs leading-none inline-flex items-center gap-1 cursor-pointer shrink-0"
-            :disabled="submittingObjective || !newObjectiveTitle.trim()"
-            @click="submitNewObjective(true)"
-          >
-            <Play class="w-2.5 h-2.5 fill-current" />
-            <span>{{ t('workspace.bbAiDecomposeBtn') }}</span>
-          </button>
-
-          <button
-            type="button"
-            class="p-1 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer"
-            @click="creatingObjectiveOpen = false"
-          >
-            <X class="w-3.5 h-3.5" />
-          </button>
         </div>
 
         <!--四列等宽PMO看板泳道-->

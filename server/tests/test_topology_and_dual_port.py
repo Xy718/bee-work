@@ -555,3 +555,78 @@ async def test_blackboard_multi_objective_auto_flow_blocker_and_human_rules(
     assert "Payment Baseline" in quoter_rules
     assert "Promo Discount" not in quoter_rules  # Disabled rule is excluded!
     assert "Island Only Rule" not in quoter_rules  # Scoped to another worker is excluded!
+
+    # 8. Group-chat @worker objective skill MCP tool (`bee_blackboard_create_objective`) + worker available-skills endpoint
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/agents",
+        json={
+            "slug": "compliance",
+            "display_name": "Compliance",
+            "device_id": device_id,
+            "provider_id": "codex",
+            "working_dir": "/Users/your-user/workspace/compliance",
+            "hex_q": 0,
+            "hex_r": -1,
+        },
+        headers=headers,
+    )
+    # Lay a corridor at (1, -1) so Quoter (1, 0) and Compliance (0, -1) are directly connected too
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/corridors",
+        json={"hex_q": 1, "hex_r": -1, "label": "Compliance Link"},
+        headers=headers,
+    )
+
+    create_obj_res = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": seated["id"],
+            "tool": "bee_blackboard_create_objective",
+            "arguments": {
+                "title": "UK 1000pcs Pendant Lamp Inquiry",
+                "description": "FOB Shenzhen + UKCA compliance check",
+                "steps": [
+                    {"title": "Calculate FOB 1000pcs quote", "assignee_slug": "quoter", "status": "in_progress"},
+                    {"title": "Verify UKCA certificate", "assignee_slug": "compliance", "status": "todo"},
+                ],
+            },
+            "execution_mode": "trunk",
+        },
+    )
+    assert create_obj_res["ok"] is True
+    created_obj_id = create_obj_res["result"]["objective_id"]
+    step_ids = [s["task_id"] for s in create_obj_res["result"]["steps"]]
+    assert len(step_ids) == 2
+
+    # Handoff reuses the pre-created todo Kanban card instead of creating an orphan duplicate
+    handoff_res = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": seated["id"],
+            "tool": "bee_handoff_task",
+            "arguments": {
+                "peer_slug": "compliance",
+                "objective_id": created_obj_id,
+                "task_id": step_ids[1],
+                "contract_summary": "1000pcs 24V LED pendant lamp",
+                "task_instruction": "Verify UKCA & RoHS requirements",
+            },
+            "execution_mode": "trunk",
+        },
+    )
+    assert handoff_res["ok"] is True
+    await asyncio.sleep(0.12)
+
+    obj_tasks = [
+        t
+        for t in (await client.get(f"/api/v1/workspaces/{ws_id}/tasks", headers=headers)).json()["items"]
+        if t["objective_id"] == created_obj_id
+    ]
+    assert len(obj_tasks) == 2  # No duplicate card created!
+    assert next(t for t in obj_tasks if t["id"] == step_ids[1])["status"] == "done"
+
+    avail_skills_resp = await client.get(f"/api/v1/agents/{seated['id']}/available-skills", headers=headers)
+    assert avail_skills_resp.status_code == 200
+    avail_slugs = [s["slug"] for s in avail_skills_resp.json()["items"]]
+    assert "bee-objective" in avail_slugs
+

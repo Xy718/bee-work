@@ -75,6 +75,14 @@ def build_mcp_tools_list(working_dir: str = "") -> list[dict[str, Any]]:
                         "type": "string",
                         "description": "Slug of the corridor-connected neighbor worker (without leading @).",
                     },
+                    "objective_id": {
+                        "type": "string",
+                        "description": "Optional Objective ID on the Central Blackboard that this handoff belongs to.",
+                    },
+                    "task_id": {
+                        "type": "string",
+                        "description": "Optional Kanban step task_id already created under the objective for this peer.",
+                    },
                     "contract_summary": {
                         "type": "string",
                         "description": "Concise upstream decisions, interface contracts, or constraints.",
@@ -85,6 +93,56 @@ def build_mcp_tools_list(working_dir: str = "") -> list[dict[str, Any]]:
                     },
                 },
                 "required": ["peer_slug", "task_instruction"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "bee_blackboard_create_objective",
+            "description": (
+                "Create a new Office Objective on the shared (0, 0) Central Blackboard Kanban board and decompose it "
+                "into concrete Kanban step cards assigned across yourself and reachable corridor workers."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Concise human-readable Objective title.",
+                    },
+                    "description": {
+                        "type": "string",
+                        "description": "Optional scope or context summary for the objective.",
+                    },
+                    "steps": {
+                        "type": "array",
+                        "description": "Decomposed Kanban swimlane cards under this objective.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "title": {
+                                    "type": "string",
+                                    "description": "Concise Kanban card title.",
+                                },
+                                "description": {
+                                    "type": "string",
+                                    "description": "Optional step acceptance criteria or constraints.",
+                                },
+                                "assignee_slug": {
+                                    "type": "string",
+                                    "description": "Worker slug responsible for this step (without leading @).",
+                                },
+                                "status": {
+                                    "type": "string",
+                                    "enum": ["todo", "in_progress", "blocked", "done"],
+                                    "description": "Initial Kanban lane (default: in_progress for your active step, todo for queued steps).",
+                                },
+                            },
+                            "required": ["title"],
+                            "additionalProperties": False,
+                        },
+                    },
+                },
+                "required": ["title"],
                 "additionalProperties": False,
             },
         },

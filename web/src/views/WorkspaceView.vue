@@ -255,12 +255,31 @@ const commitContractSummary = ref('')
 const commitInstruction = ref('')
 const committingRoundtable = ref(false)
 
-// @ keyboard autocomplete state
+// @ keyboard autocomplete & worker /skill autocomplete state
+interface WorkerAvailableSkill {
+  slug: string
+  name: string
+  description: string
+  scopes: string[]
+  location_scope: string
+  is_builtin?: boolean
+  is_worker_local?: boolean
+}
+
 const mentionOpen = ref(false)
 const mentionQuery = ref('')
 const mentionAnchorStart = ref(-1)
 const mentionAnchorEnd = ref(-1)
 const mentionHighlightIdx = ref(0)
+
+const workerSkillsCache = ref<Record<string, WorkerAvailableSkill[]>>({})
+const loadingWorkerSkillsId = ref('')
+const skillMenuOpen = ref(false)
+const skillMenuManual = ref(false)
+const skillQuery = ref('')
+const skillAnchorStart = ref(-1)
+const skillAnchorEnd = ref(-1)
+const skillHighlightIdx = ref(0)
 
 const mentionCandidates = computed(() => {
   if (!mentionOpen.value) return []
@@ -631,6 +650,92 @@ const composerTargetedAgents = computed(() => {
     return Boolean(slugHit || nameHit)
   })
 })
+
+const defaultObjectiveLeadWorker = computed<WorkspaceAgentItem | null>(() => {
+  const onlineSeated = seatedRoundtableAgents.value.filter(
+    (a) => a.device_online !== false && a.runtime_state !== 'offline',
+  )
+  const pool =
+    onlineSeated.length > 0
+      ? onlineSeated
+      : seatedRoundtableAgents.value.length > 0
+        ? seatedRoundtableAgents.value
+        : agents.value
+  return pool.find((a) => a.is_coordinator) || pool[0] || null
+})
+
+const composerSkillWorker = computed<WorkspaceAgentItem | null>(() => {
+  return composerTargetedAgents.value[0] || selectedAgent.value || defaultObjectiveLeadWorker.value
+})
+
+const activeWorkerSkills = computed<WorkerAvailableSkill[]>(() => {
+  const w = composerSkillWorker.value
+  if (!w) return []
+  return workerSkillsCache.value[w.id] || []
+})
+
+function displaySkillName(sk: WorkerAvailableSkill): string {
+  if (sk.slug === 'bee-objective') return t('workspace.objectiveSkillName')
+  return sk.name || sk.slug
+}
+
+function displaySkillDesc(sk: WorkerAvailableSkill): string {
+  if (sk.slug === 'bee-objective') return t('workspace.objectiveSkillDesc')
+  return sk.description || ''
+}
+
+const skillCandidates = computed<WorkerAvailableSkill[]>(() => {
+  if (!skillMenuOpen.value) return []
+  const q = skillQuery.value.trim().toLowerCase()
+  return activeWorkerSkills.value.filter((sk) => {
+    if (!q) return true
+    return (
+      sk.slug.toLowerCase().includes(q) ||
+      displaySkillName(sk).toLowerCase().includes(q) ||
+      displaySkillDesc(sk).toLowerCase().includes(q)
+    )
+  })
+})
+
+async function ensureWorkerSkillsLoaded(agentId: string) {
+  if (!agentId || workerSkillsCache.value[agentId]) return
+  loadingWorkerSkillsId.value = agentId
+  try {
+    const { data } = await api.get(`/agents/${agentId}/available-skills`)
+    workerSkillsCache.value = {
+      ...workerSkillsCache.value,
+      [agentId]: data.items || [],
+    }
+  } catch {
+    workerSkillsCache.value = {
+      ...workerSkillsCache.value,
+      [agentId]: [
+        {
+          slug: 'bee-objective',
+          name: t('workspace.objectiveSkillName'),
+          description: t('workspace.objectiveSkillDesc'),
+          scopes: ['builtin'],
+          location_scope: 'builtin',
+          is_builtin: true,
+        },
+      ],
+    }
+  } finally {
+    if (loadingWorkerSkillsId.value === agentId) {
+      loadingWorkerSkillsId.value = ''
+    }
+  }
+}
+
+watch(
+  () => composerSkillWorker.value?.id || '',
+  (wid) => {
+    if (wid) {
+      ensureWorkerSkillsLoaded(wid)
+    }
+  },
+  { immediate: true },
+)
 
 function recordCorridorPulse(kind: string, path: unknown, ttlMs = 4200) {
   if (!Array.isArray(path) || path.length < 2) return
@@ -1693,19 +1798,42 @@ function updateMentionAutocomplete() {
   const val = chatInput.value
   const cursor = el && typeof el.selectionStart === 'number' ? el.selectionStart : val.length
   const before = val.slice(0, cursor)
+
   const m = before.match(/(?:^|\s)@([^\s@]*)$/)
-  if (!m || agents.value.length === 0) {
-    mentionOpen.value = false
+  if (m && agents.value.length > 0) {
+    const query = m[1] || ''
+    const atPos = before.lastIndexOf('@')
+    mentionAnchorStart.value = atPos
+    mentionAnchorEnd.value = cursor
+    mentionQuery.value = query
+    mentionOpen.value = true
+    skillMenuOpen.value = false
+    skillMenuManual.value = false
+    if (mentionHighlightIdx.value >= mentionCandidates.value.length) {
+      mentionHighlightIdx.value = 0
+    }
     return
   }
-  const query = m[1] || ''
-  const atPos = before.lastIndexOf('@')
-  mentionAnchorStart.value = atPos
-  mentionAnchorEnd.value = cursor
-  mentionQuery.value = query
-  mentionOpen.value = true
-  if (mentionHighlightIdx.value >= mentionCandidates.value.length) {
-    mentionHighlightIdx.value = 0
+  mentionOpen.value = false
+
+  const sm = before.match(/(?:^|\s)[/$]([^\s/$@]*)$/)
+  if (sm && composerSkillWorker.value) {
+    ensureWorkerSkillsLoaded(composerSkillWorker.value.id)
+    const sQuery = sm[1] || ''
+    const slashPos = Math.max(before.lastIndexOf('/'), before.lastIndexOf('$'))
+    skillAnchorStart.value = slashPos
+    skillAnchorEnd.value = cursor
+    skillQuery.value = sQuery
+    skillMenuManual.value = false
+    skillMenuOpen.value = true
+    if (skillHighlightIdx.value >= skillCandidates.value.length) {
+      skillHighlightIdx.value = 0
+    }
+    return
+  }
+
+  if (!skillMenuManual.value) {
+    skillMenuOpen.value = false
   }
 }
 
@@ -1717,6 +1845,7 @@ function selectMentionCandidate(agent: WorkspaceAgentItem) {
   const replacement = `@${label} `
   chatInput.value = `${val.slice(0, start)}${replacement}${val.slice(end)}`
   mentionOpen.value = false
+  ensureWorkerSkillsLoaded(agent.id)
   nextTick(() => {
     const el = getComposerInputEl()
     if (el) {
@@ -1727,22 +1856,116 @@ function selectMentionCandidate(agent: WorkspaceAgentItem) {
   })
 }
 
+function selectSkillCandidate(sk: WorkerAvailableSkill, explicitWorker?: WorkspaceAgentItem | null) {
+  const targetWorker = explicitWorker || composerSkillWorker.value
+  let val = chatInput.value
+  let start =
+    !skillMenuManual.value && skillAnchorStart.value >= 0 ? skillAnchorStart.value : val.length
+  let end = !skillMenuManual.value && skillAnchorEnd.value >= start ? skillAnchorEnd.value : val.length
+
+  let prefixNeeded = ''
+  if (targetWorker && composerTargetedAgents.value.length === 0) {
+    const wLabel = targetWorker.display_name || targetWorker.slug
+    prefixNeeded = `@${wLabel} `
+  }
+
+  const needsLeadingSpace = start > 0 && !/\s$/.test(val.slice(0, start))
+  const token = `${needsLeadingSpace ? ' ' : ''}${prefixNeeded}/${sk.slug} `
+  if (prefixNeeded && start > 0 && val.slice(0, start).trim().length === 0) {
+    start = 0
+    end = Math.max(end, start)
+  }
+  chatInput.value = `${val.slice(0, start)}${token}${val.slice(end)}`
+  skillMenuOpen.value = false
+  skillMenuManual.value = false
+  skillAnchorStart.value = -1
+  skillAnchorEnd.value = -1
+  nextTick(() => {
+    const el = getComposerInputEl()
+    if (el) {
+      el.focus()
+      const pos = start + token.length
+      el.setSelectionRange(pos, pos)
+    }
+  })
+}
+
+function toggleComposerSkillMenu() {
+  const w = composerSkillWorker.value
+  if (!w) return
+  if (skillMenuOpen.value) {
+    skillMenuOpen.value = false
+    skillMenuManual.value = false
+    return
+  }
+  ensureWorkerSkillsLoaded(w.id)
+  skillQuery.value = ''
+  skillAnchorStart.value = -1
+  skillAnchorEnd.value = -1
+  skillHighlightIdx.value = 0
+  skillMenuManual.value = true
+  skillMenuOpen.value = true
+  nextTick(() => getComposerInputEl()?.focus())
+}
+
+function quickInsertObjectiveSkill() {
+  const w = composerSkillWorker.value
+  if (!w) return
+  const existing = chatInput.value
+  if (existing.includes('/bee-objective') || existing.includes('$bee-objective')) {
+    nextTick(() => getComposerInputEl()?.focus())
+    return
+  }
+  selectSkillCandidate(
+    {
+      slug: 'bee-objective',
+      name: t('workspace.objectiveSkillName'),
+      description: t('workspace.objectiveSkillDesc'),
+      scopes: ['builtin'],
+      location_scope: 'builtin',
+      is_builtin: true,
+    },
+    w,
+  )
+}
+
 function onComposerKeydown(e: KeyboardEvent) {
-  if (!mentionOpen.value || mentionCandidates.value.length === 0) return
-  if (e.key === 'ArrowDown') {
-    e.preventDefault()
-    mentionHighlightIdx.value = (mentionHighlightIdx.value + 1) % mentionCandidates.value.length
-  } else if (e.key === 'ArrowUp') {
-    e.preventDefault()
-    mentionHighlightIdx.value =
-      (mentionHighlightIdx.value - 1 + mentionCandidates.value.length) % mentionCandidates.value.length
-  } else if (e.key === 'Enter' || e.key === 'Tab') {
-    e.preventDefault()
-    const picked = mentionCandidates.value[mentionHighlightIdx.value]
-    if (picked) selectMentionCandidate(picked)
-  } else if (e.key === 'Escape') {
-    e.preventDefault()
-    mentionOpen.value = false
+  if (mentionOpen.value && mentionCandidates.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      mentionHighlightIdx.value = (mentionHighlightIdx.value + 1) % mentionCandidates.value.length
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      mentionHighlightIdx.value =
+        (mentionHighlightIdx.value - 1 + mentionCandidates.value.length) % mentionCandidates.value.length
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault()
+      const picked = mentionCandidates.value[mentionHighlightIdx.value]
+      if (picked) selectMentionCandidate(picked)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      mentionOpen.value = false
+    }
+    return
+  }
+
+  if (skillMenuOpen.value && skillCandidates.value.length > 0) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      skillHighlightIdx.value = (skillHighlightIdx.value + 1) % skillCandidates.value.length
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      skillHighlightIdx.value =
+        (skillHighlightIdx.value - 1 + skillCandidates.value.length) % skillCandidates.value.length
+    } else if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault()
+      const pickedSkill = skillCandidates.value[skillHighlightIdx.value]
+      if (pickedSkill) selectSkillCandidate(pickedSkill)
+    } else if (e.key === 'Escape') {
+      e.preventDefault()
+      skillMenuOpen.value = false
+      skillMenuManual.value = false
+    }
   }
 }
 
@@ -1855,6 +2078,8 @@ async function sendMessage() {
   const rawText = chatInput.value.trim()
   if (!rawText && pendingAttachments.value.length === 0) return
   mentionOpen.value = false
+  skillMenuOpen.value = false
+  skillMenuManual.value = false
   composerError.value = ''
 
   let finalContent = rawText
@@ -1875,8 +2100,20 @@ async function sendMessage() {
   await api.post(`/workspaces/${workspaceId.value}/chat`, { content: finalContent })
 }
 
-function insertMention(label: string) {
-  chatInput.value = `${chatInput.value ? chatInput.value + ' ' : ''}@${label} `
+function insertMention(agent: WorkspaceAgentItem) {
+  const label = agent.display_name || agent.slug
+  const cur = chatInput.value
+  if (!cur.includes(`@${label}`) && !cur.toLowerCase().includes(`@${agent.slug.toLowerCase()}`)) {
+    chatInput.value = `${cur ? cur.replace(/\s+$/, '') + ' ' : ''}@${label} `
+  }
+  ensureWorkerSkillsLoaded(agent.id)
+  nextTick(() => {
+    const el = getComposerInputEl()
+    if (el) {
+      el.focus()
+      el.setSelectionRange(chatInput.value.length, chatInput.value.length)
+    }
+  })
 }
 
 function startRenameSelected() {
@@ -3465,7 +3702,7 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Chat Composer (With @ Keyboard Autocomplete & Clipboard Image / File Attachments) -->
+        <!-- Chat Composer (With @ Keyboard Autocomplete, Worker /Skill Picker & Clipboard Attachments) -->
         <div class="border-t border-zinc-800/80 p-3 space-y-2 shrink-0 bg-zinc-950 relative">
           <!-- Floating @ Mention Keyboard Autocomplete Menu -->
           <div
@@ -3490,6 +3727,85 @@ onUnmounted(() => {
               </span>
               <span class="text-[10px] font-mono text-zinc-500 shrink-0">@{{ cand.slug }}</span>
             </button>
+          </div>
+
+          <!-- Floating @Worker Skill Autocomplete & Picker Menu -->
+          <div
+            v-else-if="skillMenuOpen && composerSkillWorker"
+            class="absolute left-3 right-3 bottom-full mb-1.5 z-30 rounded-md border border-zinc-800 bg-zinc-950/98 backdrop-blur shadow-2xl overflow-hidden"
+          >
+            <div class="px-3 py-1.5 border-b border-zinc-800/80 bg-zinc-900/90 flex items-center justify-between gap-2 text-[11px]">
+              <span class="inline-flex items-center gap-1.5 text-zinc-200 font-medium min-w-0">
+                <BookOpen class="w-3 h-3 text-amber-400 shrink-0" />
+                <span class="truncate">
+                  {{
+                    t('workspace.workerSkillsMenuTitle', {
+                      name: composerSkillWorker.display_name || composerSkillWorker.slug,
+                    })
+                  }}
+                </span>
+              </span>
+              <button
+                type="button"
+                :aria-label="t('common.close')"
+                class="p-0.5 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer shrink-0"
+                @click="
+                  skillMenuOpen = false;
+                  skillMenuManual = false
+                "
+              >
+                <X class="w-3 h-3" />
+              </button>
+            </div>
+
+            <div
+              v-if="loadingWorkerSkillsId === composerSkillWorker.id && skillCandidates.length === 0"
+              class="px-3 py-3 text-center text-[11px] text-zinc-500"
+            >
+              {{ t('workspace.loadingSharedSkills') }}
+            </div>
+            <div
+              v-else-if="skillCandidates.length === 0"
+              class="px-3 py-3 text-center text-[11px] text-zinc-500"
+            >
+              {{ t('workspace.noMatchingWorkerSkills') }}
+            </div>
+            <div v-else class="divide-y divide-zinc-800/70 max-h-52 overflow-y-auto">
+              <button
+                v-for="(sk, sIdx) in skillCandidates"
+                :key="sk.slug"
+                type="button"
+                class="w-full text-left px-3 py-2 text-xs transition-colors cursor-pointer space-y-0.5"
+                :class="
+                  sIdx === skillHighlightIdx
+                    ? 'bg-amber-500/15 text-amber-100'
+                    : 'text-zinc-200 hover:bg-zinc-900/90'
+                "
+                @mousedown.prevent="selectSkillCandidate(sk)"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="font-medium truncate">{{ displaySkillName(sk) }}</span>
+                    <span
+                      v-if="sk.is_builtin"
+                      class="px-1.5 py-0.5 rounded-[3px] border border-amber-500/40 bg-amber-500/15 text-[10px] leading-none text-amber-300 shrink-0"
+                    >
+                      {{ t('workspace.skillBadgeCollab') }}
+                    </span>
+                    <span
+                      v-else-if="sk.is_worker_local"
+                      class="px-1.5 py-0.5 rounded-[3px] border border-emerald-500/35 bg-emerald-500/10 text-[10px] leading-none text-emerald-300 shrink-0"
+                    >
+                      {{ t('workspace.skillBadgeLocal') }}
+                    </span>
+                  </div>
+                  <span class="text-[10px] font-mono text-amber-300/90 shrink-0">/{{ sk.slug }}</span>
+                </div>
+                <div v-if="displaySkillDesc(sk)" class="text-[11px] text-zinc-500 truncate">
+                  {{ displaySkillDesc(sk) }}
+                </div>
+              </button>
+            </div>
           </div>
 
           <div
@@ -3531,20 +3847,53 @@ onUnmounted(() => {
           </div>
 
           <div v-if="agents.length" class="flex items-center justify-between gap-2 flex-wrap">
-            <div class="flex flex-wrap gap-1">
+            <div class="flex flex-wrap items-center gap-1">
               <button
                 v-for="a in agents"
                 :key="a.id"
                 type="button"
-                class="text-[11px] px-2 py-0.5 rounded border transition-colors"
+                class="text-[11px] px-2 py-0.5 rounded border transition-colors cursor-pointer"
                 :class="
-                  workspaceTopology.blackboardAgentIds.has(a.id)
-                    ? 'bg-zinc-900 border-zinc-800 text-zinc-200 hover:border-amber-500/40 hover:text-amber-300'
-                    : 'bg-zinc-950 border-zinc-800/70 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300'
+                  composerTargetedAgents.some((ta) => ta.id === a.id)
+                    ? 'bg-amber-500/15 border-amber-500/50 text-amber-200 font-medium'
+                    : workspaceTopology.blackboardAgentIds.has(a.id)
+                      ? 'bg-zinc-900 border-zinc-800 text-zinc-200 hover:border-amber-500/40 hover:text-amber-300'
+                      : 'bg-zinc-950 border-zinc-800/70 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300'
                 "
-                @click="insertMention(a.display_name || a.slug)"
+                @click="insertMention(a)"
               >
                 @{{ a.display_name || a.slug }}
+              </button>
+
+              <button
+                v-if="composerSkillWorker"
+                type="button"
+                class="text-[11px] px-2 py-0.5 rounded border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 inline-flex items-center gap-1 transition-colors cursor-pointer"
+                @click="quickInsertObjectiveSkill"
+              >
+                <Hexagon class="w-2.5 h-2.5 shrink-0" />
+                <span>/{{ t('workspace.objectiveSkillName') }}</span>
+              </button>
+
+              <button
+                v-if="composerTargetedAgents.length > 0 || selectedAgent"
+                type="button"
+                class="text-[11px] px-2 py-0.5 rounded border inline-flex items-center gap-1 transition-colors cursor-pointer"
+                :class="
+                  skillMenuOpen
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-300 hover:border-amber-500/40 hover:text-amber-300'
+                "
+                @click="toggleComposerSkillMenu"
+              >
+                <BookOpen class="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                <span>
+                  {{
+                    activeWorkerSkills.length > 0
+                      ? t('workspace.useWorkerSkillCount', { count: activeWorkerSkills.length })
+                      : t('workspace.useWorkerSkillBtn')
+                  }}
+                </span>
               </button>
             </div>
 

@@ -541,6 +541,7 @@ async def test_mcp_corridor_jsonrpc_and_shadow_fork_session_ref_suppression(tmp_
             "bee_corridor_neighbors",
             "bee_consult_peer",
             "bee_handoff_task",
+            "bee_blackboard_create_objective",
             "bee_blackboard_update",
             "bee_blackboard_raise_decision",
         ]
@@ -604,3 +605,42 @@ async def test_mcp_corridor_jsonrpc_and_shadow_fork_session_ref_suppression(tmp_
     assert "session_ref" not in emitted_types
     assert "text_delta" in emitted_types
     assert (tmp_path / ".bee" / "corridor-context.json").exists()
+
+
+def test_worker_scoped_skill_discovery_and_invocation(tmp_path):
+    from bee_bridge.providers.registry import ProviderRegistry
+    from bee_bridge.skill_store import augment_prompt_with_invoked_skills, discover_local_skills
+
+    # 模拟两层嵌套的工位目录 (如 ~/workspace/office/worker-a) 与另一个无关项目目录
+    worker_a = tmp_path / "office" / "worker-a"
+    other_proj = tmp_path / "other-project"
+    (worker_a / ".agents" / "skills" / "fob-quote").mkdir(parents=True)
+    (worker_a / ".agents" / "skills" / "fob-quote" / "SKILL.md").write_text(
+        "---\nname: FOB 阶梯核价\ndescription: 计算 FOB 深圳与 DDP 报价\n---\n核价步骤正文\n",
+        encoding="utf-8",
+    )
+    (other_proj / ".agents" / "skills" / "unrelated-skill").mkdir(parents=True)
+    (other_proj / ".agents" / "skills" / "unrelated-skill" / "SKILL.md").write_text(
+        "---\nname: Unrelated\ndescription: Other repo skill\n---\nBody\n",
+        encoding="utf-8",
+    )
+
+    cfg = BridgeConfig(allowed_roots=[str(tmp_path)])
+    reg = ProviderRegistry(cfg)
+    skills = discover_local_skills(
+        cfg,
+        reg,
+        shared_only=True,
+        include_content=True,
+        provider_id="codex",
+        working_dir=str(worker_a),
+    )
+    slugs = [s.slug for s in skills]
+    assert slugs[0] == "bee-objective"
+    assert "fob-quote" in slugs
+    assert "unrelated-skill" not in slugs
+
+    augmented = augment_prompt_with_invoked_skills("@trade-lead /bee-objective 接下德国 2000 件壁灯询盘", skills)
+    assert "[Invoked Skill: bee-objective (目标下达)]" in augmented
+    assert "bee_blackboard_create_objective" in augmented
+

@@ -226,3 +226,92 @@ async def list_agent_skills(
             for b, s in bindings
         ]
     }
+
+
+FALLBACK_OBJECTIVE_SKILL = {
+    "slug": "bee-objective",
+    "name": "目标下达",
+    "description": "在中央黑板立项创建办公室目标、拆解多岗位看板事项，并通过 3D 过道分派推进或挂起规则冲突",
+    "scopes": ["builtin", "claude", "codex", "antigravity"],
+    "location_scope": "builtin",
+    "is_builtin": True,
+    "is_worker_local": False,
+}
+
+
+@router.get("/agents/{agent_id}/available-skills")
+async def list_agent_available_skills(
+    agent_id: str,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    """查询指定工蜂在当前设备、通道与专属工作目录下可直接通过 @工蜂 /skill 调用的技能列表。"""
+    agent = (
+        await db.execute(select(AgentProfile).where(AgentProfile.id == agent_id, AgentProfile.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    if not agent:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Agent not found")
+
+    items: list[dict] = []
+    device_online = bool(agent.device_id and bridge_hub.is_online(agent.device_id))
+    if device_online and agent.device_id:
+        try:
+            resp = await bridge_hub.call_rpc(
+                agent.device_id,
+                "skill.list",
+                {
+                    "include_content": False,
+                    "provider_id": agent.provider_id,
+                    "working_dir": agent.working_dir or "",
+                },
+                timeout=8.0,
+            )
+            if resp.get("ok"):
+                for raw in resp.get("items") or []:
+                    if not isinstance(raw, dict):
+                        continue
+                    slug = str(raw.get("slug") or "").strip()
+                    if not slug:
+                        continue
+                    scopes = list(raw.get("scopes") or [])
+                    is_builtin = bool(raw.get("is_builtin")) or slug == "bee-objective"
+                    is_worker_local = bool(raw.get("is_worker_local"))
+                    if (
+                        not is_builtin
+                        and not is_worker_local
+                        and agent.provider_id
+                        and scopes
+                        and agent.provider_id not in scopes
+                        and "custom" not in scopes
+                        and "builtin" not in scopes
+                    ):
+                        continue
+                    items.append(
+                        {
+                            "slug": slug,
+                            "name": str(raw.get("name") or slug),
+                            "description": str(raw.get("description") or ""),
+                            "scopes": scopes,
+                            "location_scope": str(raw.get("location_scope") or ("builtin" if is_builtin else "global")),
+                            "is_builtin": is_builtin,
+                            "is_worker_local": is_worker_local,
+                        }
+                    )
+        except Exception:
+            items = []
+
+    if not any(it["slug"] == "bee-objective" for it in items):
+        items.insert(0, dict(FALLBACK_OBJECTIVE_SKILL))
+
+    items.sort(
+        key=lambda x: (
+            0 if x.get("is_builtin") else 1 if x.get("is_worker_local") else 2,
+            str(x.get("slug") or "").lower(),
+        )
+    )
+    return {
+        "agent_id": agent.id,
+        "provider_id": agent.provider_id,
+        "device_online": device_online,
+        "items": items,
+    }

@@ -32,7 +32,11 @@ from bee_bridge.mailbox import (
 from bee_bridge.providers.registry import ProviderRegistry
 from bee_bridge.security import PathAccessError, validate_path_in_roots
 from bee_bridge.session_watcher import SessionWatchManager
-from bee_bridge.skill_store import discover_local_skills
+from bee_bridge.skill_store import (
+    augment_prompt_with_invoked_skills,
+    discover_local_skills,
+    ensure_builtin_skills_installed,
+)
 from bee_bridge.skill_sync import sync_skills_to_working_dir
 from bee_bridge.status_server import BridgeRuntimeStatus, LocalStatusServer
 
@@ -276,6 +280,21 @@ class BridgeClient:
                 if digest:
                     extra["session_digest"] = digest
 
+            if "/" in prompt_text or "$" in prompt_text:
+                try:
+                    worker_skills = discover_local_skills(
+                        self._config,
+                        self._registry,
+                        shared_only=False,
+                        include_content=True,
+                        provider_id=provider_id,
+                        working_dir=working_dir,
+                        include_builtins=True,
+                    )
+                    prompt_text = augment_prompt_with_invoked_skills(prompt_text, worker_skills)
+                except Exception:
+                    logger.debug("Skill prompt augmentation skipped", exc_info=True)
+
             req = TurnRequest(
                 turn_id=turn_id,
                 agent_profile_id=agent_profile_id,
@@ -386,6 +405,9 @@ class BridgeClient:
                     self._registry,
                     shared_only=True,
                     include_content=include_content,
+                    provider_id=str(msg.get("provider_id") or ""),
+                    working_dir=str(msg.get("working_dir") or ""),
+                    include_builtins=True,
                 )
                 slug_filter = str(msg.get("slug") or "").strip()
                 if slug_filter:
@@ -505,6 +527,7 @@ class BridgeClient:
             )
 
     async def run_forever(self) -> None:
+        ensure_builtin_skills_installed()
         await self._status_server.start()
         self._watch_manager.start()
         backoff = 1
