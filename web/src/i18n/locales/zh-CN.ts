@@ -398,9 +398,5 @@ export default {
     bbHistoryTitle: '规则历史版本',
     bbNoHistory: '暂无历史版本快照',
     bbRollbackBtn: '恢复此版',
-    pinToBlackboardBtn: '钉入黑板',
-    pinTitlePlaceholder: '输入目标或规则名称',
-    pinAsObjectiveBtn: '设为目标',
-    pinToRulesBtn: '存为规则',
   },
 }

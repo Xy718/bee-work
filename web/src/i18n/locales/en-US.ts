@@ -398,9 +398,5 @@ export default {
     bbHistoryTitle: 'Rule version history',
     bbNoHistory: 'No version snapshots yet',
     bbRollbackBtn: 'Restore',
-    pinToBlackboardBtn: 'Pin to Board',
-    pinTitlePlaceholder: 'Objective or rule title',
-    pinAsObjectiveBtn: 'Add Objective',
-    pinToRulesBtn: 'Save as Rule',
   },
 }

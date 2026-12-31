@@ -23,7 +23,6 @@ import {
   Monitor,
   Paperclip,
   Pencil,
-  Pin,
   Play,
   Plus,
   RefreshCw,
@@ -365,11 +364,6 @@ const enabledOfficeRuleCount = computed(
 
 const objectives = ref<BlackboardObjectiveItem[]>([])
 const tasks = ref<BlackboardTaskItem[]>([])
-
-// Pin-to-Blackboard inline state on chat bubbles
-const pinningMessageId = ref<string | null>(null)
-const pinTitleDraft = ref('')
-const savingPin = ref(false)
 
 const totalBlockedCount = computed(
   () => tasks.value.filter((tk) => tk.status === 'blocked').length,
@@ -1556,60 +1550,6 @@ function openBlackboardDialog() {
 
 function openOfficeRulesDialog() {
   officeRulesDialogOpen.value = true
-}
-
-function startPinMessage(m: ChatMessage) {
-  if (pinningMessageId.value === m.id) {
-    pinningMessageId.value = null
-    return
-  }
-  const firstHeading = (m.content || '')
-    .split(/\r?\n/)
-    .map((ln) => ln.replace(/^#+\s*/, '').trim())
-    .find((ln) => ln.length > 0 && ln.length <= 48)
-  pinTitleDraft.value = firstHeading || `${m.sender_name} (${formatSessionTime(m.created_at)})`
-  pinningMessageId.value = m.id
-}
-
-async function confirmPinAsObjective(m: ChatMessage) {
-  const cleanTitle = pinTitleDraft.value.trim()
-  if (!cleanTitle || savingPin.value) return
-  savingPin.value = true
-  composerError.value = ''
-  try {
-    await api.post(`/workspaces/${workspaceId.value}/objectives`, {
-      title: cleanTitle,
-      description: (m.content || '').slice(0, 800),
-    })
-    await reloadObjectives()
-    pinningMessageId.value = null
-    pinTitleDraft.value = ''
-  } catch (err: unknown) {
-    composerError.value = extractApiError(err, t('common.requestFailed'))
-  } finally {
-    savingPin.value = false
-  }
-}
-
-async function confirmPinMessage(m: ChatMessage) {
-  const cleanTitle = pinTitleDraft.value.trim()
-  if (!cleanTitle || savingPin.value) return
-  savingPin.value = true
-  composerError.value = ''
-  try {
-    const { data } = await api.post(`/workspaces/${workspaceId.value}/blackboard/pin`, {
-      title: cleanTitle,
-      content: m.content,
-      source_author: m.sender_name,
-    })
-    applyBlackboardPayload(data)
-    pinningMessageId.value = null
-    pinTitleDraft.value = ''
-  } catch (err: unknown) {
-    composerError.value = extractApiError(err, t('workspace.saveBlackboardFailed'))
-  } finally {
-    savingPin.value = false
-  }
 }
 
 function openScheduleDialog() {
@@ -3516,64 +3456,19 @@ onUnmounted(() => {
             </details>
             <ChatMarkdown :content="m.content" />
 
-            <!-- Message Footer: Pin to Central Blackboard + Commit Roundtable Fork into Main Trunk -->
+            <!--圆桌分身议事结论：按需显示拍板派发按钮，普通对话气泡无冗余底栏-->
             <div
-              v-if="m.sender_type === 'agent' || m.sender_type === 'human' || m.sender_type === 'user'"
-              class="pt-1 space-y-1.5"
+              v-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'shadow_fork' && m.meta?.turn_source !== 'corridor_consult'"
+              class="pt-1 flex items-center justify-end"
             >
-              <div v-if="pinningMessageId === m.id" class="flex items-center gap-1.5">
-                <Input
-                  v-model="pinTitleDraft"
-                  :placeholder="t('workspace.pinTitlePlaceholder')"
-                  class="h-6 text-[11px] px-2 bg-zinc-950 border-amber-500/45 flex-1"
-                  @keydown.enter.prevent="confirmPinAsObjective(m)"
-                  @keydown.esc.prevent="pinningMessageId = null"
-                />
-                <button
-                  type="button"
-                  class="h-6 px-2 rounded border border-amber-500/50 bg-amber-500/15 text-[11px] text-amber-200 hover:bg-amber-500/25 shrink-0"
-                  :disabled="savingPin || !pinTitleDraft.trim()"
-                  @click="confirmPinAsObjective(m)"
-                >
-                  {{ t('workspace.pinAsObjectiveBtn') }}
-                </button>
-                <button
-                  type="button"
-                  class="h-6 px-2 rounded border border-zinc-800 bg-zinc-950 text-[11px] text-zinc-300 hover:border-amber-500/40 hover:text-amber-200 shrink-0"
-                  :disabled="savingPin || !pinTitleDraft.trim()"
-                  @click="confirmPinMessage(m)"
-                >
-                  {{ t('workspace.pinToRulesBtn') }}
-                </button>
-                <button
-                  type="button"
-                  class="h-6 px-1.5 rounded border border-zinc-800 bg-zinc-950 text-[11px] text-zinc-400 hover:text-zinc-200 shrink-0"
-                  @click="pinningMessageId = null"
-                >
-                  {{ t('common.cancel') }}
-                </button>
-              </div>
-
-              <div class="flex items-center justify-end gap-1.5">
-                <button
-                  type="button"
-                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-800 bg-zinc-950/90 hover:border-amber-500/40 text-[11px] text-zinc-400 hover:text-amber-300 transition-colors"
-                  @click="startPinMessage(m)"
-                >
-                  <Pin class="w-3 h-3" />
-                  <span>{{ t('workspace.pinToBlackboardBtn') }}</span>
-                </button>
-
-                <button
-                  v-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'shadow_fork' && m.meta?.turn_source !== 'corridor_consult'"
-                  type="button"
-                  class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 hover:text-amber-200 transition-colors"
-                  @click="openCommitFromMessage(m)"
-                >
-                  <Check class="w-3 h-3" />
-                  <span>{{ t('workspace.commitToTrunkBtn') }}</span>
-                </button>
-              </div>
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
+                @click="openCommitFromMessage(m)"
+              >
+                <Check class="w-3 h-3" />
+                <span>{{ t('workspace.commitToTrunkBtn') }}</span>
+              </button>
             </div>
           </div>
 
