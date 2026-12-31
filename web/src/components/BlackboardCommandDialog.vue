@@ -183,6 +183,27 @@ const archivedObjectives = computed(() =>
   props.objectives.filter((o) => o.status === 'done'),
 )
 
+const unclassifiedTaskCount = computed(() =>
+  props.tasks.filter((tk) => !tk.objective_id || !objectiveMap.value.has(tk.objective_id)).length,
+)
+
+const hasObjectiveStrip = computed(
+  () => activeObjectives.value.length > 0 || archivedObjectives.value.length > 0,
+)
+
+const showAllObjectivesTab = computed(
+  () =>
+    activeObjectives.value.length > 1 ||
+    (activeObjectives.value.length === 1 && unclassifiedTaskCount.value > 0),
+)
+
+const effectiveObjectiveId = computed<string>(() => {
+  if (!showAllObjectivesTab.value && activeObjectives.value.length === 1) {
+    return activeObjectives.value[0]!.id
+  }
+  return selectedObjectiveId.value
+})
+
 const objectiveCardStats = computed(() => {
   const stats = new Map<string, { done: number; total: number; blocked: number; active: number }>()
   for (const tk of props.tasks) {
@@ -199,8 +220,8 @@ const objectiveCardStats = computed(() => {
 })
 
 const selectedActiveObjective = computed(() => {
-  if (selectedObjectiveId.value === 'all') return null
-  return activeObjectives.value.find((o) => o.id === selectedObjectiveId.value) || null
+  if (effectiveObjectiveId.value === 'all') return null
+  return activeObjectives.value.find((o) => o.id === effectiveObjectiveId.value) || null
 })
 
 function normalizeLane(rawStatus: string): LaneKey {
@@ -213,8 +234,8 @@ function normalizeLane(rawStatus: string): LaneKey {
 const visibleTasks = computed(() => {
   const archivedIds = new Set(archivedObjectives.value.map((o) => o.id))
   return props.tasks.filter((tk) => {
-    if (selectedObjectiveId.value !== 'all') {
-      return tk.objective_id === selectedObjectiveId.value
+    if (effectiveObjectiveId.value !== 'all') {
+      return tk.objective_id === effectiveObjectiveId.value
     }
     if (tk.objective_id && archivedIds.has(tk.objective_id)) {
       return false
@@ -367,15 +388,32 @@ async function removeObjective(objectiveId: string) {
 }
 
 async function submitNewCard() {
-  const title = newCardTitle.value.trim()
+  let title = newCardTitle.value.trim()
   if (!title || creatingCard.value) return
+  let chosenAssignee: string | null = newCardAssigneeId.value || null
+  if (!chosenAssignee) {
+    for (const ag of orderedRosterAgents.value) {
+      const displayToken = ag.display_name ? `@${ag.display_name}` : ''
+      const slugToken = `@${ag.slug}`
+      if (displayToken && title.includes(displayToken)) {
+        chosenAssignee = ag.id
+        title = title.replace(displayToken, '').trim() || title
+        break
+      }
+      if (title.toLowerCase().includes(slugToken.toLowerCase())) {
+        chosenAssignee = ag.id
+        title = title.replace(new RegExp(`@${ag.slug}\\b`, 'i'), '').trim() || title
+        break
+      }
+    }
+  }
   creatingCard.value = true
   errorMsg.value = ''
   try {
     await api.post(`/workspaces/${props.workspaceId}/tasks`, {
       title,
-      objective_id: selectedObjectiveId.value === 'all' ? null : selectedObjectiveId.value,
-      assignee_agent_id: newCardAssigneeId.value || null,
+      objective_id: effectiveObjectiveId.value === 'all' ? null : effectiveObjectiveId.value,
+      assignee_agent_id: chosenAssignee,
       status: 'todo',
     })
     newCardTitle.value = ''
@@ -605,77 +643,100 @@ async function submitUnblock(card: BlackboardTaskItem) {
         </button>
       </div>
 
-      <!--100%纯粹的人类PMO四列看板泳道（待办 | 进行中 | 阻塞 | 已完成）-->
+      <!--100%纯粹的人类PMO四列看板泳道（0目标时零夹层横栏，有目标时扁平底线页签）-->
       <div class="flex-1 min-h-0 flex flex-col overflow-hidden">
-        <!--目标筛选与操作栏-->
-        <div class="px-4 py-2 border-b border-zinc-800/75 bg-zinc-950/80 flex items-center justify-between gap-2 shrink-0">
-          <div class="flex items-center gap-1.5 min-w-0 overflow-x-auto no-scrollbar">
+        <!--按需显现的扁平目标页签条（无胶囊堆砌、无重复新建按钮）-->
+        <div
+          v-if="hasObjectiveStrip"
+          class="h-9 px-5 border-b border-zinc-800/75 bg-[#0c0c0f] flex items-center justify-between gap-4 shrink-0"
+        >
+          <div class="flex items-center gap-5 h-full min-w-0 overflow-x-auto no-scrollbar">
             <button
+              v-if="showAllObjectivesTab"
               type="button"
-              class="h-6 px-2.5 rounded-[3px] border text-xs leading-none inline-flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 focus:outline-none"
+              class="relative h-full inline-flex items-center text-xs leading-none transition-colors cursor-pointer shrink-0 focus:outline-none"
               :class="
-                selectedObjectiveId === 'all'
-                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-200 font-medium'
-                  : 'border-zinc-800 bg-zinc-900/70 text-zinc-400 hover:text-zinc-200'
+                effectiveObjectiveId === 'all'
+                  ? 'text-amber-300 font-medium'
+                  : 'text-zinc-400 hover:text-zinc-200'
               "
               @click="selectedObjectiveId = 'all'"
             >
               <span>{{ t('workspace.bbScopeAll') }}</span>
+              <span
+                v-if="effectiveObjectiveId === 'all'"
+                class="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-400"
+              />
             </button>
 
             <div
               v-for="obj in activeObjectives"
               :key="obj.id"
-              class="group/pill h-6 rounded-[3px] border inline-flex items-center transition-colors shrink-0"
-              :class="
-                selectedObjectiveId === obj.id
-                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
-                  : 'border-zinc-800 bg-zinc-900/60 text-zinc-300 hover:border-zinc-700'
-              "
+              class="group/tab relative h-full inline-flex items-center gap-1.5 shrink-0"
             >
               <button
                 type="button"
-                class="h-full px-2.5 inline-flex items-center gap-1.5 text-xs leading-none cursor-pointer focus:outline-none"
-                @click="selectedObjectiveId = selectedObjectiveId === obj.id ? 'all' : obj.id"
+                class="h-full inline-flex items-center gap-1.5 text-xs leading-none transition-colors cursor-pointer focus:outline-none"
+                :class="
+                  effectiveObjectiveId === obj.id
+                    ? 'text-zinc-100 font-medium'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                "
+                @click="
+                  selectedObjectiveId =
+                    showAllObjectivesTab && selectedObjectiveId === obj.id ? 'all' : obj.id
+                "
               >
-                <span class="truncate max-w-[160px]">{{ obj.title }}</span>
+                <span class="truncate max-w-[220px]">{{ obj.title }}</span>
                 <span
                   v-if="objectiveCardStats.get(obj.id)?.total"
-                  class="font-mono text-[10px] opacity-75"
+                  class="font-mono text-[11px] tabular-nums"
+                  :class="effectiveObjectiveId === obj.id ? 'text-amber-300' : 'text-zinc-500'"
                 >
                   {{ objectiveCardStats.get(obj.id)!.done }}/{{ objectiveCardStats.get(obj.id)!.total }}
                 </span>
               </button>
-              <button
-                v-if="selectedObjectiveId === obj.id"
-                type="button"
-                :aria-label="t('workspace.bbCompleteObjectiveTitle')"
-                class="h-full px-1 text-zinc-400 hover:text-emerald-400 inline-flex items-center cursor-pointer"
-                @click="setObjectiveStatus(obj.id, 'done')"
+
+              <div
+                v-if="effectiveObjectiveId === obj.id"
+                class="inline-flex items-center gap-0.5 ml-0.5"
               >
-                <Check class="w-3 h-3" />
-              </button>
-              <button
-                v-if="selectedObjectiveId === obj.id"
-                type="button"
-                :aria-label="t('common.delete')"
-                class="h-full pr-1.5 pl-0.5 text-zinc-500 hover:text-red-400 inline-flex items-center cursor-pointer"
-                @click="removeObjective(obj.id)"
-              >
-                <X class="w-3 h-3" />
-              </button>
+                <button
+                  type="button"
+                  :aria-label="t('workspace.bbCompleteObjectiveTitle')"
+                  class="p-0.5 rounded text-zinc-500 hover:text-emerald-400 inline-flex items-center cursor-pointer focus:outline-none"
+                  @click="setObjectiveStatus(obj.id, 'done')"
+                >
+                  <Check class="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  :aria-label="t('common.delete')"
+                  class="p-0.5 rounded text-zinc-500 hover:text-red-400 inline-flex items-center cursor-pointer focus:outline-none"
+                  @click="removeObjective(obj.id)"
+                >
+                  <X class="w-3 h-3" />
+                </button>
+              </div>
+
+              <span
+                v-if="effectiveObjectiveId === obj.id"
+                class="absolute bottom-0 left-0 right-0 h-[2px] bg-amber-400"
+              />
             </div>
           </div>
 
-          <div class="flex items-center gap-1.5 shrink-0">
+          <div class="flex items-center gap-2 shrink-0">
             <button
               v-if="
                 selectedActiveObjective &&
                 !(objectiveCardStats.get(selectedActiveObjective.id)?.active) &&
-                !(objectiveCardStats.get(selectedActiveObjective.id)?.blocked)
+                !(objectiveCardStats.get(selectedActiveObjective.id)?.blocked) &&
+                (objectiveCardStats.get(selectedActiveObjective.id)?.done || 0) <
+                  (objectiveCardStats.get(selectedActiveObjective.id)?.total || 1)
               "
               type="button"
-              class="h-6 px-2.5 rounded-[3px] border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-xs leading-none text-amber-300 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+              class="h-6 px-2 rounded-[3px] text-xs leading-none text-amber-300 hover:text-amber-200 hover:bg-amber-500/10 inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 focus:outline-none"
               :disabled="launchingObjectiveId === selectedActiveObjective.id"
               @click="kickoffObjective(selectedActiveObjective.id)"
             >
@@ -686,7 +747,7 @@ async function submitUnblock(card: BlackboardTaskItem) {
             <div v-if="archivedObjectives.length > 0" class="relative">
               <button
                 type="button"
-                class="h-6 px-2 rounded-[3px] text-[11px] leading-none text-zinc-500 hover:text-zinc-300 inline-flex items-center gap-1 cursor-pointer focus:outline-none"
+                class="h-6 px-1.5 rounded-[3px] text-[11px] leading-none text-zinc-500 hover:text-zinc-300 inline-flex items-center gap-1 cursor-pointer focus:outline-none"
                 @click="showArchivedPopover = !showArchivedPopover"
               >
                 <span>{{ t('workspace.bbArchivedObjectives', { count: archivedObjectives.length }) }}</span>
@@ -706,7 +767,7 @@ async function submitUnblock(card: BlackboardTaskItem) {
                     <button
                       type="button"
                       :aria-label="t('workspace.bbReopenObjectiveTitle')"
-                      class="p-1 rounded text-zinc-400 hover:text-zinc-100 cursor-pointer"
+                      class="p-1 rounded text-zinc-400 hover:text-zinc-100 cursor-pointer focus:outline-none"
                       @click="setObjectiveStatus(arch.id, 'active')"
                     >
                       <RotateCcw class="w-3 h-3" />
@@ -714,7 +775,7 @@ async function submitUnblock(card: BlackboardTaskItem) {
                     <button
                       type="button"
                       :aria-label="t('common.delete')"
-                      class="p-1 rounded text-zinc-500 hover:text-red-400 cursor-pointer"
+                      class="p-1 rounded text-zinc-500 hover:text-red-400 cursor-pointer focus:outline-none"
                       @click="removeObjective(arch.id)"
                     >
                       <Trash2 class="w-3 h-3" />
@@ -723,15 +784,6 @@ async function submitUnblock(card: BlackboardTaskItem) {
                 </div>
               </div>
             </div>
-
-            <button
-              type="button"
-              class="h-6 px-2.5 rounded-[3px] bg-amber-500 hover:bg-amber-400 text-zinc-950 font-semibold text-xs leading-none inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0 focus:outline-none"
-              @click="openNewCardComposer"
-            >
-              <Plus class="w-3.5 h-3.5" />
-              <span>{{ t('workspace.bbNewCardBtn') }}</span>
-            </button>
           </div>
         </div>
 
@@ -832,11 +884,11 @@ async function submitUnblock(card: BlackboardTaskItem) {
                 @dragend="onCardDragEnd"
               >
                 <div
-                  v-if="(selectedObjectiveId === 'all' && getObjectiveTitle(card.objective_id)) || editingTaskId !== card.id"
+                  v-if="(effectiveObjectiveId === 'all' && showAllObjectivesTab && getObjectiveTitle(card.objective_id)) || editingTaskId !== card.id"
                   class="flex items-center justify-between gap-1.5"
                 >
                   <span
-                    v-if="selectedObjectiveId === 'all' && getObjectiveTitle(card.objective_id)"
+                    v-if="effectiveObjectiveId === 'all' && showAllObjectivesTab && getObjectiveTitle(card.objective_id)"
                     class="text-[10px] leading-none text-zinc-500 truncate"
                   >
                     {{ getObjectiveTitle(card.objective_id) }}
@@ -975,14 +1027,19 @@ async function submitUnblock(card: BlackboardTaskItem) {
               </div>
 
               <button
-                v-if="lane.items.length === 0 && !(lane.key === 'todo' && addingCardOpen)"
+                v-if="lane.key === 'todo' && lane.items.length === 0 && !addingCardOpen"
                 type="button"
-                class="flex-1 min-h-[120px] rounded-[4px] flex items-center justify-center text-[11px] text-zinc-600 transition-colors"
-                :class="lane.key === 'todo' ? 'hover:bg-zinc-900/40 hover:text-zinc-400 cursor-pointer' : 'cursor-default'"
-                @click="lane.key === 'todo' ? openNewCardComposer() : undefined"
+                class="flex-1 min-h-[120px] rounded-[4px] flex items-center justify-center text-[11px] text-zinc-600 hover:bg-zinc-900/40 hover:text-zinc-400 transition-colors cursor-pointer focus:outline-none focus-visible:outline-none"
+                @click="openNewCardComposer()"
               >
                 {{ lane.emptyHint }}
               </button>
+              <div
+                v-else-if="lane.key !== 'todo' && lane.items.length === 0"
+                class="flex-1 min-h-[120px] flex items-center justify-center text-[11px] text-zinc-600 select-none"
+              >
+                {{ lane.emptyHint }}
+              </div>
             </div>
           </div>
         </div>
