@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, reactive, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
   AlertTriangle,
@@ -7,7 +7,6 @@ import {
   ChevronDown,
   Pencil,
   Play,
-  Plus,
   RotateCcw,
   Trash2,
   X,
@@ -122,13 +121,7 @@ const selectedObjectiveId = ref<string>('all')
 const launchingObjectiveId = ref('')
 const showArchivedPopover = ref(false)
 
-//泳道新建卡片与拖拽状态
-const addingCardOpen = ref(false)
-const newCardTitle = ref('')
-const newCardAssigneeId = ref('')
-const newCardInputRef = ref<HTMLInputElement | null>(null)
-const creatingCard = ref(false)
-
+//泳道卡片拖拽与操作状态（所有目标与事项统一由右侧群聊发起）
 const draggingTaskId = ref<string | null>(null)
 const dragOverLane = ref<LaneKey | null>(null)
 const optimisticLaneOverrides = reactive<Record<string, LaneKey>>({})
@@ -338,13 +331,6 @@ function getAgent(agentId: string | null | undefined): WorkspaceAgentItem | unde
   return agentMap.value.get(agentId)
 }
 
-function openNewCardComposer() {
-  addingCardOpen.value = true
-  nextTick(() => {
-    newCardInputRef.value?.focus()
-  })
-}
-
 async function kickoffObjective(objectiveId: string) {
   if (launchingObjectiveId.value) return
   launchingObjectiveId.value = objectiveId
@@ -384,48 +370,6 @@ async function removeObjective(objectiveId: string) {
     emit('tasks-changed')
   } catch (err: unknown) {
     errorMsg.value = extractApiError(err, t('common.requestFailed'))
-  }
-}
-
-async function submitNewCard() {
-  let title = newCardTitle.value.trim()
-  if (!title || creatingCard.value) return
-  let chosenAssignee: string | null = newCardAssigneeId.value || null
-  if (!chosenAssignee) {
-    for (const ag of orderedRosterAgents.value) {
-      const displayToken = ag.display_name ? `@${ag.display_name}` : ''
-      const slugToken = `@${ag.slug}`
-      if (displayToken && title.includes(displayToken)) {
-        chosenAssignee = ag.id
-        title = title.replace(displayToken, '').trim() || title
-        break
-      }
-      if (title.toLowerCase().includes(slugToken.toLowerCase())) {
-        chosenAssignee = ag.id
-        title = title.replace(new RegExp(`@${ag.slug}\\b`, 'i'), '').trim() || title
-        break
-      }
-    }
-  }
-  creatingCard.value = true
-  errorMsg.value = ''
-  try {
-    await api.post(`/workspaces/${props.workspaceId}/tasks`, {
-      title,
-      objective_id: effectiveObjectiveId.value === 'all' ? null : effectiveObjectiveId.value,
-      assignee_agent_id: chosenAssignee,
-      status: 'todo',
-    })
-    newCardTitle.value = ''
-    emit('tasks-changed')
-    emit('objectives-changed')
-    nextTick(() => {
-      newCardInputRef.value?.focus()
-    })
-  } catch (err: unknown) {
-    errorMsg.value = extractApiError(err, t('workspace.createTaskFailed'))
-  } finally {
-    creatingCard.value = false
   }
 }
 
@@ -807,65 +751,10 @@ async function submitUnblock(card: BlackboardTaskItem) {
                   {{ lane.items.length }}
                 </span>
               </div>
-
-              <button
-                v-if="lane.key === 'todo'"
-                type="button"
-                :aria-label="t('workspace.bbNewCardBtn')"
-                class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800/80 transition-colors cursor-pointer focus:outline-none"
-                @click="openNewCardComposer"
-              >
-                <Plus class="w-3.5 h-3.5" />
-              </button>
             </div>
 
             <!--泳道卡片滚动区-->
             <div class="flex-1 min-h-0 overflow-y-auto p-2.5 space-y-2 flex flex-col">
-              <!--待办列顶部内联速建卡-->
-              <div
-                v-if="lane.key === 'todo' && addingCardOpen"
-                class="rounded-[4px] border border-amber-500/45 bg-zinc-900/90 p-2.5 space-y-2 shrink-0"
-              >
-                <input
-                  ref="newCardInputRef"
-                  v-model="newCardTitle"
-                  type="text"
-                  :placeholder="t('workspace.bbCardInputPlaceholder')"
-                  class="w-full bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
-                  @keydown.enter.prevent="submitNewCard"
-                  @keydown.esc.prevent="addingCardOpen = false"
-                />
-                <div class="flex items-center justify-between gap-1.5">
-                  <select
-                    v-if="agents.length > 0"
-                    v-model="newCardAssigneeId"
-                    class="appearance-none bg-zinc-950 border border-zinc-800 rounded-[3px] px-2 py-0.5 text-[11px] text-zinc-300 focus:outline-none cursor-pointer max-w-[116px] truncate"
-                  >
-                    <option value="" class="bg-zinc-950 text-zinc-400">{{ t('workspace.bbAssignShort') }}</option>
-                    <option v-for="ag in orderedRosterAgents" :key="ag.id" :value="ag.id" class="bg-zinc-950 text-zinc-200">
-                      @{{ ag.display_name || ag.slug }}
-                    </option>
-                  </select>
-                  <div class="flex items-center gap-1 ml-auto">
-                    <button
-                      type="button"
-                      class="h-6 px-2 rounded-[3px] text-[11px] text-zinc-400 hover:text-zinc-200 cursor-pointer"
-                      @click="addingCardOpen = false"
-                    >
-                      {{ t('common.cancel') }}
-                    </button>
-                    <button
-                      type="button"
-                      class="h-6 px-2.5 rounded-[3px] bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-[11px] cursor-pointer"
-                      :disabled="creatingCard || !newCardTitle.trim()"
-                      @click="submitNewCard"
-                    >
-                      {{ t('common.add') }}
-                    </button>
-                  </div>
-                </div>
-              </div>
-
               <!--卡片列表-->
               <div
                 v-for="card in lane.items"
@@ -1026,16 +915,8 @@ async function submitUnblock(card: BlackboardTaskItem) {
                 </div>
               </div>
 
-              <button
-                v-if="lane.key === 'todo' && lane.items.length === 0 && !addingCardOpen"
-                type="button"
-                class="flex-1 min-h-[120px] rounded-[4px] flex items-center justify-center text-[11px] text-zinc-600 hover:bg-zinc-900/40 hover:text-zinc-400 transition-colors cursor-pointer focus:outline-none focus-visible:outline-none"
-                @click="openNewCardComposer()"
-              >
-                {{ lane.emptyHint }}
-              </button>
               <div
-                v-else-if="lane.key !== 'todo' && lane.items.length === 0"
+                v-if="lane.items.length === 0"
                 class="flex-1 min-h-[120px] flex items-center justify-center text-[11px] text-zinc-600 select-none"
               >
                 {{ lane.emptyHint }}
