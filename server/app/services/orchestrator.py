@@ -459,6 +459,9 @@ class Orchestrator:
         human_content: str,
         causation_id: str,
         allow_pass: bool,
+        *,
+        seated_roster: list[AgentProfile] | None = None,
+        anchor_slug: str = "",
     ) -> str:
         """构造追加在 Shadow Fork 队尾的圆桌议事提示词（不碰前序缓存前缀，跑完零落盘）。"""
         recent_rows = (
@@ -489,15 +492,32 @@ class Orchestrator:
             )
         ).scalar_one_or_none()
 
+        roster_line = ""
+        if seated_roster:
+            peer_tags = [
+                f"@{p.slug} ({p.display_name}{' [Host]' if p.slug == anchor_slug else ''})"
+                for p in seated_roster
+            ]
+            roster_line = "\nSeated Roundtable Roster: " + ", ".join(peer_tags)
+
         sections: list[str] = [
             "[Blackboard Roundtable - Read-Only Shadow Fork]\n"
-            f"You are seated at the central Blackboard Roundtable as @{agent.slug} ({agent.display_name}).\n"
-            "This turn runs inside an ephemeral read-only Shadow Fork: do NOT modify files, and do NOT emit `delegate:` commands.\n"
-            "Contribute concrete, high-signal insights grounded in your working directory and accumulated session memory."
+            f"You are seated at the central Blackboard Roundtable as @{agent.slug} ({agent.display_name})."
+            f"{roster_line}\n"
+            "This turn runs inside an ephemeral read-only Shadow Fork: do NOT modify files, and do NOT emit `delegate:` commands."
         ]
         if allow_pass:
+            host_note = f"@{anchor_slug} is already hosting general greetings and broad office questions. " if anchor_slug else ""
             sections.append(
-                "Self-selection rule: if this question is outside your domain or needs no input from you, output ONLY `[PASS]`."
+                f"Self-selection rule: {host_note}Reply ONLY if this message specifically requires your station's "
+                "domain expertise. For casual greetings, status pings, or off-domain topics, output ONLY `[PASS]` "
+                "immediately WITHOUT running any shell or file-inspection tools."
+            )
+        else:
+            sections.append(
+                "Roundtable Host rule: You are the designated responder for this turn. Always give a direct, concise "
+                "reply to the human (including greetings, status checks, or broad office questions) and NEVER output "
+                "`[PASS]`. For simple greetings or general questions, reply directly without unnecessary shell or file exploration."
             )
         if bb:
             rendered_rules = render_effective_rules_for_agent(bb, agent.id).strip()
@@ -766,16 +786,23 @@ class Orchestrator:
             return msg
 
         targets, allow_pass = await self._select_roundtable_targets(db, workspace.id, content, seated_agents)
-        for target in targets:
-            if target.slug.lower() in visited:
-                continue
+        active_targets = [t for t in targets if t.slug.lower() not in visited]
+        if not active_targets:
+            return msg
+
+        # 圆桌主理人保底机制：指定主责统筹席位（无统筹标记时取首位在席工蜂）禁止 [PASS]，彻底杜绝全员沉默装死
+        anchor_target = next((t for t in active_targets if t.is_coordinator), active_targets[0])
+        for target in active_targets:
+            target_allow_pass = allow_pass and (target.id != anchor_target.id)
             roundtable_prompt = await self._build_roundtable_tail_prompt(
                 db=db,
                 workspace=workspace,
                 agent=target,
                 human_content=content,
                 causation_id=msg.id,
-                allow_pass=allow_pass,
+                allow_pass=target_allow_pass,
+                seated_roster=seated_agents,
+                anchor_slug=anchor_target.slug,
             )
             path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
             await event_bus.publish(
@@ -791,7 +818,7 @@ class Orchestrator:
                     causation_id=msg.id,
                     collaboration_depth=collaboration_depth,
                     visited_slugs=visited | {target.slug.lower()},
-                    allow_pass=allow_pass,
+                    allow_pass=target_allow_pass,
                     execution_mode="shadow_fork",
                     turn_source="roundtable",
                     round_id=msg.id,
@@ -2195,6 +2222,7 @@ class Orchestrator:
                         "state": "thinking",
                         "turn_id": turn_id,
                         "execution_mode": execution_mode,
+                        "allow_pass": allow_pass,
                     },
                     workspace_id=workspace_id,
                 )

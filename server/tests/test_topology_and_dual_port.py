@@ -630,3 +630,103 @@ async def test_blackboard_multi_objective_auto_flow_blocker_and_human_rules(
     avail_slugs = [s["slug"] for s in avail_skills_resp.json()["items"]]
     assert "bee-objective" in avail_slugs
 
+
+async def test_multi_worker_roundtable_greeting_never_all_passes(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    headers = {"Host": "127.0.0.1:4510"}
+    dev_resp = await client.post("/api/v1/devices", json={"name": "roundtable-mac"}, headers=headers)
+    device_id = dev_resp.json()["device"]["id"]
+    monkeypatch.setattr(bridge_hub, "is_online", lambda did: did == device_id)
+
+    ws_id = (
+        await client.post("/api/v1/workspaces", json={"slug": "rt-greet", "name": "RT Greet"}, headers=headers)
+    ).json()["id"]
+
+    lead = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "lead",
+                "display_name": "Sales Lead",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "is_coordinator": True,
+                "hex_q": 1,
+                "hex_r": 0,
+            },
+            headers=headers,
+        )
+    ).json()
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/agents",
+        json={
+            "slug": "costing",
+            "display_name": "Costing",
+            "device_id": device_id,
+            "provider_id": "codex",
+            "hex_q": 0,
+            "hex_r": -1,
+        },
+        headers=headers,
+    )
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/agents",
+        json={
+            "slug": "docs",
+            "display_name": "Docs",
+            "device_id": device_id,
+            "provider_id": "codex",
+            "hex_q": -1,
+            "hex_r": 0,
+        },
+        headers=headers,
+    )
+
+    # Simulate realistic greeting behavior: any seat permitted to [PASS] outputs [PASS] on '你们好？',
+    # while the Roundtable Host seat (forbidden from [PASS]) answers on behalf of the room.
+    async def _fake_greeting_send(did: str, payload: dict[str, Any]) -> bool:
+        if payload.get("type") != "turn.start":
+            return True
+        tid = payload["turn_id"]
+        aid = payload["agent_profile_id"]
+        prompt_str = str(payload.get("prompt") or "")
+        can_pass = "output ONLY `[PASS]`" in prompt_str
+        reply_text = "[PASS]" if can_pass else "你好，办公室 3 个在席岗位均已待命，随时可以开始协作。"
+
+        async def _emit() -> None:
+            await asyncio.sleep(0.02)
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "text_delta", "content": reply_text},
+                }
+            )
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "done"},
+                }
+            )
+
+        asyncio.create_task(_emit())
+        return True
+
+    monkeypatch.setattr(bridge_hub, "send_json", _fake_greeting_send)
+
+    res = await client.post(f"/api/v1/workspaces/{ws_id}/chat", json={"content": "你们好？"}, headers=headers)
+    assert res.status_code == 200
+    await asyncio.sleep(0.15)
+
+    msgs = (await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers=headers)).json()["items"]
+    agent_replies = [m for m in msgs if m["sender_type"] == "agent"]
+    assert len(agent_replies) == 1
+    assert agent_replies[0]["sender_id"] == lead["id"]
+    assert "待命" in agent_replies[0]["content"]
+
+

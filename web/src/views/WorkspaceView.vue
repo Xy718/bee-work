@@ -1456,7 +1456,15 @@ async function connectSse() {
 
     target.runtime_state = d.state
     target.last_error = d.error || ''
-    if (d.state === 'idle' || d.state === 'error') {
+    if (d.state === 'thinking' && !d.allow_pass && !streamingBuffers.value[d.agent_id]) {
+      streamingBuffers.value[d.agent_id] = {
+        text: '',
+        thoughts: '',
+        tools: [],
+        executionMode: d.execution_mode,
+      }
+      scrollChatToBottom()
+    } else if (d.state === 'idle' || d.state === 'error') {
       delete streamingBuffers.value[d.agent_id]
       scheduleDelegationSweep()
       if (selectedAgent.value?.id === d.agent_id) {
@@ -3502,6 +3510,12 @@ onUnmounted(() => {
                 <span class="shrink-0">{{ tc.name }}</span>
                 <span v-if="tc.detail" class="text-zinc-400 truncate">{{ tc.detail }}</span>
               </span>
+            </div>
+            <div
+              v-if="!buf.text && !buf.thoughts && !buf.tools?.length"
+              class="text-xs text-zinc-400 animate-pulse"
+            >
+              {{ t('workspace.stateThinking') }}...
             </div>
             <div v-if="buf.thoughts" class="whitespace-pre-wrap text-xs text-zinc-400 font-mono">
               {{ buf.thoughts }}
