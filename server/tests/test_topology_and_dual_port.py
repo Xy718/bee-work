@@ -630,3 +630,157 @@ async def test_blackboard_multi_objective_auto_flow_blocker_and_human_rules(
     avail_slugs = [s["slug"] for s in avail_skills_resp.json()["items"]]
     assert "bee-objective" in avail_slugs
 
+
+async def test_roundtable_order_new_worker_appended_last_and_all_pass_fallback(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    headers = {"Host": "127.0.0.1:4510"}
+    dev_resp = await client.post("/api/v1/devices", json={"name": "rt-order-mac"}, headers=headers)
+    device_id = dev_resp.json()["device"]["id"]
+    monkeypatch.setattr(bridge_hub, "is_online", lambda did: did == device_id)
+
+    ws_id = (
+        await client.post("/api/v1/workspaces", json={"slug": "rt-order", "name": "RT Order"}, headers=headers)
+    ).json()["id"]
+
+    w1 = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "sales",
+                "display_name": "Sales",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 1,
+                "hex_r": 0,
+            },
+            headers=headers,
+        )
+    ).json()
+    w2 = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "docs",
+                "display_name": "Docs",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 0,
+                "hex_r": -1,
+            },
+            headers=headers,
+        )
+    ).json()
+    # Newly added worker MUST default to the very end even if marked coordinator
+    w3 = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "newcomer",
+                "display_name": "Newcomer",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "is_coordinator": True,
+                "hex_q": -1,
+                "hex_r": 0,
+            },
+            headers=headers,
+        )
+    ).json()
+
+    ws_data = (await client.get(f"/api/v1/workspaces/{ws_id}", headers=headers)).json()
+    assert ws_data["roundtable_order"] == [w1["id"], w2["id"], w3["id"]]
+
+    call_log: list[tuple[str, bool]] = []
+    mode_state = {"topic": "domain_docs"}
+
+    async def _fake_rt_send(did: str, payload: dict[str, Any]) -> bool:
+        if payload.get("type") != "turn.start":
+            return True
+        tid = payload["turn_id"]
+        aid = payload["agent_profile_id"]
+        prompt_str = str(payload.get("prompt") or "")
+        is_fb = "Fallback responder rule:" in prompt_str
+        call_log.append((aid, is_fb))
+
+        if is_fb:
+            reply_text = f"Fallback reply from {aid}"
+        elif mode_state["topic"] == "domain_docs":
+            reply_text = "CE certificate checklist ready." if aid == w2["id"] else "[PASS]"
+        else:
+            reply_text = "[PASS]"
+
+        async def _emit() -> None:
+            await asyncio.sleep(0.02)
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "text_delta", "content": reply_text},
+                }
+            )
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "done"},
+                }
+            )
+
+        asyncio.create_task(_emit())
+        return True
+
+    monkeypatch.setattr(bridge_hub, "send_json", _fake_rt_send)
+
+    # Case 1: Specialist w2 answers directly -> ZERO fallback turn triggered!
+    await client.post(f"/api/v1/workspaces/{ws_id}/chat", json={"content": "Check CE requirements"}, headers=headers)
+    await asyncio.sleep(0.16)
+    assert not any(is_fb for _, is_fb in call_log)
+    msgs_1 = (await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers=headers)).json()["items"]
+    replies_1 = [m for m in msgs_1 if m["sender_type"] == "agent"]
+    assert len(replies_1) == 1
+    assert replies_1[0]["sender_id"] == w2["id"]
+
+    # Case 2: Reorder group chat sequence to [w2, w3, w1], then send general greeting where all 3 PASS -> w2 (#1) answers!
+    reorder_res = await client.put(
+        f"/api/v1/workspaces/{ws_id}/roundtable-order",
+        json={"agent_ids": [w2["id"], w3["id"], w1["id"]]},
+        headers=headers,
+    )
+    assert reorder_res.status_code == 200
+    assert reorder_res.json()["roundtable_order"] == [w2["id"], w3["id"], w1["id"]]
+
+    # Adding a 4th worker appends strictly to the end of custom order
+    w4 = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "late-joiner",
+                "display_name": "Late Joiner",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 0,
+                "hex_r": 1,
+            },
+            headers=headers,
+        )
+    ).json()
+    ws_after_add = (await client.get(f"/api/v1/workspaces/{ws_id}", headers=headers)).json()
+    assert ws_after_add["roundtable_order"] == [w2["id"], w3["id"], w1["id"], w4["id"]]
+
+    call_log.clear()
+    mode_state["topic"] = "greeting"
+    await client.post(f"/api/v1/workspaces/{ws_id}/chat", json={"content": "你们好？"}, headers=headers)
+    await asyncio.sleep(0.22)
+    fb_calls = [aid for aid, is_fb in call_log if is_fb]
+    assert fb_calls == [w2["id"]]
+    msgs_2 = (await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers=headers)).json()["items"]
+    replies_2 = [m for m in msgs_2 if m["sender_type"] == "agent"]
+    assert len(replies_2) == 2
+    assert replies_2[-1]["sender_id"] == w2["id"]
+    assert f"Fallback reply from {w2['id']}" in replies_2[-1]["content"]
+
+

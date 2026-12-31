@@ -30,7 +30,11 @@ from app.services.blackboard_service import (
     serialize_blackboard,
 )
 from app.services.session_watch_service import sync_device_watched_sessions
-from app.services.topology_service import WorkspaceTopology, build_workspace_topology
+from app.services.topology_service import (
+    WorkspaceTopology,
+    build_workspace_topology,
+    order_agents_by_roundtable,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -153,8 +157,7 @@ class Orchestrator:
         """仅从连入 (0, 0) 中央黑板连通域的在席工蜂中选择圆桌 Shadow Fork 参与者。"""
         online = [a for a in seated_agents if a.device_id and bridge_hub.is_online(a.device_id)]
         if not online:
-            coordinators = [a for a in seated_agents if a.is_coordinator]
-            return (coordinators if coordinators else [seated_agents[0]]), False
+            return [seated_agents[0]], False
 
         if len(online) == 1:
             return online, False
@@ -185,8 +188,8 @@ class Orchestrator:
         recent_mentions = {slug for m in recent_msgs for slug in (m.mentions or [])}
         task_assignees = {t.assignee_agent_id for t in active_tasks if t.assignee_agent_id}
 
-        scored: list[tuple[int, AgentProfile]] = []
-        for seat in online:
+        scored: list[tuple[int, int, AgentProfile]] = []
+        for rank_idx, seat in enumerate(online):
             score = 0
             dir_name = PurePosixPath(seat.working_dir).name.lower() if seat.working_dir else ""
             keywords = [
@@ -201,12 +204,10 @@ class Orchestrator:
                 score += 2
             if seat.id in task_assignees:
                 score += 1
-            if seat.is_coordinator:
-                score += 1
-            scored.append((score, seat))
+            scored.append((score, -rank_idx, seat))
 
-        scored.sort(key=lambda pair: pair[0], reverse=True)
-        return [seat for _, seat in scored[:6]], True
+        scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
+        return [seat for _, _, seat in scored[:6]], True
 
     def _build_static_identity_prompt(self, agent: AgentProfile) -> str:
         """首轮建档专用静态身份前缀（绝不塞入动态黑板/任务/群聊历史，确保后续续接 100% 锁定 KV Cache）。"""
@@ -459,6 +460,9 @@ class Orchestrator:
         human_content: str,
         causation_id: str,
         allow_pass: bool,
+        *,
+        is_fallback_reply: bool = False,
+        seated_roster: list[AgentProfile] | None = None,
     ) -> str:
         """构造追加在 Shadow Fork 队尾的圆桌议事提示词（不碰前序缓存前缀，跑完零落盘）。"""
         recent_rows = (
@@ -497,7 +501,17 @@ class Orchestrator:
         ]
         if allow_pass:
             sections.append(
-                "Self-selection rule: if this question is outside your domain or needs no input from you, output ONLY `[PASS]`."
+                "Self-selection rule: Reply ONLY if this topic specifically involves your station's domain or "
+                "working directory. If it is a casual greeting, general check-in, or outside your specialty, "
+                "output ONLY `[PASS]` immediately WITHOUT calling any shell or file-inspection tools."
+            )
+        elif is_fallback_reply:
+            roster_tags = ", ".join(f"@{p.slug} ({p.display_name})" for p in (seated_roster or [agent]))
+            sections.append(
+                f"Fallback responder rule: All seated stations passed on this general or cross-cutting message, and "
+                f"you are the top-priority responder in this group chat's order (seated stations: {roster_tags}). "
+                "Give a direct, concise, natural reply to the human without outputting `[PASS]` and without "
+                "unnecessary shell or file exploration."
             )
         if bb:
             rendered_rules = render_effective_rules_for_agent(bb, agent.id).strip()
@@ -732,9 +746,12 @@ class Orchestrator:
                 )
             return msg
 
-        # Roundtable Mode (Shadow Fork): ONLY workers physically connected to (0, 0) Blackboard
+        # Roundtable Mode (Shadow Fork): ONLY workers physically connected to (0, 0) Blackboard, ordered by roundtable_order
         bb_id_set = set(topology.blackboard_agent_ids())
-        seated_agents = [a for a in agents if a.id in bb_id_set]
+        seated_agents = order_agents_by_roundtable(
+            workspace.layout_config,
+            [a for a in agents if a.id in bb_id_set],
+        )
         if not seated_agents:
             notice = WorkspaceMessage(
                 workspace_id=workspace.id,
@@ -766,9 +783,12 @@ class Orchestrator:
             return msg
 
         targets, allow_pass = await self._select_roundtable_targets(db, workspace.id, content, seated_agents)
-        for target in targets:
-            if target.slug.lower() in visited:
-                continue
+        active_targets = [t for t in targets if t.slug.lower() not in visited]
+        if not active_targets:
+            return msg
+
+        prepared_turns: list[tuple[AgentProfile, str]] = []
+        for target in active_targets:
             roundtable_prompt = await self._build_roundtable_tail_prompt(
                 db=db,
                 workspace=workspace,
@@ -783,21 +803,167 @@ class Orchestrator:
                 {"kind": "roundtable_broadcast", "from_slug": "blackboard", "to_slug": target.slug, "path": path_coords},
                 workspace_id=workspace.id,
             )
-            asyncio.create_task(
+            prepared_turns.append((target, roundtable_prompt))
+
+        if not allow_pass:
+            for target, roundtable_prompt in prepared_turns:
+                asyncio.create_task(
+                    self._run_agent_turn(
+                        workspace_id=workspace.id,
+                        agent_id=target.id,
+                        prompt=roundtable_prompt,
+                        causation_id=msg.id,
+                        collaboration_depth=collaboration_depth,
+                        visited_slugs=visited | {target.slug.lower()},
+                        allow_pass=False,
+                        execution_mode="shadow_fork",
+                        turn_source="roundtable",
+                        round_id=msg.id,
+                    )
+                )
+            return msg
+
+        await event_bus.publish(
+            "roundtable.status",
+            {"round_id": msg.id, "phase": "evaluating", "count": len(prepared_turns)},
+            workspace_id=workspace.id,
+        )
+        asyncio.create_task(
+            self._execute_roundtable_round(
+                workspace_id=workspace.id,
+                human_content=content,
+                msg_id=msg.id,
+                collaboration_depth=collaboration_depth,
+                visited=visited,
+                prepared_turns=prepared_turns,
+            )
+        )
+        return msg
+
+    async def _execute_roundtable_round(
+        self,
+        *,
+        workspace_id: str,
+        human_content: str,
+        msg_id: str,
+        collaboration_depth: int,
+        visited: set[str],
+        prepared_turns: list[tuple[AgentProfile, str]],
+    ) -> None:
+        """方案 1 两阶段圆桌协调：先全员平等并发自筛，仅当全员 [PASS] 时按该群聊配置的应答顺位触发第 1 在线工蜂补位。"""
+        try:
+            coros = [
                 self._run_agent_turn(
-                    workspace_id=workspace.id,
+                    workspace_id=workspace_id,
                     agent_id=target.id,
                     prompt=roundtable_prompt,
-                    causation_id=msg.id,
+                    causation_id=msg_id,
                     collaboration_depth=collaboration_depth,
                     visited_slugs=visited | {target.slug.lower()},
-                    allow_pass=allow_pass,
+                    allow_pass=True,
                     execution_mode="shadow_fork",
                     turn_source="roundtable",
-                    round_id=msg.id,
+                    round_id=msg_id,
                 )
+                for target, roundtable_prompt in prepared_turns
+            ]
+            outcomes = await asyncio.gather(*coros, return_exceptions=True)
+
+            # 只要有至少 1 只工蜂发言（或已产出显式错误提示），直接结束本轮，不强迫其他人陪聊
+            spoke_count = sum(
+                1 for o in outcomes if isinstance(o, AgentTurnOutcome) and not o.passed
             )
-        return msg
+            if spoke_count > 0:
+                return
+
+            # 全员 [PASS] 冷场：按最新群聊配置的 roundtable_order 选取顺位第 1 的在线在席工蜂补位回应
+            factory = get_session_factory()
+            async with factory() as fb_db:
+                fb_ws = (
+                    await fb_db.execute(
+                        select(Workspace).where(Workspace.id == workspace_id, Workspace.deleted_at.is_(None))
+                    )
+                ).scalar_one_or_none()
+                if not fb_ws:
+                    return
+                fb_agents = list(
+                    (
+                        await fb_db.execute(
+                            select(AgentProfile).where(
+                                AgentProfile.workspace_id == workspace_id,
+                                AgentProfile.deleted_at.is_(None),
+                            )
+                        )
+                    ).scalars().all()
+                )
+                fb_topology = build_workspace_topology(fb_agents, _extract_corridors(fb_ws))
+                fb_bb_ids = set(fb_topology.blackboard_agent_ids())
+                fb_seated = order_agents_by_roundtable(
+                    fb_ws.layout_config,
+                    [a for a in fb_agents if a.id in fb_bb_ids],
+                )
+                fb_online = [
+                    a
+                    for a in fb_seated
+                    if a.slug.lower() not in visited and a.device_id and bridge_hub.is_online(a.device_id)
+                ]
+                if not fb_online:
+                    return
+
+                fallback_seat = fb_online[0]
+                fallback_prompt = await self._build_roundtable_tail_prompt(
+                    db=fb_db,
+                    workspace=fb_ws,
+                    agent=fallback_seat,
+                    human_content=human_content,
+                    causation_id=msg_id,
+                    allow_pass=False,
+                    is_fallback_reply=True,
+                    seated_roster=fb_seated,
+                )
+                fb_path = fb_topology.shortest_path_coords(
+                    (0, 0),
+                    (int(fallback_seat.hex_q or 0), int(fallback_seat.hex_r or 0)),
+                )
+
+            await event_bus.publish(
+                "roundtable.status",
+                {
+                    "round_id": msg_id,
+                    "phase": "fallback",
+                    "agent_id": fallback_seat.id,
+                    "slug": fallback_seat.slug,
+                },
+                workspace_id=workspace_id,
+            )
+            await event_bus.publish(
+                "corridor.pulse",
+                {
+                    "kind": "roundtable_broadcast",
+                    "from_slug": "blackboard",
+                    "to_slug": fallback_seat.slug,
+                    "path": fb_path,
+                },
+                workspace_id=workspace_id,
+            )
+            await self._run_agent_turn(
+                workspace_id=workspace_id,
+                agent_id=fallback_seat.id,
+                prompt=fallback_prompt,
+                causation_id=msg_id,
+                collaboration_depth=collaboration_depth,
+                visited_slugs=visited | {fallback_seat.slug.lower()},
+                allow_pass=False,
+                execution_mode="shadow_fork",
+                turn_source="roundtable",
+                round_id=msg_id,
+            )
+        finally:
+            await event_bus.publish(
+                "roundtable.status",
+                {"round_id": msg_id, "phase": "done"},
+                workspace_id=workspace_id,
+            )
 
     async def commit_roundtable(
         self,

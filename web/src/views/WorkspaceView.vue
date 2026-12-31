@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
+  ArrowDown,
   ArrowLeft,
   ArrowLeftRight,
   ArrowUp,
@@ -18,6 +19,7 @@ import {
   FolderOpen,
   FolderPlus,
   GitBranch,
+  GripVertical,
   Hexagon,
   MessageSquare,
   Monitor,
@@ -30,6 +32,7 @@ import {
   Route,
   Send,
   Shield,
+  SlidersHorizontal,
   Square,
   Terminal,
   Trash2,
@@ -615,13 +618,45 @@ const savingSelectedRename = ref(false)
 // 3D Hex ref + Tactical Worker Spawn / Arrival HUD feedback + Corridor / Empty Slot Action Bar
 const hex3dRef = ref<InstanceType<typeof HexWorkspace3D> | null>(null)
 const corridors = ref<WorkspaceCorridorItem[]>([])
+const roundtableOrder = ref<string[]>([])
+const roundtableOrderOpen = ref(false)
+const draggingOrderAgentId = ref<string | null>(null)
+const dragOverOrderAgentId = ref<string | null>(null)
+const savingRoundtableOrder = ref(false)
+const roundtableStatus = ref<{
+  phase: 'idle' | 'evaluating' | 'fallback'
+  count: number
+  fallbackAgentId: string
+}>({
+  phase: 'idle',
+  count: 0,
+  fallbackAgentId: '',
+})
+
+const orderedWorkspaceAgents = computed<WorkspaceAgentItem[]>(() => {
+  if (agents.value.length <= 1) return agents.value
+  const rank = new Map<string, number>()
+  roundtableOrder.value.forEach((id, idx) => rank.set(id, idx))
+  // 未出现在已存顺位中的新加入工蜂保持排在最后
+  return [...agents.value].sort((a, b) => {
+    const ra = rank.has(a.id) ? rank.get(a.id)! : Number.MAX_SAFE_INTEGER
+    const rb = rank.has(b.id) ? rank.get(b.id)! : Number.MAX_SAFE_INTEGER
+    return ra - rb
+  })
+})
 
 const workspaceTopology = computed(() => computeWorkspaceTopology(agents.value, corridors.value))
 const seatedRoundtableAgents = computed(() =>
-  agents.value.filter((a) => workspaceTopology.value.blackboardAgentIds.has(a.id)),
+  orderedWorkspaceAgents.value.filter((a) => workspaceTopology.value.blackboardAgentIds.has(a.id)),
 )
+const firstOnlineSeatedAgentId = computed<string>(() => {
+  const first = seatedRoundtableAgents.value.find(
+    (a) => a.device_online !== false && a.runtime_state !== 'offline',
+  )
+  return first?.id || ''
+})
 const isolatedFocusAgents = computed(() =>
-  agents.value.filter((a) => workspaceTopology.value.isolatedAgentIds.has(a.id)),
+  orderedWorkspaceAgents.value.filter((a) => workspaceTopology.value.isolatedAgentIds.has(a.id)),
 )
 const selectedAgentInRoundtable = computed(() =>
   selectedAgent.value ? workspaceTopology.value.blackboardAgentIds.has(selectedAgent.value.id) : false,
@@ -654,9 +689,72 @@ const defaultObjectiveLeadWorker = computed<WorkspaceAgentItem | null>(() => {
       ? onlineSeated
       : seatedRoundtableAgents.value.length > 0
         ? seatedRoundtableAgents.value
-        : agents.value
-  return pool.find((a) => a.is_coordinator) || pool[0] || null
+        : orderedWorkspaceAgents.value
+  return pool[0] || null
 })
+
+async function persistRoundtableOrder(nextIds: string[]) {
+  const prevIds = [...roundtableOrder.value]
+  roundtableOrder.value = nextIds
+  savingRoundtableOrder.value = true
+  composerError.value = ''
+  try {
+    const { data } = await api.put(`/workspaces/${workspaceId.value}/roundtable-order`, {
+      agent_ids: nextIds,
+    })
+    if (Array.isArray(data?.roundtable_order)) {
+      roundtableOrder.value = data.roundtable_order
+    }
+  } catch (err: unknown) {
+    roundtableOrder.value = prevIds
+    composerError.value = extractApiError(err, t('workspace.updateRoundtableOrderFailed'))
+  } finally {
+    savingRoundtableOrder.value = false
+  }
+}
+
+async function moveRoundtableAgent(agentId: string, delta: -1 | 1) {
+  const list = orderedWorkspaceAgents.value.map((a) => a.id)
+  const idx = list.indexOf(agentId)
+  const targetIdx = idx + delta
+  if (idx < 0 || targetIdx < 0 || targetIdx >= list.length) return
+  const swapped = [...list]
+  const [picked] = swapped.splice(idx, 1)
+  if (!picked) return
+  swapped.splice(targetIdx, 0, picked)
+  await persistRoundtableOrder(swapped)
+}
+
+function onOrderRowDragStart(e: DragEvent, agentId: string) {
+  draggingOrderAgentId.value = agentId
+  if (e.dataTransfer) {
+    e.dataTransfer.effectAllowed = 'move'
+    e.dataTransfer.setData('text/plain', agentId)
+  }
+}
+
+function onOrderRowDragEnd() {
+  draggingOrderAgentId.value = null
+  dragOverOrderAgentId.value = null
+}
+
+async function onOrderRowDrop(e: DragEvent, targetAgentId: string) {
+  e.preventDefault()
+  const srcId = draggingOrderAgentId.value || e.dataTransfer?.getData('text/plain') || ''
+  draggingOrderAgentId.value = null
+  dragOverOrderAgentId.value = null
+  if (!srcId || srcId === targetAgentId) return
+
+  const list = orderedWorkspaceAgents.value.map((a) => a.id)
+  const fromIdx = list.indexOf(srcId)
+  const toIdx = list.indexOf(targetAgentId)
+  if (fromIdx < 0 || toIdx < 0) return
+  const next = [...list]
+  const [moved] = next.splice(fromIdx, 1)
+  if (!moved) return
+  next.splice(toIdx, 0, moved)
+  await persistRoundtableOrder(next)
+}
 
 const composerSkillWorker = computed<WorkspaceAgentItem | null>(() => {
   return composerTargetedAgents.value[0] || selectedAgent.value || defaultObjectiveLeadWorker.value
@@ -1368,6 +1466,10 @@ async function loadWorkspace() {
   ])
   workspaceName.value = wsResp.data.name
   agents.value = wsResp.data.agents || []
+  roundtableOrder.value =
+    wsResp.data.roundtable_order ||
+    wsResp.data.layout_config?.roundtable_order ||
+    (wsResp.data.agents || []).map((a: WorkspaceAgentItem) => a.id)
   corridors.value = wsResp.data.corridors || wsResp.data.layout_config?.corridors || []
   trunkQueueCounts.value = wsResp.data.trunk_queue_counts || {}
   messages.value = msgResp.data.items || []
@@ -1423,6 +1525,9 @@ async function connectSse() {
     if (item.sender_id && streamingBuffers.value[item.sender_id]) {
       delete streamingBuffers.value[item.sender_id]
     }
+    if (item.sender_type === 'agent') {
+      roundtableStatus.value = { phase: 'idle', count: 0, fallbackAgentId: '' }
+    }
     if (item.sender_type === 'agent' && item.sender_id && item.content) {
       for (const peer of agents.value) {
         if (peer.id === item.sender_id) continue
@@ -1456,7 +1561,15 @@ async function connectSse() {
 
     target.runtime_state = d.state
     target.last_error = d.error || ''
-    if (d.state === 'idle' || d.state === 'error') {
+    if (d.state === 'thinking' && d.execution_mode === 'trunk' && !streamingBuffers.value[d.agent_id]) {
+      streamingBuffers.value[d.agent_id] = {
+        text: '',
+        thoughts: '',
+        tools: [],
+        executionMode: 'trunk',
+      }
+      scrollChatToBottom()
+    } else if (d.state === 'idle' || d.state === 'error') {
       delete streamingBuffers.value[d.agent_id]
       scheduleDelegationSweep()
       if (selectedAgent.value?.id === d.agent_id) {
@@ -1541,6 +1654,43 @@ async function connectSse() {
   eventSource.addEventListener('corridor.updated', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
     corridors.value = parsed.data?.corridors || []
+  })
+  eventSource.addEventListener('roundtable.order_updated', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    if (Array.isArray(parsed.data?.roundtable_order)) {
+      roundtableOrder.value = parsed.data.roundtable_order
+    }
+  })
+  eventSource.addEventListener('roundtable.status', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    const d = parsed.data || {}
+    const phase = String(d.phase || 'idle')
+    if (phase === 'evaluating') {
+      roundtableStatus.value = {
+        phase: 'evaluating',
+        count: Number(d.count || 0),
+        fallbackAgentId: '',
+      }
+      scrollChatToBottom()
+    } else if (phase === 'fallback') {
+      const fbId = String(d.agent_id || '')
+      roundtableStatus.value = {
+        phase: 'fallback',
+        count: 1,
+        fallbackAgentId: fbId,
+      }
+      if (fbId && !streamingBuffers.value[fbId]) {
+        streamingBuffers.value[fbId] = {
+          text: '',
+          thoughts: '',
+          tools: [],
+          executionMode: 'shadow_fork',
+        }
+      }
+      scrollChatToBottom()
+    } else {
+      roundtableStatus.value = { phase: 'idle', count: 0, fallbackAgentId: '' }
+    }
   })
 }
 
@@ -3073,25 +3223,120 @@ onUnmounted(() => {
 
       <!-- RIGHT DEDICATED GROUP CHAT PANEL -->
       <section
-        class="w-80 md:w-[360px] lg:w-[420px] xl:w-[480px] shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/85"
+        class="w-80 md:w-[360px] lg:w-[420px] xl:w-[480px] shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/85 relative"
       >
-        <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-950">
+        <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-950 relative">
           <div class="flex items-center gap-2">
             <MessageSquare class="w-3.5 h-3.5 text-amber-400" />
             <span class="text-xs font-semibold text-zinc-100">{{ t('workspace.chatTitle') }}</span>
             <span class="text-[10px] font-mono text-zinc-500">{{ messages.length }}</span>
           </div>
           <div v-if="agents.length > 0" class="flex items-center gap-1.5 text-[10px] font-mono">
-            <span
-              class="px-1.5 py-0.5 rounded border"
+            <button
+              type="button"
+              :aria-label="t('workspace.roundtableOrderTitle')"
+              class="px-2 py-0.5 rounded border inline-flex items-center gap-1.5 transition-colors cursor-pointer focus:outline-none"
               :class="
-                seatedRoundtableAgents.length > 0
-                  ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
-                  : 'border-zinc-800 bg-zinc-900 text-zinc-500'
+                roundtableOrderOpen
+                  ? 'border-amber-500/60 bg-amber-500/20 text-amber-200'
+                  : seatedRoundtableAgents.length > 0
+                    ? 'border-amber-500/35 bg-amber-500/10 text-amber-300 hover:border-amber-500/55 hover:bg-amber-500/15'
+                    : 'border-zinc-800 bg-zinc-900 text-zinc-500 hover:border-zinc-700 hover:text-zinc-300'
               "
+              @click="roundtableOrderOpen = !roundtableOrderOpen"
             >
-              {{ t('workspace.roundtableSeatedBadge', { seated: seatedRoundtableAgents.length, total: agents.length }) }}
-            </span>
+              <SlidersHorizontal class="w-3 h-3 shrink-0" />
+              <span>{{ t('workspace.roundtableSeatedBadge', { seated: seatedRoundtableAgents.length, total: agents.length }) }}</span>
+            </button>
+          </div>
+
+          <!-- Per-Group-Chat Roundtable Responder Order Popover -->
+          <div
+            v-if="roundtableOrderOpen && agents.length > 0"
+            class="absolute right-3 top-10 mt-1 z-40 w-72 rounded-[5px] border border-zinc-800 bg-[#0c0c0f] shadow-[0_20px_50px_rgba(0,0,0,0.85)] overflow-hidden text-xs"
+          >
+            <div class="h-px w-full bg-gradient-to-r from-amber-400/75 via-amber-500/20 to-transparent" />
+            <div class="px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/75 flex items-center justify-between gap-2">
+              <span class="font-semibold text-zinc-100 inline-flex items-center gap-1.5">
+                <SlidersHorizontal class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>{{ t('workspace.roundtableOrderTitle') }}</span>
+              </span>
+              <button
+                type="button"
+                :aria-label="t('common.close')"
+                class="p-0.5 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer focus:outline-none"
+                @click="roundtableOrderOpen = false"
+              >
+                <X class="w-3.5 h-3.5" />
+              </button>
+            </div>
+
+            <div class="divide-y divide-zinc-800/60 max-h-64 overflow-y-auto">
+              <div
+                v-for="(ag, idx) in orderedWorkspaceAgents"
+                :key="ag.id"
+                draggable="true"
+                class="group/ord px-2.5 py-2 flex items-center justify-between gap-2 transition-colors cursor-grab active:cursor-grabbing"
+                :class="[
+                  draggingOrderAgentId === ag.id ? 'opacity-45' : '',
+                  dragOverOrderAgentId === ag.id ? 'bg-amber-500/10' : 'hover:bg-zinc-900/80',
+                ]"
+                @dragstart="onOrderRowDragStart($event, ag.id)"
+                @dragend="onOrderRowDragEnd"
+                @dragover.prevent="dragOverOrderAgentId = ag.id"
+                @dragleave="dragOverOrderAgentId === ag.id ? (dragOverOrderAgentId = null) : undefined"
+                @drop="onOrderRowDrop($event, ag.id)"
+              >
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <GripVertical class="w-3.5 h-3.5 text-zinc-600 group-hover/ord:text-zinc-400 shrink-0" />
+                  <span
+                    class="w-4 h-4 rounded-[3px] border font-mono text-[10px] inline-flex items-center justify-center shrink-0 tabular-nums"
+                    :class="
+                      ag.id === firstOnlineSeatedAgentId
+                        ? 'border-amber-500/45 bg-amber-500/15 text-amber-300 font-semibold'
+                        : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                    "
+                  >
+                    {{ idx + 1 }}
+                  </span>
+                  <ProviderGlyph :provider-id="ag.provider_id" class="w-3.5 h-3.5 shrink-0" />
+                  <span class="text-zinc-200 truncate font-medium">{{ ag.display_name || ag.slug }}</span>
+                  <span
+                    v-if="ag.id === firstOnlineSeatedAgentId"
+                    class="px-1.5 py-0.5 rounded-[3px] border border-amber-500/40 bg-amber-500/15 text-[10px] leading-none text-amber-300 shrink-0"
+                  >
+                    {{ t('workspace.roundtableFirstResponder') }}
+                  </span>
+                  <span
+                    v-else-if="!workspaceTopology.blackboardAgentIds.has(ag.id)"
+                    class="px-1.5 py-0.5 rounded-[3px] border border-zinc-800 bg-zinc-950 text-[10px] leading-none text-zinc-500 shrink-0"
+                  >
+                    {{ t('workspace.isolatedFocus') }}
+                  </span>
+                </div>
+
+                <div class="flex items-center gap-0.5 shrink-0">
+                  <button
+                    type="button"
+                    :aria-label="t('workspace.roundtableMoveUp')"
+                    :disabled="idx === 0 || savingRoundtableOrder"
+                    class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 disabled:opacity-25 disabled:pointer-events-none cursor-pointer focus:outline-none"
+                    @click.stop="moveRoundtableAgent(ag.id, -1)"
+                  >
+                    <ArrowUp class="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    :aria-label="t('workspace.roundtableMoveDown')"
+                    :disabled="idx === orderedWorkspaceAgents.length - 1 || savingRoundtableOrder"
+                    class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 disabled:opacity-25 disabled:pointer-events-none cursor-pointer focus:outline-none"
+                    @click.stop="moveRoundtableAgent(ag.id, 1)"
+                  >
+                    <ArrowDown class="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -3503,10 +3748,33 @@ onUnmounted(() => {
                 <span v-if="tc.detail" class="text-zinc-400 truncate">{{ tc.detail }}</span>
               </span>
             </div>
+            <div
+              v-if="!buf.text && !buf.thoughts && !buf.tools?.length"
+              class="text-xs text-zinc-400 animate-pulse"
+            >
+              {{ t('workspace.stateThinking') }}...
+            </div>
             <div v-if="buf.thoughts" class="whitespace-pre-wrap text-xs text-zinc-400 font-mono">
               {{ buf.thoughts }}
             </div>
             <ChatMarkdown v-if="buf.text" :content="buf.text" />
+          </div>
+
+          <!--圆桌阶段 1 并发自筛评估微提示（有吐字流或整轮结束即自动消失）-->
+          <div
+            v-if="roundtableStatus.phase === 'evaluating' && Object.keys(streamingBuffers).length === 0"
+            class="rounded-md border border-zinc-800/90 bg-zinc-900/50 px-3 py-2 text-xs text-zinc-400 flex items-center justify-between gap-2"
+          >
+            <span class="inline-flex items-center gap-2">
+              <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+              <span>{{ t('workspace.roundtableEvaluating') }}</span>
+            </span>
+            <span
+              v-if="roundtableStatus.count > 0"
+              class="px-1.5 py-0.5 rounded-[3px] border border-zinc-800 bg-zinc-950 font-mono text-[10px] text-amber-300 tabular-nums"
+            >
+              {{ roundtableStatus.count }}
+            </span>
           </div>
         </div>
 
@@ -3741,10 +4009,10 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <div v-if="agents.length" class="flex items-center justify-between gap-2 flex-wrap">
+          <div v-if="orderedWorkspaceAgents.length" class="flex items-center justify-between gap-2 flex-wrap">
             <div class="flex flex-wrap items-center gap-1">
               <button
-                v-for="a in agents"
+                v-for="a in orderedWorkspaceAgents"
                 :key="a.id"
                 type="button"
                 class="text-[11px] px-2 py-0.5 rounded border transition-colors cursor-pointer"

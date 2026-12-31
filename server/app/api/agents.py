@@ -16,6 +16,7 @@ from app.models.collaboration import WorkspaceMessage
 from app.models.workspace import Workspace
 from app.services.orchestrator import orchestrator
 from app.services.session_watch_service import sync_device_watched_sessions
+from app.services.topology_service import resolve_roundtable_order
 
 router = APIRouter(tags=["agents"])
 
@@ -101,6 +102,16 @@ async def create_agent(
 
     ext_sid = (payload.external_session_id or "").strip() or None
     latest_msg_id = await _latest_workspace_message_id(db, workspace_id)
+    prior_agents = list(
+        (
+            await db.execute(
+                select(AgentProfile).where(
+                    AgentProfile.workspace_id == workspace_id,
+                    AgentProfile.deleted_at.is_(None),
+                )
+            )
+        ).scalars().all()
+    )
 
     agent = AgentProfile(
         workspace_id=workspace_id,
@@ -135,8 +146,12 @@ async def create_agent(
             )
         )
 
-    # 若该六边形原本放置了过道节点，派驻工蜂时自动替换为工蜂工位
+    # 若该六边形原本放置了过道节点，派驻工蜂时自动替换为工蜂工位；新加入工蜂默认排在圆桌顺位最后
     cfg = dict(ws.layout_config or {})
+    prior_order = resolve_roundtable_order(cfg, prior_agents)
+    next_order = [*prior_order, agent.id]
+    cfg["roundtable_order"] = next_order
+
     old_corridors = [dict(c) for c in (cfg.get("corridors") or []) if isinstance(c, dict)]
     remaining_corridors = [
         c
@@ -146,10 +161,15 @@ async def create_agent(
     corridors_changed = len(remaining_corridors) != len(old_corridors)
     if corridors_changed:
         cfg["corridors"] = remaining_corridors
-        ws.layout_config = cfg
+    ws.layout_config = cfg
 
     await db.commit()
     await db.refresh(agent)
+    await event_bus.publish(
+        "roundtable.order_updated",
+        {"roundtable_order": next_order},
+        workspace_id=workspace_id,
+    )
     if corridors_changed:
         await event_bus.publish("corridor.updated", {"corridors": remaining_corridors}, workspace_id=workspace_id)
     await sync_device_watched_sessions(db, agent.device_id)
@@ -315,7 +335,22 @@ async def delete_agent(
     device_id = agent.device_id
     ws_id = agent.workspace_id
     agent.deleted_at = utc_now()
+    ws = (
+        await db.execute(select(Workspace).where(Workspace.id == ws_id, Workspace.deleted_at.is_(None)))
+    ).scalar_one_or_none()
+    next_order: list[str] | None = None
+    if ws and isinstance(ws.layout_config, dict) and isinstance(ws.layout_config.get("roundtable_order"), list):
+        cfg = dict(ws.layout_config)
+        next_order = [str(aid) for aid in cfg["roundtable_order"] if str(aid) != agent.id]
+        cfg["roundtable_order"] = next_order
+        ws.layout_config = cfg
     await db.commit()
+    if next_order is not None:
+        await event_bus.publish(
+            "roundtable.order_updated",
+            {"roundtable_order": next_order},
+            workspace_id=ws_id,
+        )
     await sync_device_watched_sessions(db, device_id)
     await orchestrator.push_workspace_corridor_contexts(db, ws_id)
     return {"ok": True}

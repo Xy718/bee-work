@@ -21,7 +21,11 @@ from app.models.collaboration import Blackboard, WorkspaceMessage
 from app.models.device import BridgeDevice
 from app.models.workspace import Workspace, WorkspaceTemplate
 from app.services.orchestrator import orchestrator
-from app.services.topology_service import build_workspace_topology
+from app.services.topology_service import (
+    build_workspace_topology,
+    order_agents_by_roundtable,
+    resolve_roundtable_order,
+)
 
 router = APIRouter(tags=["workspaces"])
 
@@ -162,6 +166,8 @@ async def create_workspace_from_template(
         db.add(ag)
         created_agents.append(ag)
 
+    await db.flush()
+    ws.layout_config = {"roundtable_order": [a.id for a in created_agents]}
     await db.commit()
     await db.refresh(ws)
     return _serialize_workspace(ws, created_agents)
@@ -214,6 +220,10 @@ class UpdateCorridorRequest(BaseModel):
     hex_r: int | None = Field(default=None, ge=-12, le=12)
 
 
+class UpdateRoundtableOrderRequest(BaseModel):
+    agent_ids: list[str] = Field(default_factory=list, max_length=128)
+
+
 def _serialize_agent(a: AgentProfile) -> dict:
     device_online = bool(a.device_id and bridge_hub.is_online(a.device_id))
     return {
@@ -254,10 +264,13 @@ def _serialize_workspace(ws: Workspace, agents: list[AgentProfile] | None = None
         "created_at": ws.created_at.isoformat() if ws.created_at else None,
     }
     if agents is not None:
-        data["agents"] = [_serialize_agent(a) for a in agents]
-        topology = build_workspace_topology(agents, corridors)
+        ordered_agents = order_agents_by_roundtable(cfg, agents)
+        roundtable_order = [a.id for a in ordered_agents]
+        data["roundtable_order"] = roundtable_order
+        data["agents"] = [_serialize_agent(a) for a in ordered_agents]
+        topology = build_workspace_topology(ordered_agents, corridors)
         data["topology"] = topology.to_dict()
-        data["trunk_queue_counts"] = orchestrator.get_trunk_queue_counts([a.id for a in agents])
+        data["trunk_queue_counts"] = orchestrator.get_trunk_queue_counts([a.id for a in ordered_agents])
     return data
 
 
@@ -580,6 +593,41 @@ async def commit_workspace_roundtable(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     return {"ok": True, "id": msg.id, "mentions": msg.mentions, "meta": msg.meta or {}}
+
+
+@router.put("/workspaces/{workspace_id}/roundtable-order")
+async def update_workspace_roundtable_order(
+    workspace_id: str,
+    payload: UpdateRoundtableOrderRequest,
+    _ctx: AuthContext = Depends(require_auth),
+    db: AsyncSession = Depends(get_db),
+):
+    ws, agents = await _load_workspace_and_agents(db, workspace_id)
+    cfg = dict(ws.layout_config or {})
+    baseline = resolve_roundtable_order(cfg, agents)
+    valid_set = set(baseline)
+
+    next_order: list[str] = []
+    seen: set[str] = set()
+    for raw_id in payload.agent_ids:
+        aid = str(raw_id or "").strip()
+        if aid in valid_set and aid not in seen:
+            seen.add(aid)
+            next_order.append(aid)
+    for aid in baseline:
+        if aid not in seen:
+            seen.add(aid)
+            next_order.append(aid)
+
+    cfg["roundtable_order"] = next_order
+    ws.layout_config = cfg
+    await db.commit()
+    await event_bus.publish(
+        "roundtable.order_updated",
+        {"roundtable_order": next_order},
+        workspace_id=workspace_id,
+    )
+    return {"ok": True, "roundtable_order": next_order}
 
 
 @router.get("/workspaces/{workspace_id}/events")

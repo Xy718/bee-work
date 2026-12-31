@@ -174,3 +174,52 @@ def build_workspace_topology(
     corridors: list[dict[str, Any]] | None = None,
 ) -> WorkspaceTopology:
     return WorkspaceTopology(agents=agents, corridors=corridors)
+
+
+def resolve_roundtable_order(
+    layout_config: dict[str, Any] | None,
+    agents: list[AgentProfile],
+) -> list[str]:
+    """解析群聊圆桌应答顺位：保留已配置顺位，未配置或新加入的工蜂严格按创建时间追加在队尾。"""
+    if not agents:
+        return []
+    cfg = layout_config if isinstance(layout_config, dict) else {}
+    raw_saved = cfg.get("roundtable_order")
+    has_saved = isinstance(raw_saved, list) and len(raw_saved) > 0
+
+    valid_ids = {a.id for a in agents}
+    ordered: list[str] = []
+    seen: set[str] = set()
+    if has_saved:
+        for item in raw_saved:
+            aid = str(item or "").strip()
+            if aid in valid_ids and aid not in seen:
+                seen.add(aid)
+                ordered.append(aid)
+
+    remaining = [a for a in agents if a.id not in seen]
+    if has_saved:
+        # 已有顺位配置时，所有新加入工蜂严格按创建时间排在最后
+        remaining.sort(key=lambda a: (a.created_at.timestamp() if a.created_at else 0.0, a.id))
+    else:
+        # 历史未初始化过顺位的房间：同批次模板工蜂优先把统筹放首位，后续按创建时间排在后面
+        remaining.sort(
+            key=lambda a: (
+                0 if a.is_coordinator else 1,
+                a.created_at.timestamp() if a.created_at else 0.0,
+                a.id,
+            )
+        )
+
+    ordered.extend(a.id for a in remaining)
+    return ordered
+
+
+def order_agents_by_roundtable(
+    layout_config: dict[str, Any] | None,
+    agents: list[AgentProfile],
+) -> list[AgentProfile]:
+    """按群聊圆桌应答顺位返回排序后的工蜂列表。"""
+    order_ids = resolve_roundtable_order(layout_config, agents)
+    rank = {aid: idx for idx, aid in enumerate(order_ids)}
+    return sorted(agents, key=lambda a: rank.get(a.id, len(order_ids)))
