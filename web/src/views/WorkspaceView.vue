@@ -24,6 +24,7 @@ import {
   GitBranch,
   GripVertical,
   Hexagon,
+  ListTodo,
   Loader2,
   MessageSquare,
   Minus,
@@ -36,7 +37,6 @@ import {
   RefreshCw,
   RotateCcw,
   Route,
-  Send,
   Shield,
   SlidersHorizontal,
   Square,
@@ -401,11 +401,14 @@ const selectedAgentDevice = computed(() => {
   return devices.value.find((d) => d.id === selectedAgent.value?.device_id) ?? null
 })
 
-// On-demand dialogs & worker-bound file drawer (zero permanent left sidebar)
+const hasMultipleWorkspaceDevices = computed(
+  () => new Set(agents.value.map((a) => a.device_id).filter(Boolean)).size > 1,
+)
+
+// On-demand dialogs (zero permanent left sidebar)
 const blackboardDialogOpen = ref(false)
 const officeRulesDialogOpen = ref(false)
 const scheduleDialogOpen = ref(false)
-const fileDrawerOpen = ref(false)
 
 // Blackboard state (Office Rules + version snapshots) & Multi-Objective Progress
 const blackboardState = ref<BlackboardFullState>({
@@ -523,11 +526,14 @@ const NOISE_ENTRY_NAMES = new Set([
 const browseDeviceId = ref('')
 const browseRootPath = ref('')
 const browsePath = ref('')
-const inspectorTab = ref<'activity' | 'files' | 'changes'>('activity')
-const drawerActivityScrollRef = ref<HTMLElement | null>(null)
-const directAgentInput = ref('')
-const sendingDirectAgent = ref(false)
-const directAgentError = ref('')
+const inspectorTab = ref<'tasks' | 'files' | 'changes'>('tasks')
+const drawerTaskError = ref('')
+const dispatchingDrawerTaskId = ref('')
+const updatingDrawerTaskId = ref('')
+const resolvingDrawerTaskId = ref('')
+const drawerBlockerDrafts = ref<Record<string, string>>({})
+const showCompletedDrawerTasks = ref(false)
+const loadingDrawerTasks = ref(false)
 const fileEntries = ref<FileEntry[]>([])
 const fileFilterQuery = ref('')
 const hideNoiseFiles = ref(true)
@@ -1055,12 +1061,6 @@ const spawnBanner = ref<{
 let spawnBannerTimer: ReturnType<typeof setTimeout> | null = null
 let spawnHighlightTimer: ReturnType<typeof setTimeout> | null = null
 
-const quickStarterPrompts = computed(() => [
-  t('workspace.starter1'),
-  t('workspace.starter2'),
-  t('workspace.starter3'),
-])
-
 function celebrateWorkerArrival(agent: WorkspaceAgentItem) {
   selectedAgentId.value = agent.id
   renamingSelected.value = false
@@ -1086,13 +1086,6 @@ function celebrateWorkerArrival(agent: WorkspaceAgentItem) {
     setTimeout(() => {
       hex3dRef.value?.triggerSpawnEffect(agent.id)
     }, 60)
-  })
-}
-
-async function sendQuickPromptToAgent(agent: WorkspaceAgentItem, promptText: string) {
-  const mentionTarget = agent.display_name || agent.slug
-  await api.post(`/workspaces/${workspaceId.value}/chat`, {
-    content: `@${mentionTarget} ${promptText}`,
   })
 }
 
@@ -2221,7 +2214,6 @@ function gitStatusBadgeClass(st: string): string {
 
 function syncWorkerFileContext(agent: WorkspaceAgentItem | null) {
   if (!agent || !agent.device_id || !agent.working_dir) {
-    fileDrawerOpen.value = false
     return
   }
   browseDeviceId.value = agent.device_id
@@ -2237,60 +2229,125 @@ function syncWorkerFileContext(agent: WorkspaceAgentItem | null) {
   loadWorkerGitStatus(agent)
 }
 
-const selectedAgentMessages = computed<ChatMessage[]>(() => {
+const objectiveById = computed(() => {
+  const map = new Map<string, BlackboardObjectiveItem>()
+  for (const obj of objectives.value) {
+    map.set(obj.id, obj)
+  }
+  return map
+})
+
+function getDrawerObjectiveTitle(objectiveId: string | null | undefined): string {
+  if (!objectiveId) return ''
+  return objectiveById.value.get(objectiveId)?.title || ''
+}
+
+const selectedAgentPendingProposals = computed<ChatMessage[]>(() => {
   const ag = selectedAgent.value
   if (!ag) return []
-  const slugL = (ag.slug || '').trim().toLowerCase()
-  const nameL = (ag.display_name || '').trim().toLowerCase()
-  const causedIds = new Set<string>()
-  for (const m of messages.value) {
-    if (m.sender_id === ag.id && m.causation_id) {
-      causedIds.add(m.causation_id)
-    }
-  }
   return messages.value.filter((m) => {
-    if (m.sender_id === ag.id) return true
-    if (causedIds.has(m.id)) return true
     const prop = m.meta?.card_type === 'task_proposal' ? m.meta.proposal : undefined
-    if (
-      prop &&
-      (prop.assignee_agent_id === ag.id ||
-        prop.proposer_agent_id === ag.id ||
-        prop.confirm_agent_id === ag.id)
-    ) {
-      return true
-    }
-    if (m.sender_type === 'human' || m.sender_type === 'user') {
-      const low = (m.content || '').toLowerCase()
-      const mentionHit = (m.mentions || []).some((s) => s.toLowerCase() === slugL)
-      const slugAtHit = Boolean(slugL && low.includes(`@${slugL}`))
-      const nameAtHit = Boolean(nameL && low.includes(`@${nameL}`))
-      if (mentionHit || slugAtHit || nameAtHit) return true
-    }
-    return false
+    if (!prop || prop.state !== 'pending') return false
+    return (
+      prop.assignee_agent_id === ag.id ||
+      prop.proposer_agent_id === ag.id ||
+      prop.confirm_agent_id === ag.id
+    )
   })
 })
 
-const selectedAgentStreamBuf = computed<StreamingBufferEntry | null>(() => {
+function taskStatusUrgencyRank(status: string): number {
+  if (status === 'blocked') return 0
+  if (status === 'in_progress') return 1
+  return 2
+}
+
+const selectedAgentActiveTasks = computed<BlackboardTaskItem[]>(() => {
   const ag = selectedAgent.value
-  if (!ag) return null
-  return streamingBuffers.value[ag.id] || null
+  if (!ag) return []
+  return tasks.value
+    .filter((tk) => tk.assignee_agent_id === ag.id && tk.status !== 'done')
+    .sort((a, b) => taskStatusUrgencyRank(a.status) - taskStatusUrgencyRank(b.status))
 })
 
-function scrollDrawerActivityToBottom() {
-  nextTick(() => {
-    const el = drawerActivityScrollRef.value
-    if (el) {
-      el.scrollTop = el.scrollHeight
-    }
-  })
+const selectedAgentDoneTasks = computed<BlackboardTaskItem[]>(() => {
+  const ag = selectedAgent.value
+  if (!ag) return []
+  return [...tasks.value.filter((tk) => tk.assignee_agent_id === ag.id && tk.status === 'done')].reverse()
+})
+
+const selectedAgentBlockedTaskCount = computed(
+  () => selectedAgentActiveTasks.value.filter((tk) => tk.status === 'blocked').length,
+)
+
+const selectedAgentOpenTaskCount = computed(
+  () => selectedAgentPendingProposals.value.length + selectedAgentActiveTasks.value.length,
+)
+
+async function dispatchDrawerTask(card: BlackboardTaskItem) {
+  if (dispatchingDrawerTaskId.value) return
+  dispatchingDrawerTaskId.value = card.id
+  drawerTaskError.value = ''
+  try {
+    await api.post(`/workspaces/${workspaceId.value}/tasks/${card.id}/dispatch`)
+    await Promise.all([reloadTasks(), reloadObjectives()])
+  } catch (err: unknown) {
+    drawerTaskError.value = extractApiError(err, t('workspace.dispatchTaskFailed'))
+  } finally {
+    dispatchingDrawerTaskId.value = ''
+  }
 }
 
-function toggleWorkerFiles(preferredTab: 'files' | 'changes' = 'files') {
-  switchInspectorTab(preferredTab)
+async function updateDrawerTaskStatus(card: BlackboardTaskItem, nextStatus: 'todo' | 'in_progress' | 'done') {
+  if (updatingDrawerTaskId.value) return
+  updatingDrawerTaskId.value = card.id
+  drawerTaskError.value = ''
+  try {
+    await api.patch(`/workspaces/${workspaceId.value}/tasks/${card.id}`, { status: nextStatus })
+    await Promise.all([reloadTasks(), reloadObjectives()])
+  } catch (err: unknown) {
+    drawerTaskError.value = extractApiError(err, t('workspace.updateTaskFailed'))
+  } finally {
+    updatingDrawerTaskId.value = ''
+  }
 }
 
-function switchInspectorTab(tab: 'activity' | 'files' | 'changes') {
+async function removeDrawerTask(taskId: string) {
+  if (updatingDrawerTaskId.value) return
+  updatingDrawerTaskId.value = taskId
+  drawerTaskError.value = ''
+  try {
+    await api.delete(`/workspaces/${workspaceId.value}/tasks/${taskId}`)
+    await Promise.all([reloadTasks(), reloadObjectives()])
+  } catch (err: unknown) {
+    drawerTaskError.value = extractApiError(err, t('workspace.deleteTaskFailed'))
+  } finally {
+    updatingDrawerTaskId.value = ''
+  }
+}
+
+async function resolveDrawerTaskBlocker(card: BlackboardTaskItem) {
+  const ruling = (drawerBlockerDrafts.value[card.id] || '').trim()
+  if (!ruling || resolvingDrawerTaskId.value) return
+  resolvingDrawerTaskId.value = card.id
+  drawerTaskError.value = ''
+  try {
+    await api.post(`/workspaces/${workspaceId.value}/tasks/${card.id}/resolve-blocker`, {
+      resolution: ruling,
+      dispatch: Boolean(card.assignee_agent_id),
+    })
+    const nextDrafts = { ...drawerBlockerDrafts.value }
+    delete nextDrafts[card.id]
+    drawerBlockerDrafts.value = nextDrafts
+    await Promise.all([reloadTasks(), reloadObjectives()])
+  } catch (err: unknown) {
+    drawerTaskError.value = extractApiError(err, t('common.requestFailed'))
+  } finally {
+    resolvingDrawerTaskId.value = ''
+  }
+}
+
+function switchInspectorTab(tab: 'tasks' | 'files' | 'changes') {
   inspectorTab.value = tab
   const ag = selectedAgent.value
   if (!ag) return
@@ -2304,19 +2361,21 @@ function switchInspectorTab(tab: 'activity' | 'files' | 'changes') {
         loadFiles()
       }
     }
-  } else {
-    scrollDrawerActivityToBottom()
   }
 }
 
-function refreshInspector() {
+async function refreshInspector() {
   if (inspectorTab.value === 'changes') {
-    loadWorkerGitStatus(selectedAgent.value)
+    await loadWorkerGitStatus(selectedAgent.value)
   } else if (inspectorTab.value === 'files') {
-    loadFiles()
-    loadWorkerGitStatus(selectedAgent.value)
+    await Promise.all([loadFiles(), loadWorkerGitStatus(selectedAgent.value)])
   } else {
-    loadWorkerGitStatus(selectedAgent.value)
+    loadingDrawerTasks.value = true
+    try {
+      await Promise.all([reloadTasks(), reloadObjectives(), loadWorkerGitStatus(selectedAgent.value)])
+    } finally {
+      loadingDrawerTasks.value = false
+    }
   }
 }
 
@@ -2324,32 +2383,18 @@ watch(
   () => selectedAgent.value?.id || null,
   (newId, oldId) => {
     if (!newId) {
-      fileDrawerOpen.value = false
       workerGitStatus.value = null
       gitDiffText.value = ''
-      directAgentInput.value = ''
-      directAgentError.value = ''
+      drawerTaskError.value = ''
       return
     }
     if (newId !== oldId) {
+      inspectorTab.value = 'tasks'
       selectedDiffFile.value = ''
       gitDiffText.value = ''
-      directAgentError.value = ''
+      drawerTaskError.value = ''
+      showCompletedDrawerTasks.value = false
       loadWorkerGitStatus(selectedAgent.value)
-      if (inspectorTab.value === 'files' && selectedAgent.value?.device_id && selectedAgent.value?.working_dir) {
-        syncWorkerFileContext(selectedAgent.value)
-      } else {
-        scrollDrawerActivityToBottom()
-      }
-    }
-  },
-)
-
-watch(
-  [() => selectedAgentMessages.value.length, () => selectedAgentStreamBuf.value?.text.length || 0],
-  () => {
-    if (inspectorTab.value === 'activity') {
-      scrollDrawerActivityToBottom()
     }
   },
 )
@@ -2365,38 +2410,6 @@ function mentionSelectedAgentInGroupChat() {
   nextTick(() => {
     composerTextareaRef.value?.focus()
   })
-}
-
-async function sendDirectToSelectedAgent() {
-  const ag = selectedAgent.value
-  const clean = directAgentInput.value.trim()
-  if (!ag || !clean || sendingDirectAgent.value) return
-  sendingDirectAgent.value = true
-  directAgentError.value = ''
-  const prev = directAgentInput.value
-  directAgentInput.value = ''
-
-  const leadAt = `@${ag.slug}`
-  const content = clean.toLowerCase().startsWith(leadAt.toLowerCase()) ? clean : `${leadAt} ${clean}`
-
-  startActiveRoundFromParticipants(
-    '',
-    [{ agent_id: ag.id, slug: ag.slug, display_name: ag.display_name, provider_id: ag.provider_id }],
-    true,
-  )
-  scrollDrawerActivityToBottom()
-  scrollChatToBottom()
-
-  try {
-    await api.post(`/workspaces/${workspaceId.value}/chat`, { content, mode: 'trunk' })
-  } catch (err: unknown) {
-    if (!directAgentInput.value) {
-      directAgentInput.value = prev
-    }
-    directAgentError.value = extractApiError(err, t('workspace.agentDirectSendFailed'))
-  } finally {
-    sendingDirectAgent.value = false
-  }
 }
 
 function insertFileRefIntoChat(entryPath: string, isDir = false) {
@@ -4847,7 +4860,7 @@ onUnmounted(() => {
               </div>
             </div>
 
-            <!-- Row 2: Handle, Topology Badges, Session ID & Copy Resume Command -->
+            <!-- Row 2: Handle, Topology Badges & Compact Copy Resume Session Chip -->
             <div class="flex items-center justify-between gap-1.5 flex-wrap text-[11px] font-mono text-zinc-400">
               <div class="flex items-center gap-1.5 flex-wrap min-w-0">
                 <span class="text-zinc-400 shrink-0">@{{ selectedAgent.slug }}</span>
@@ -4873,27 +4886,27 @@ onUnmounted(() => {
                 >
                   {{ t('workspace.trunkQueuedShort', { count: selectedAgentQueueCount }) }}
                 </span>
-                <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 shrink-0">
-                  {{ selectedAgent.provider_id }}
-                </span>
-                <span v-if="selectedAgent.external_session_id" class="text-zinc-400 shrink-0">
-                  #{{ shortSessionId(selectedAgent.external_session_id, 6) }}
-                </span>
-                <span v-else class="font-sans text-[10.5px] text-zinc-500 shrink-0">
-                  {{ t('workspace.pendingActivation') }}
-                </span>
               </div>
 
               <button
                 v-if="selectedAgent.external_session_id"
                 type="button"
-                class="shrink-0 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors inline-flex items-center gap-1 font-sans text-[11px] cursor-pointer"
+                class="shrink-0 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors inline-flex items-center gap-1 text-[11px] cursor-pointer"
                 @click="copyResumeCommand"
               >
                 <Check v-if="copiedResumeId" class="w-3 h-3 text-emerald-400" />
                 <Copy v-else class="w-3 h-3" />
-                <span>{{ copiedResumeId ? t('common.copied') : t('workspace.resumeCmdShort') }}</span>
+                <span>
+                  {{
+                    copiedResumeId
+                      ? t('common.copied')
+                      : t('workspace.resumeSessionChip', { id: shortSessionId(selectedAgent.external_session_id, 6) })
+                  }}
+                </span>
               </button>
+              <span v-else class="font-sans text-[10.5px] text-zinc-500 shrink-0">
+                {{ t('workspace.pendingActivation') }}
+              </span>
             </div>
 
             <!-- Row 3: Permission Policy, Device/Working Dir, Git Branch & Station Actions -->
@@ -4987,7 +5000,9 @@ onUnmounted(() => {
                 @click="switchInspectorTab('files')"
               >
                 <Folder class="w-3 h-3 text-amber-400/85 shrink-0" />
-                <span v-if="selectedAgentDevice" class="text-zinc-500 shrink-0">{{ selectedAgentDevice.name }}:</span>
+                <span v-if="hasMultipleWorkspaceDevices && selectedAgentDevice" class="text-zinc-500 shrink-0">
+                  {{ selectedAgentDevice.name }}:
+                </span>
                 <span class="truncate">{{ formatCompactPath(selectedAgent.working_dir, 2) }}</span>
               </button>
               <div class="flex items-center gap-1 shrink-0">
@@ -5001,7 +5016,6 @@ onUnmounted(() => {
                   <Copy v-else class="w-3 h-3" />
                 </button>
                 <button
-                  v-if="inspectorTab !== 'activity'"
                   type="button"
                   :aria-label="t('workspace.refreshDir')"
                   class="p-0.5 rounded text-zinc-400 hover:text-amber-300 cursor-pointer"
@@ -5009,31 +5023,42 @@ onUnmounted(() => {
                 >
                   <RefreshCw
                     class="w-3 h-3"
-                    :class="{ 'animate-spin': loadingFiles || loadingGitStatus || loadingGitDiff }"
+                    :class="{ 'animate-spin': loadingDrawerTasks || loadingFiles || loadingGitStatus || loadingGitDiff }"
                   />
                 </button>
               </div>
             </div>
 
-            <!-- 3-Segment Sub-View Switcher: Activity | Files | Changes -->
+            <!-- 3-Segment Sub-View Switcher: Tasks (Default) | Files | Changes -->
             <div class="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
               <button
                 type="button"
                 class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                 :class="
-                  inspectorTab === 'activity'
+                  inspectorTab === 'tasks'
                     ? 'bg-zinc-800 text-amber-300'
                     : 'text-zinc-400 hover:text-zinc-200'
                 "
-                @click="switchInspectorTab('activity')"
+                @click="switchInspectorTab('tasks')"
               >
-                <MessageSquare class="w-3 h-3 shrink-0" />
-                <span>{{ t('workspace.agentDrawerActivityTab') }}</span>
+                <ListTodo class="w-3 h-3 shrink-0" />
+                <span>{{ t('workspace.agentDrawerTasksTab') }}</span>
                 <span
-                  v-if="selectedAgentMessages.length > 0"
-                  class="px-1 rounded font-mono text-[10px] bg-zinc-950/80 text-zinc-300 tabular-nums"
+                  v-if="selectedAgentOpenTaskCount > 0"
+                  class="px-1 rounded font-mono text-[10px] tabular-nums"
+                  :class="
+                    selectedAgentBlockedTaskCount > 0 || selectedAgentPendingProposals.length > 0
+                      ? 'bg-amber-500/20 text-amber-300'
+                      : 'bg-zinc-950/80 text-zinc-300'
+                  "
                 >
-                  {{ selectedAgentMessages.length }}
+                  {{ selectedAgentOpenTaskCount }}
+                </span>
+                <span
+                  v-else-if="selectedAgentDoneTasks.length > 0"
+                  class="px-1 rounded font-mono text-[10px] bg-emerald-500/12 text-emerald-400/90 tabular-nums"
+                >
+                  {{ selectedAgentDoneTasks.length }}
                 </span>
               </button>
 
@@ -5075,200 +5100,307 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <!-- SUB-VIEW 1: Selected Worker Conversation & Live Execution Activity -->
-          <div v-if="inspectorTab === 'activity'" class="flex-1 flex flex-col min-h-0">
+          <!-- SUB-VIEW 1 (DEFAULT): Selected Worker Assigned Tasks & Pending Proposals -->
+          <div v-if="inspectorTab === 'tasks'" class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2.5">
             <div
-              ref="drawerActivityScrollRef"
-              class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2.5"
+              v-if="drawerTaskError"
+              class="rounded border border-red-500/35 bg-red-950/30 px-2.5 py-1.5 text-[11px] text-red-300 flex items-center justify-between gap-2"
             >
-              <!-- Starter Prompts for Unactivated Station -->
-              <div
-                v-if="!selectedAgent.external_session_id && selectedAgent.runtime_state === 'idle'"
-                class="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 space-y-2"
+              <span class="truncate">{{ drawerTaskError }}</span>
+              <button type="button" class="text-red-300/80 hover:text-red-200 cursor-pointer" @click="drawerTaskError = ''">
+                <X class="w-3 h-3" />
+              </button>
+            </div>
+
+            <!-- Empty State: Zero Tasks Assigned to This Worker -->
+            <div
+              v-if="
+                selectedAgentPendingProposals.length === 0 &&
+                selectedAgentActiveTasks.length === 0 &&
+                selectedAgentDoneTasks.length === 0
+              "
+              class="py-12 flex flex-col items-center justify-center text-center space-y-2.5"
+            >
+              <ListTodo class="w-6 h-6 text-zinc-700" />
+              <div class="text-xs text-zinc-500">
+                {{ t('workspace.agentDrawerNoTasks') }}
+              </div>
+              <button
+                type="button"
+                class="px-2.5 py-1 rounded border border-zinc-800 bg-zinc-900 hover:border-amber-500/40 text-zinc-300 hover:text-amber-300 transition-colors inline-flex items-center gap-1.5 text-[11px] cursor-pointer"
+                @click="openBlackboardDialog"
               >
-                <div class="text-[11px] font-medium text-amber-300 flex items-center gap-1.5">
-                  <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5 shrink-0" />
-                  <span class="truncate">
-                    {{ t('workspace.pendingFirstPrompt', { name: selectedAgent.display_name || selectedAgent.slug }) }}
+                <Hexagon class="w-3 h-3 text-amber-400 shrink-0" />
+                <span>{{ t('workspace.viewOnBlackboardBtn') }}</span>
+              </button>
+            </div>
+
+            <!-- Pending Task Proposals Involving This Worker -->
+            <div
+              v-for="pm in selectedAgentPendingProposals"
+              :key="`drawer-prop-${pm.id}`"
+              class="rounded-md border border-amber-500/45 bg-zinc-900/75 p-2.5 space-y-2 text-xs"
+            >
+              <div class="flex items-center justify-between gap-2 flex-wrap">
+                <span class="inline-flex items-center gap-1.5 font-semibold text-zinc-100">
+                  <Target class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span>{{ t('workspace.taskProposalCardLabel') }}</span>
+                  <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 text-[10px] font-medium text-amber-300">
+                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                    <span>{{ t('workspace.taskStatePending') }}</span>
                   </span>
-                </div>
-                <div class="space-y-1.5">
-                  <button
-                    v-for="qPrompt in quickStarterPrompts"
-                    :key="qPrompt"
-                    type="button"
-                    class="w-full text-left px-2.5 py-1.5 rounded border border-zinc-800 bg-zinc-950/85 hover:border-amber-500/45 hover:text-amber-200 text-zinc-300 text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer"
-                    @click="sendQuickPromptToAgent(selectedAgent, qPrompt)"
-                  >
-                    <span class="truncate">{{ qPrompt }}</span>
-                    <Send class="w-3 h-3 text-amber-400 shrink-0" />
-                  </button>
-                </div>
+                </span>
+                <span class="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-400">
+                  <span>{{ pm.meta?.proposal?.proposer_name || pm.meta?.proposal?.proposer_slug }}</span>
+                  <ArrowRight class="w-3 h-3 text-zinc-600 shrink-0" />
+                  <span class="text-amber-200 font-sans font-medium">
+                    @{{ pm.meta?.proposal?.assignee_name || pm.meta?.proposal?.assignee_slug }}
+                  </span>
+                </span>
               </div>
 
+              <div class="font-medium text-zinc-100 leading-snug">
+                {{ pm.meta?.proposal?.title }}
+              </div>
               <div
-                v-if="selectedAgentMessages.length === 0 && !selectedAgentStreamBuf && selectedAgent.external_session_id"
-                class="py-10 text-center text-xs text-zinc-500"
+                v-if="pm.meta?.proposal?.summary"
+                class="text-[11px] text-zinc-400 leading-relaxed whitespace-pre-wrap"
               >
-                {{ t('workspace.agentDrawerNoActivity') }}
+                {{ pm.meta.proposal.summary }}
               </div>
 
-              <template v-for="m in selectedAgentMessages" :key="`drawer-${m.id}`">
-                <div
-                  v-if="m.meta?.card_type === 'task_proposal' && m.meta.proposal"
-                  class="rounded-lg border border-amber-500/35 bg-zinc-900/65 p-2.5 space-y-1.5 text-xs"
+              <div class="pt-1 border-t border-zinc-800/75 flex items-center justify-end gap-1.5">
+                <button
+                  type="button"
+                  :disabled="decidingProposalId === pm.id"
+                  class="h-6 px-2 rounded border border-zinc-800 bg-zinc-900 hover:border-zinc-700 hover:text-zinc-100 text-zinc-400 inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                  @click="toggleRejectProposalInput(pm.id)"
                 >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="inline-flex items-center gap-1.5 font-semibold text-zinc-100">
-                      <Target class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span>{{ m.meta.proposal.title }}</span>
-                    </span>
-                    <span class="px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 font-mono text-[10px] text-amber-300 shrink-0">
-                      {{ m.meta.proposal.state }}
-                    </span>
-                  </div>
-                  <div v-if="m.meta.proposal.summary" class="text-zinc-400 whitespace-pre-wrap leading-relaxed">
-                    {{ m.meta.proposal.summary }}
-                  </div>
-                </div>
-
-                <div
-                  v-else
-                  class="rounded-md border p-2.5 text-sm space-y-2"
-                  :class="
-                    m.sender_type === 'human' || m.sender_type === 'user'
-                      ? 'border-amber-500/25 bg-amber-500/5'
-                      : 'border-zinc-800/90 bg-zinc-900/65'
-                  "
+                  <X class="w-3 h-3" />
+                  <span>{{ t('workspace.taskRejectBtn') }}</span>
+                </button>
+                <button
+                  type="button"
+                  :disabled="decidingProposalId === pm.id"
+                  class="h-6 px-2 rounded bg-amber-500 hover:bg-amber-400 text-zinc-950 font-medium inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                  @click="decideTaskProposal(pm.id, 'approve')"
                 >
-                  <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
-                    <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                      <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
-                      <span
-                        v-if="m.meta?.source === 'terminal_sync'"
-                        class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0"
-                      >
-                        <Terminal class="w-2.5 h-2.5" />
-                        {{ t('workspace.terminalSync') }}
-                      </span>
-                      <span
-                        v-if="(m.meta?.usage?.cached_tokens || 0) > 0"
-                        class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0"
-                      >
-                        {{ t('workspace.badgeCacheHit') }}
-                      </span>
-                    </div>
-                    <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1 font-mono text-[11px] shrink-0">
-                      <ProviderGlyph :provider-id="m.meta.provider_id" class="w-3.5 h-3.5 shrink-0" />
-                      {{ m.meta.provider_id }}
-                    </span>
-                  </div>
+                  <Check class="w-3 h-3" />
+                  <span>{{ t('workspace.taskApproveBtn') }}</span>
+                </button>
+              </div>
 
-                  <div v-if="m.meta?.tool_calls?.length" class="flex flex-wrap gap-1">
-                    <span
-                      v-for="(tc, tIdx) in m.meta.tool_calls.slice(0, 12)"
-                      :key="tIdx"
-                      class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950/90 border border-zinc-800 text-[10.5px] font-mono text-zinc-300 max-w-full"
-                    >
-                      <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                      <span class="text-amber-300/95 shrink-0">{{ summarizeToolCall(tc).name }}</span>
-                      <span v-if="summarizeToolCall(tc).detail" class="text-zinc-500 truncate">
-                        {{ summarizeToolCall(tc).detail }}
-                      </span>
-                    </span>
-                  </div>
-
-                  <details
-                    v-if="m.meta?.thoughts"
-                    class="text-xs text-zinc-400 bg-zinc-950/70 rounded p-2 border border-zinc-800/70"
-                  >
-                    <summary class="cursor-pointer select-none">{{ t('workspace.thoughtProcess') }}</summary>
-                    <pre class="whitespace-pre-wrap mt-1.5 font-mono text-[11px]">{{ m.meta.thoughts }}</pre>
-                  </details>
-
-                  <ChatMarkdown :content="m.content" />
-                </div>
-              </template>
-
-              <!-- Selected Agent Live Streaming Output -->
-              <div
-                v-if="selectedAgentStreamBuf"
-                class="rounded-md border border-amber-500/35 p-2.5 text-sm space-y-2 bg-zinc-900/75"
-              >
-                <div class="flex items-center justify-between gap-2 text-xs text-zinc-400">
-                  <div class="flex items-center gap-1.5 min-w-0">
-                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-                    <span class="font-medium text-zinc-100 truncate">
-                      {{ selectedAgent.display_name || selectedAgent.slug }}
-                    </span>
-                    <span class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-300 shrink-0">
-                      {{ selectedAgentStreamBuf.text ? t('workspace.streamingReplyBadge') : t('workspace.roundStageThinking') }}
-                    </span>
-                  </div>
-                </div>
-
-                <div v-if="selectedAgentStreamBuf.tools?.length" class="flex flex-wrap gap-1">
-                  <span
-                    v-for="(tc, tIdx) in selectedAgentStreamBuf.tools"
-                    :key="tIdx"
-                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-[10.5px] font-mono text-amber-200 max-w-full"
-                  >
-                    <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                    <span class="shrink-0">{{ tc.name }}</span>
-                    <span v-if="tc.detail" class="text-zinc-400 truncate">{{ tc.detail }}</span>
-                  </span>
-                </div>
-
-                <div
-                  v-if="selectedAgentStreamBuf.thoughts && !selectedAgentStreamBuf.text"
-                  class="whitespace-pre-wrap text-xs text-zinc-400 font-mono bg-zinc-950/70 rounded p-2 border border-zinc-800/70 max-h-28 overflow-y-auto"
-                >
-                  {{ selectedAgentStreamBuf.thoughts }}
-                </div>
-
-                <ChatMarkdown
-                  v-if="selectedAgentStreamBuf.text"
-                  :content="selectedAgentStreamBuf.text"
-                  :streaming="true"
+              <div v-if="rejectingProposalId === pm.id" class="flex items-center gap-1.5">
+                <Input
+                  v-model="rejectReasonDraft"
+                  :placeholder="t('workspace.taskRejectReasonPlaceholder')"
+                  class="h-7 text-xs bg-zinc-950 border-zinc-800 flex-1"
+                  @keydown.enter.prevent="decideTaskProposal(pm.id, 'reject', rejectReasonDraft)"
+                  @keydown.esc.prevent="toggleRejectProposalInput(pm.id)"
                 />
+                <button
+                  type="button"
+                  :disabled="decidingProposalId === pm.id"
+                  class="h-7 px-2 rounded border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-200 text-xs font-medium transition-colors cursor-pointer shrink-0 disabled:opacity-45"
+                  @click="decideTaskProposal(pm.id, 'reject', rejectReasonDraft)"
+                >
+                  {{ t('workspace.taskConfirmRejectBtn') }}
+                </button>
               </div>
             </div>
 
-            <!-- Sticky Direct 1-on-1 Command Input for Selected Worker -->
-            <div class="px-3 pb-3 pt-2 border-t border-zinc-800/80 bg-zinc-950 shrink-0 space-y-1.5">
-              <div
-                v-if="directAgentError"
-                class="rounded border border-red-500/35 bg-red-950/30 px-2 py-1 text-[11px] text-red-300 flex items-center justify-between gap-2"
-              >
-                <span class="truncate">{{ directAgentError }}</span>
-                <button type="button" class="text-red-300/80 hover:text-red-200 cursor-pointer" @click="directAgentError = ''">
-                  <X class="w-3 h-3" />
+            <!-- Active Blackboard Tasks Assigned to This Worker (Blocked -> In Progress -> To Do) -->
+            <div
+              v-for="card in selectedAgentActiveTasks"
+              :key="`drawer-task-${card.id}`"
+              class="group/dtask rounded-md border p-2.5 space-y-2 transition-colors"
+              :class="
+                card.status === 'blocked'
+                  ? 'border-amber-500/40 bg-amber-500/[0.06]'
+                  : card.status === 'in_progress'
+                    ? 'border-amber-500/25 bg-zinc-900/75'
+                    : 'border-zinc-800/90 bg-zinc-900/60 hover:border-zinc-700/90'
+              "
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span
+                  v-if="card.status === 'blocked'"
+                  class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-[10.5px] font-medium text-amber-200 shrink-0"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                  <span>{{ t('workspace.statusBlocked') }}</span>
+                </span>
+                <span
+                  v-else-if="card.status === 'in_progress'"
+                  class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-[10.5px] font-medium text-amber-200 shrink-0"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                  <span>{{ t('workspace.statusInProgress') }}</span>
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 text-[10.5px] text-zinc-400 shrink-0"
+                >
+                  <span class="w-1.5 h-1.5 rounded-full border border-zinc-500 shrink-0" />
+                  <span>{{ t('workspace.statusTodo') }}</span>
+                </span>
+
+                <button
+                  v-if="getDrawerObjectiveTitle(card.objective_id)"
+                  type="button"
+                  class="text-[11px] text-zinc-400 hover:text-amber-300 truncate max-w-[230px] transition-colors cursor-pointer"
+                  @click="openBlackboardDialog"
+                >
+                  {{ getDrawerObjectiveTitle(card.objective_id) }}
                 </button>
               </div>
-              <form
-                class="rounded-xl border border-zinc-800/95 bg-[#0b0b0e] focus-within:border-amber-500/45 transition-colors flex items-center gap-1.5 px-2.5 py-1.5"
-                @submit.prevent="sendDirectToSelectedAgent"
+
+              <div
+                class="text-xs font-medium leading-snug break-words"
+                :class="card.status === 'blocked' ? 'text-amber-100' : 'text-zinc-100'"
               >
+                {{ card.title }}
+              </div>
+
+              <div
+                v-if="card.description && card.description.trim() !== card.title.trim()"
+                class="text-[11px] text-zinc-400 leading-relaxed whitespace-pre-wrap break-words"
+              >
+                {{ card.description }}
+              </div>
+
+              <!-- Blocked Task Inline Ruling & Unblock -->
+              <div v-if="card.status === 'blocked'" class="flex items-center gap-1.5 pt-0.5">
                 <input
-                  v-model="directAgentInput"
+                  v-model="drawerBlockerDrafts[card.id]"
                   type="text"
-                  :placeholder="t('workspace.agentDirectPlaceholder', { name: selectedAgent.display_name || selectedAgent.slug })"
-                  class="flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none min-w-0"
+                  :placeholder="t('workspace.bbUnblockPlaceholder')"
+                  class="flex-1 min-w-0 h-7 px-2 rounded border border-zinc-800 bg-zinc-950/90 focus:border-amber-500/50 text-[11px] text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
+                  @keydown.enter.prevent="resolveDrawerTaskBlocker(card)"
                 />
                 <button
-                  type="submit"
-                  :aria-label="t('workspace.send')"
-                  :disabled="!directAgentInput.trim() || sendingDirectAgent"
-                  class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-all"
-                  :class="
-                    directAgentInput.trim() && !sendingDirectAgent
-                      ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300 cursor-pointer'
-                      : 'bg-zinc-800/85 text-zinc-500 cursor-not-allowed'
-                  "
+                  type="button"
+                  class="h-7 px-2.5 rounded bg-amber-500 hover:bg-amber-400 disabled:opacity-40 text-zinc-950 font-semibold text-[11px] cursor-pointer shrink-0"
+                  :disabled="resolvingDrawerTaskId === card.id || !(drawerBlockerDrafts[card.id] || '').trim()"
+                  @click="resolveDrawerTaskBlocker(card)"
                 >
-                  <ArrowUp class="w-3.5 h-3.5 stroke-[2.3]" />
+                  {{ t('workspace.bbUnblockBtn') }}
                 </button>
-              </form>
+              </div>
+
+              <!-- To Do / In Progress Task Actions -->
+              <div v-else class="flex items-center justify-between gap-2 pt-0.5">
+                <div class="flex items-center gap-1.5">
+                  <button
+                    v-if="card.status === 'todo'"
+                    type="button"
+                    :disabled="dispatchingDrawerTaskId === card.id"
+                    class="h-6 px-2 rounded border border-amber-500/35 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                    @click="dispatchDrawerTask(card)"
+                  >
+                    <Play class="w-2.5 h-2.5 fill-current shrink-0" />
+                    <span>{{ t('workspace.dispatchTask') }}</span>
+                  </button>
+
+                  <button
+                    v-if="card.status === 'in_progress' || card.status === 'todo'"
+                    type="button"
+                    :disabled="updatingDrawerTaskId === card.id"
+                    class="h-6 px-2 rounded border border-zinc-800 bg-zinc-950 hover:border-emerald-500/40 text-[11px] text-zinc-300 hover:text-emerald-300 inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                    @click="updateDrawerTaskStatus(card, 'done')"
+                  >
+                    <Check class="w-3 h-3 shrink-0" />
+                    <span>{{ t('workspace.markTaskDoneBtn') }}</span>
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  :aria-label="t('workspace.deleteTaskTitle')"
+                  :disabled="updatingDrawerTaskId === card.id"
+                  class="opacity-0 group-hover/dtask:opacity-100 focus:opacity-100 p-1 rounded text-zinc-500 hover:text-red-400 transition-all cursor-pointer"
+                  @click="removeDrawerTask(card.id)"
+                >
+                  <Trash2 class="w-3 h-3" />
+                </button>
+              </div>
+            </div>
+
+            <!-- Notice When Only Completed Tasks Exist -->
+            <div
+              v-if="
+                selectedAgentPendingProposals.length === 0 &&
+                selectedAgentActiveTasks.length === 0 &&
+                selectedAgentDoneTasks.length > 0
+              "
+              class="px-2.5 py-2 rounded border border-zinc-800/70 bg-zinc-900/35 text-[11px] text-zinc-400 flex items-center justify-between gap-2"
+            >
+              <span>{{ t('workspace.agentDrawerNoActiveTasks') }}</span>
+              <button
+                type="button"
+                class="text-amber-300 hover:text-amber-200 inline-flex items-center gap-1 cursor-pointer shrink-0"
+                @click="openBlackboardDialog"
+              >
+                <Hexagon class="w-3 h-3 shrink-0" />
+                <span>{{ t('workspace.viewOnBlackboardBtn') }}</span>
+              </button>
+            </div>
+
+            <!-- Secondary Collapsible Completed Tasks Section -->
+            <div v-if="selectedAgentDoneTasks.length > 0" class="pt-1 space-y-1.5">
+              <button
+                v-if="selectedAgentActiveTasks.length > 0 || selectedAgentPendingProposals.length > 0"
+                type="button"
+                class="w-full px-1 py-1 flex items-center justify-between text-[11px] text-zinc-500 hover:text-zinc-300 transition-colors cursor-pointer"
+                @click="showCompletedDrawerTasks = !showCompletedDrawerTasks"
+              >
+                <span class="inline-flex items-center gap-1">
+                  <ChevronDown v-if="showCompletedDrawerTasks" class="w-3.5 h-3.5 shrink-0" />
+                  <ChevronRight v-else class="w-3.5 h-3.5 shrink-0" />
+                  <span>{{ t('workspace.statusDone') }}</span>
+                </span>
+                <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 font-mono text-[10px] text-zinc-400 tabular-nums">
+                  {{ selectedAgentDoneTasks.length }}
+                </span>
+              </button>
+
+              <div
+                v-if="
+                  showCompletedDrawerTasks ||
+                  (selectedAgentActiveTasks.length === 0 && selectedAgentPendingProposals.length === 0)
+                "
+                class="space-y-1.5"
+              >
+                <div
+                  v-for="doneCard in selectedAgentDoneTasks"
+                  :key="`drawer-done-${doneCard.id}`"
+                  class="group/done rounded border border-zinc-800/60 bg-zinc-900/30 px-2.5 py-2 flex items-start justify-between gap-2"
+                >
+                  <div class="flex items-start gap-2 min-w-0">
+                    <Check class="w-3.5 h-3.5 text-emerald-500/80 shrink-0 mt-0.5" />
+                    <div class="min-w-0 space-y-0.5">
+                      <div class="text-xs text-zinc-400 line-through leading-snug break-words">
+                        {{ doneCard.title }}
+                      </div>
+                      <div
+                        v-if="getDrawerObjectiveTitle(doneCard.objective_id)"
+                        class="text-[10.5px] text-zinc-600 truncate"
+                      >
+                        {{ getDrawerObjectiveTitle(doneCard.objective_id) }}
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    :aria-label="t('workspace.reopenTaskTitle')"
+                    :disabled="updatingDrawerTaskId === doneCard.id"
+                    class="opacity-0 group-hover/done:opacity-100 focus:opacity-100 p-1 rounded text-zinc-500 hover:text-zinc-200 transition-all cursor-pointer shrink-0"
+                    @click="updateDrawerTaskStatus(doneCard, 'todo')"
+                  >
+                    <RotateCcw class="w-3 h-3" />
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
