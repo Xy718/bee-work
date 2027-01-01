@@ -22,6 +22,33 @@ export function useHexRaycaster(
 
   let downX = 0
   let downY = 0
+  let isPointerDown = false
+  let isDragging = false
+
+  function clearHover() {
+    if (hoveredId.value !== null) {
+      hoveredId.value = null
+    }
+  }
+
+  function isOwnedCanvasTarget(target: EventTarget | null, el: HTMLElement): boolean {
+    return (
+      target instanceof Element &&
+      target.tagName.toUpperCase() === 'CANVAS' &&
+      el.contains(target)
+    )
+  }
+
+  function isInsideRect(e: MouseEvent, rect: DOMRect): boolean {
+    return (
+      rect.width > 0 &&
+      rect.height > 0 &&
+      e.clientX >= rect.left &&
+      e.clientX <= rect.right &&
+      e.clientY >= rect.top &&
+      e.clientY <= rect.bottom
+    )
+  }
 
   function getHexId(obj: THREE.Object3D): string | null {
     let current: THREE.Object3D | null = obj
@@ -45,6 +72,7 @@ export function useHexRaycaster(
     const el = containerRef.value
     if (!el) return []
     const rect = el.getBoundingClientRect()
+    if (!isInsideRect(e, rect)) return []
     pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1
     pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1
     raycaster.setFromCamera(pointer, camera)
@@ -116,16 +144,89 @@ export function useHexRaycaster(
   }
 
   function onPointerMove(e: MouseEvent) {
+    const el = containerRef.value
+    if (!el || !isOwnedCanvasTarget(e.target, el)) {
+      clearHover()
+      return
+    }
+    if (isPointerDown) {
+      if (e.buttons === 0) {
+        isPointerDown = false
+        isDragging = false
+      } else {
+        const dx = e.clientX - downX
+        const dy = e.clientY - downY
+        if (isDragging || dx * dx + dy * dy > DRAG_THRESHOLD * DRAG_THRESHOLD) {
+          isDragging = true
+          clearHover()
+          return
+        }
+      }
+    }
     const hits = cast(e)
     hoveredId.value = pickBestHexId(hits)
   }
 
   function onPointerDown(e: MouseEvent) {
+    const el = containerRef.value
+    if (!el || !isOwnedCanvasTarget(e.target, el)) return
     downX = e.clientX
     downY = e.clientY
+    isPointerDown = true
+    isDragging = false
+  }
+
+  function onPointerUp(e: MouseEvent) {
+    const wasDragging = isDragging
+    isPointerDown = false
+    isDragging = false
+    const el = containerRef.value
+    if (!el) {
+      clearHover()
+      return
+    }
+    if (!isInsideRect(e, el.getBoundingClientRect())) {
+      clearHover()
+      return
+    }
+    if (wasDragging) {
+      const topEl =
+        typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
+          ? document.elementFromPoint(e.clientX, e.clientY)
+          : null
+      if (topEl && isOwnedCanvasTarget(topEl, el)) {
+        hoveredId.value = pickBestHexId(cast(e))
+      } else {
+        clearHover()
+      }
+    }
+  }
+
+  function onWindowPointerMove(e: PointerEvent) {
+    if (hoveredId.value === null) return
+    const el = containerRef.value
+    if (!el || !isOwnedCanvasTarget(e.target, el) || !isInsideRect(e, el.getBoundingClientRect())) {
+      clearHover()
+    }
+  }
+
+  function onVisibilityChange() {
+    if (typeof document !== 'undefined' && document.hidden) {
+      isPointerDown = false
+      isDragging = false
+      clearHover()
+    }
+  }
+
+  function onWindowBlur() {
+    isPointerDown = false
+    isDragging = false
+    clearHover()
   }
 
   function onClick(e: MouseEvent) {
+    const el = containerRef.value
+    if (!el || !isOwnedCanvasTarget(e.target, el)) return
     const dx = e.clientX - downX
     const dy = e.clientY - downY
     if (dx * dx + dy * dy > DRAG_THRESHOLD * DRAG_THRESHOLD) return
@@ -139,6 +240,8 @@ export function useHexRaycaster(
   }
 
   function onDblClick(e: MouseEvent) {
+    const el = containerRef.value
+    if (!el || !isOwnedCanvasTarget(e.target, el)) return
     const hits = cast(e)
     const id = pickBestHexId(hits)
     if (id) {
@@ -152,17 +255,34 @@ export function useHexRaycaster(
     if (!el) return
     el.addEventListener('pointermove', onPointerMove)
     el.addEventListener('pointerdown', onPointerDown)
+    el.addEventListener('pointerup', onPointerUp)
+    el.addEventListener('pointerleave', clearHover)
+    el.addEventListener('mouseleave', clearHover)
+    el.addEventListener('pointercancel', onWindowBlur)
+    el.addEventListener('lostpointercapture', onPointerUp)
     el.addEventListener('click', onClick)
     el.addEventListener('dblclick', onDblClick)
+    window.addEventListener('pointermove', onWindowPointerMove, { capture: true, passive: true })
+    window.addEventListener('blur', onWindowBlur)
+    document.addEventListener('visibilitychange', onVisibilityChange)
   })
 
   onUnmounted(() => {
     const el = containerRef.value
-    if (!el) return
-    el.removeEventListener('pointermove', onPointerMove)
-    el.removeEventListener('pointerdown', onPointerDown)
-    el.removeEventListener('click', onClick)
-    el.removeEventListener('dblclick', onDblClick)
+    if (el) {
+      el.removeEventListener('pointermove', onPointerMove)
+      el.removeEventListener('pointerdown', onPointerDown)
+      el.removeEventListener('pointerup', onPointerUp)
+      el.removeEventListener('pointerleave', clearHover)
+      el.removeEventListener('mouseleave', clearHover)
+      el.removeEventListener('pointercancel', onWindowBlur)
+      el.removeEventListener('lostpointercapture', onPointerUp)
+      el.removeEventListener('click', onClick)
+      el.removeEventListener('dblclick', onDblClick)
+    }
+    window.removeEventListener('pointermove', onWindowPointerMove, { capture: true })
+    window.removeEventListener('blur', onWindowBlur)
+    document.removeEventListener('visibilitychange', onVisibilityChange)
   })
 
   return { hoveredId, selectedId, dblclickId }

@@ -1462,7 +1462,6 @@ onUnmounted(() => {
     <div
       class="absolute top-3.5 right-3.5 z-10 flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950/85 backdrop-blur p-0.5"
       @pointerdown.stop
-      @pointermove.stop
       @click.stop
       @dblclick.stop
     >

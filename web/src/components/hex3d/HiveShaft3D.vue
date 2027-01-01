@@ -908,6 +908,9 @@ onUnmounted(() => {
   <div ref="containerRef" class="w-full h-full bg-[#0a0a0b] overflow-hidden relative select-none">
     <div
       class="absolute bottom-3 right-3 z-10 flex items-center gap-0.5 rounded-md border border-zinc-800 bg-zinc-950/85 backdrop-blur p-0.5"
+      @pointerdown.stop
+      @click.stop
+      @dblclick.stop
     >
       <button
         type="button"
