@@ -1012,4 +1012,135 @@ async def test_task_proposal_human_and_peer_ai_confirmation_with_blackboard_kanb
     assert prop_conflict["result"]["forced_human_confirm"] is True
 
 
+async def test_phase1_roster_context_and_other_colleagues_self_intro_rule(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    headers = {"Host": "127.0.0.1:4510"}
+    dev_resp = await client.post("/api/v1/devices", json={"name": "intro-mac"}, headers=headers)
+    device_id = dev_resp.json()["device"]["id"]
+    monkeypatch.setattr(bridge_hub, "is_online", lambda did: did == device_id)
+
+    ws_id = (
+        await client.post("/api/v1/workspaces", json={"slug": "intro-room", "name": "Intro Room"}, headers=headers)
+    ).json()["id"]
+
+    lead = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "trade-lead",
+                "display_name": "外贸业务主管",
+                "role_title": "B2B Sales Lead",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 1,
+                "hex_r": 0,
+            },
+            headers=headers,
+        )
+    ).json()
+    costing = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "costing-supply",
+                "display_name": "核价与供应链",
+                "role_title": "Costing",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 0,
+                "hex_r": -1,
+            },
+            headers=headers,
+        )
+    ).json()
+    docs = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "docs-compliance",
+                "display_name": "单证与合规专员",
+                "role_title": "Compliance",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": -1,
+                "hex_r": 0,
+            },
+            headers=headers,
+        )
+    ).json()
+
+    captured_prompts: dict[str, str] = {}
+    phase = {"step": "greeting"}
+
+    async def _fake_send(did: str, payload: dict[str, Any]) -> bool:
+        if payload.get("type") != "turn.start":
+            return True
+        tid = payload["turn_id"]
+        aid = payload["agent_profile_id"]
+        prm = str(payload.get("prompt") or "")
+        captured_prompts[aid] = prm
+
+        if phase["step"] == "greeting":
+            text = "你好，我是外贸业务主管。" if "Fallback responder rule:" in prm else "[PASS]"
+        else:
+            # Verify prompt context gives each worker exact YOU vs Colleague attribution
+            if "YOU @trade-lead were the most recent worker who spoke" in prm:
+                text = "[PASS]"
+            elif "exclude @trade-lead and INCLUDE you!" in prm:
+                text = f"我是 {aid}，负责本岗位工作。"
+            else:
+                text = "[PASS]"
+
+        async def _emit() -> None:
+            await asyncio.sleep(0.02)
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "text_delta", "content": text},
+                }
+            )
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "done"},
+                }
+            )
+
+        asyncio.create_task(_emit())
+        return True
+
+    monkeypatch.setattr(bridge_hub, "send_json", _fake_send)
+
+    # Round 1: Greeting -> lead replies via fallback
+    await client.post(f"/api/v1/workspaces/{ws_id}/chat", json={"content": "你们好？"}, headers=headers)
+    await asyncio.sleep(0.22)
+
+    # Round 2: "除了你呢？这个办公室的其他人都介绍一下自己" -> lead passes, both colleagues reply for themselves!
+    captured_prompts.clear()
+    phase["step"] = "others_intro"
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/chat",
+        json={"content": "除了你呢？这个办公室的其他人都介绍一下自己"},
+        headers=headers,
+    )
+    await asyncio.sleep(0.22)
+
+    assert "[Blackboard Workspace Roster (Reply Order)]" in captured_prompts[costing["id"]]
+    assert "1. @trade-lead (外贸业务主管)" in captured_prompts[costing["id"]]
+    assert "2. @costing-supply (核价与供应链) [Costing] <-- YOU" in captured_prompts[costing["id"]]
+
+    msgs = (await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers=headers)).json()["items"]
+    round2_replies = [m for m in msgs if m["sender_type"] == "agent"][1:]
+    replied_ids = {m["sender_id"] for m in round2_replies}
+    assert replied_ids == {costing["id"], docs["id"]}
+    assert lead["id"] not in replied_ids
+
+
+
 

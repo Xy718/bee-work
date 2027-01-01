@@ -60,6 +60,7 @@ import HexWorkspace3D, {
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { spiralLayout } from '@/composables/useHexLayout'
 import { formatCompactPath } from '@/lib/path'
+import { shortSessionId } from '@/lib/utils'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
 import { computeWorkspaceTopology } from '@/lib/topology'
 import { Button } from '@/components/ui/button'
@@ -3686,7 +3687,7 @@ onUnmounted(() => {
                 {{ selectedAgent.provider_id }}
               </span>
               <span v-if="selectedAgent.external_session_id" class="text-zinc-300 shrink-0">
-                #{{ selectedAgent.external_session_id.slice(0, 8) }}
+                #{{ shortSessionId(selectedAgent.external_session_id, 8) }}
               </span>
               <span v-else class="text-zinc-500 shrink-0">{{ t('workspace.pendingActivation') }}</span>
 
@@ -4861,7 +4862,7 @@ onUnmounted(() => {
                   </div>
                   <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
                     <span class="truncate">{{ item.working_dir }}</span>
-                    <span class="text-amber-400/80 shrink-0">#{{ item.external_session_id.slice(0, 8) }}</span>
+                    <span class="text-amber-400/80 shrink-0">#{{ shortSessionId(item.external_session_id, 8) }}</span>
                   </div>
                 </button>
               </div>
@@ -5239,7 +5240,7 @@ onUnmounted(() => {
               </div>
               <div class="flex items-center justify-between gap-2 text-[10px] font-mono text-zinc-500">
                 <span class="truncate">{{ item.working_dir }}</span>
-                <span class="text-amber-400/80 shrink-0">#{{ item.external_session_id.slice(0, 8) }}</span>
+                <span class="text-amber-400/80 shrink-0">#{{ shortSessionId(item.external_session_id, 8) }}</span>
               </div>
             </button>
           </div>

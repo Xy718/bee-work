@@ -495,6 +495,56 @@ class Orchestrator:
                 },
             )
 
+    @staticmethod
+    def _pick_non_excluded_fallback_seat(
+        online_seats: list[AgentProfile],
+        human_content: str,
+        last_agent_sender_id: str | None,
+    ) -> AgentProfile:
+        if len(online_seats) <= 1:
+            return online_seats[0]
+        lowered = (human_content or "").strip().lower()
+        excluded_ids: set[str] = set()
+
+        for ag in online_seats:
+            slug_l = ag.slug.lower()
+            name_l = ag.display_name.strip().lower()
+            for pat in (
+                f"除了@{slug_l}",
+                f"除了 @{slug_l}",
+                f"except @{slug_l}",
+                f"except {slug_l}",
+            ):
+                if pat in lowered:
+                    excluded_ids.add(ag.id)
+            if name_l:
+                for pat in (f"除了{name_l}", f"除了 {name_l}", f"except {name_l}"):
+                    if pat in lowered:
+                        excluded_ids.add(ag.id)
+
+        if last_agent_sender_id and any(
+            kw in lowered
+            for kw in (
+                "除了你",
+                "除了您",
+                "其他人",
+                "其他同事",
+                "其余人",
+                "另外几",
+                "别人",
+                "except you",
+                "everyone else",
+                "the others",
+                "other colleagues",
+            )
+        ):
+            excluded_ids.add(last_agent_sender_id)
+
+        for ag in online_seats:
+            if ag.id not in excluded_ids:
+                return ag
+        return online_seats[0]
+
     async def _build_roundtable_tail_prompt(
         self,
         db: AsyncSession,
@@ -507,7 +557,12 @@ class Orchestrator:
         is_fallback_reply: bool = False,
         seated_roster: list[AgentProfile] | None = None,
     ) -> str:
-        """构造追加在 Shadow Fork 队尾的圆桌议事提示词（不碰前序缓存前缀，跑完零落盘）。"""
+        """构造黑板工作区并发协同提示词：注入完整在席花名册、上轮发言归属与精准自筛规则。"""
+        roster_list = list(seated_roster) if seated_roster else [agent]
+        if all(a.id != agent.id for a in roster_list):
+            roster_list.append(agent)
+        agent_by_id = {a.id: a for a in roster_list}
+
         recent_rows = (
             await db.execute(
                 select(WorkspaceMessage)
@@ -517,6 +572,7 @@ class Orchestrator:
             )
         ).scalars().all()
 
+        last_agent_speaker: AgentProfile | None = None
         recent_lines: list[str] = []
         for m in reversed(recent_rows):
             if m.id == causation_id:
@@ -526,7 +582,18 @@ class Orchestrator:
                 continue
             if len(snippet) > 480:
                 snippet = snippet[:480] + "..."
-            recent_lines.append(f"- [{m.sender_name}]: {snippet}")
+            speaker_ag = agent_by_id.get(m.sender_id or "") if m.sender_type == "agent" else None
+            if speaker_ag is not None:
+                last_agent_speaker = speaker_ag
+                if speaker_ag.id == agent.id:
+                    speaker_label = f"YOU @{speaker_ag.slug} ({speaker_ag.display_name})"
+                else:
+                    speaker_label = f"Colleague @{speaker_ag.slug} ({speaker_ag.display_name})"
+            elif m.sender_type == "agent":
+                speaker_label = f"Colleague ({m.sender_name})"
+            else:
+                speaker_label = f"Human ({m.sender_name})"
+            recent_lines.append(f"- [{speaker_label}]: {snippet}")
 
         bb = (
             await db.execute(
@@ -536,6 +603,12 @@ class Orchestrator:
             )
         ).scalar_one_or_none()
 
+        roster_lines: list[str] = []
+        for idx, member in enumerate(roster_list, start=1):
+            you_marker = " <-- YOU" if member.id == agent.id else ""
+            role_part = f" [{member.role_title.strip()}]" if (member.role_title or "").strip() else ""
+            roster_lines.append(f"{idx}. @{member.slug} ({member.display_name}){role_part}{you_marker}")
+
         sections: list[str] = [
             "[Blackboard Workspace - Persistent Main Session]\n"
             f"You are working in the shared Blackboard Workspace as @{agent.slug} ({agent.display_name}).\n"
@@ -543,19 +616,33 @@ class Orchestrator:
             "drafts, scripts, and data inside your working directory as permitted by your station execution policy.\n"
             "When you determine a formal task should be initiated for confirmation (by `human`, a specific peer "
             "`@slug`, or `any-agent`) before execution, call `bee_propose_task` (or run `bee-work task propose ...`) "
-            "so an interactive Task Confirmation Card is rendered in the office chat window."
+            "so an interactive Task Confirmation Card is rendered in the office chat window.",
+            "[Blackboard Workspace Roster (Reply Order)]\n" + "\n".join(roster_lines),
         ]
+
         if allow_pass:
             sections.append(
-                "Self-selection rule: Reply ONLY if this topic specifically involves your station's domain or "
-                "working directory. If it is a casual greeting, general check-in, or outside your specialty, "
-                "output ONLY `[PASS]` immediately WITHOUT calling any shell or file-inspection tools."
+                "[Participation & [PASS] Rule]\n"
+                "Evaluate THIS current human message fresh on its own intent (ignore whether you output `[PASS]` on earlier turns):\n"
+                "1. MUST REPLY (do NOT output `[PASS]`):\n"
+                "   - The human asks everyone, multiple members, or 'the others / 其他人 / 大家 / 各自 / 分别 / 每个人' "
+                "to introduce themselves, check in, report status, or share opinions (unless YOU are explicitly excluded, "
+                "such as '除了你' when YOU were the most recent worker who spoke).\n"
+                "   - The message involves your station's domain, responsibilities, or working directory, or follows up on "
+                "something YOU said.\n"
+                "   - When replying to a multi-person or self-introduction request, speak ONLY for YOURSELF in first person; "
+                "do NOT introduce or answer on behalf of other colleagues because they are also present in this chat and replying for themselves.\n"
+                "2. OUTPUT ONLY `[PASS]` (immediately, without calling shell or file tools):\n"
+                f"   - The message explicitly excludes you (e.g. '除了你' when YOU were the previous speaker, or '除了 @{agent.slug}').\n"
+                "   - The message is specifically aimed at a DIFFERENT colleague's specialty.\n"
+                "   - The message is a bare casual greeting (such as just '你好' or '你们好' with no request for everyone to "
+                "introduce themselves or weigh in), which the #1 responder in reply order will handle if everyone passes."
             )
         elif is_fallback_reply:
-            roster_tags = ", ".join(f"@{p.slug} ({p.display_name})" for p in (seated_roster or [agent]))
+            roster_tags = ", ".join(f"@{p.slug} ({p.display_name})" for p in roster_list)
             sections.append(
-                f"Fallback responder rule: All seated stations passed on this general or cross-cutting message, and "
-                f"you are the top-priority responder in this group chat's order (seated stations: {roster_tags}). "
+                f"Fallback responder rule: All seated stations passed on this message, and "
+                f"you are the selected responder in this group chat's order (seated stations: {roster_tags}). "
                 "Give a direct, concise, natural reply to the human without outputting `[PASS]` and without "
                 "unnecessary shell or file exploration."
             )
@@ -564,7 +651,20 @@ class Orchestrator:
             if rendered_rules:
                 sections.append(f"[Office Rules]\n{rendered_rules[:1400]}")
         if recent_lines:
-            sections.append("[Recent Workspace Chat]\n" + "\n".join(recent_lines[-4:]))
+            speaker_note = ""
+            if last_agent_speaker is not None:
+                if last_agent_speaker.id == agent.id:
+                    speaker_note = (
+                        f"\n(Context note: YOU @{agent.slug} were the most recent worker who spoke before this message; "
+                        "second-person phrases like '你' or '除了你' refer to YOU.)"
+                    )
+                else:
+                    speaker_note = (
+                        f"\n(Context note: Colleague @{last_agent_speaker.slug} ({last_agent_speaker.display_name}) "
+                        "— NOT you — was the most recent worker who spoke before this message; phrases like "
+                        f"'除了你 / 其他人' exclude @{last_agent_speaker.slug} and INCLUDE you!)"
+                    )
+            sections.append("[Recent Workspace Chat]\n" + "\n".join(recent_lines[-4:]) + speaker_note)
         sections.append(f"[Current Workspace Message]\n{human_content}")
         return "\n\n".join(sections)
 
@@ -842,6 +942,7 @@ class Orchestrator:
                 human_content=content,
                 causation_id=msg.id,
                 allow_pass=allow_pass,
+                seated_roster=seated_agents,
             )
             path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
             await event_bus.publish(
@@ -956,7 +1057,26 @@ class Orchestrator:
                 if not fb_online:
                     return
 
-                fallback_seat = fb_online[0]
+                prev_agent_msg = (
+                    await fb_db.execute(
+                        select(WorkspaceMessage)
+                        .where(
+                            WorkspaceMessage.workspace_id == workspace_id,
+                            WorkspaceMessage.sender_type == "agent",
+                            WorkspaceMessage.id != msg_id,
+                            WorkspaceMessage.deleted_at.is_(None),
+                        )
+                        .order_by(WorkspaceMessage.created_at.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                last_agent_id = prev_agent_msg.sender_id if prev_agent_msg else None
+
+                fallback_seat = self._pick_non_excluded_fallback_seat(
+                    fb_online,
+                    human_content,
+                    last_agent_id,
+                )
                 fallback_prompt = await self._build_roundtable_tail_prompt(
                     db=fb_db,
                     workspace=fb_ws,

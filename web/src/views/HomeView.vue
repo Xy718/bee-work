@@ -17,6 +17,7 @@ import {
 import { api, extractApiError } from '@/services/api'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
+import { shortSessionId } from '@/lib/utils'
 import HiveShaft3D, {
   type HiveAgentSummary,
   type HiveWorkspaceFloor,
@@ -515,7 +516,7 @@ onUnmounted(() => {
                 </div>
                 <span class="inline-flex items-center gap-1.5 text-[10px] font-mono text-zinc-400 shrink-0">
                   <ProviderGlyph :provider-id="ag.provider_id" class="w-3.5 h-3.5 shrink-0" />
-                  <span>{{ ag.external_session_id ? `${ag.provider_id} #${ag.external_session_id.slice(0, 6)}` : ag.provider_id }}</span>
+                  <span>{{ ag.external_session_id ? `${ag.provider_id} #${shortSessionId(ag.external_session_id, 6)}` : ag.provider_id }}</span>
                 </span>
               </div>
             </div>

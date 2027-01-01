@@ -8,6 +8,7 @@ import { useThreeScene } from '@/composables/useThreeScene'
 import { useOrbitControls } from '@/composables/useOrbitControls'
 import { useHexRaycaster } from '@/composables/useHexRaycaster'
 import { axialToWorld, HEX_SIZE } from '@/composables/useHexLayout'
+import { shortSessionId } from '@/lib/utils'
 
 export interface WorkspaceAgentItem {
   id: string
@@ -1001,7 +1002,7 @@ function rebuildScene() {
     })
 
     const baseLabel = agent.display_name || `@${agent.slug}`
-    const sidSuffix = agent.external_session_id ? ` #${agent.external_session_id.slice(0, 6)}` : ''
+    const sidSuffix = agent.external_session_id ? ` #${shortSessionId(agent.external_session_id, 6)}` : ''
     const queueSuffix = queuedCount > 0 ? ` [Q${queuedCount}]` : ''
     const tagLabel = `${baseLabel}${sidSuffix}${queueSuffix}`
     agentGroup.add(

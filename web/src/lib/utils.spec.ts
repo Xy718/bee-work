@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cn } from './utils'
+import { cn, shortSessionId } from './utils'
 import { axialToWorld, HEX_SIZE } from '@/composables/useHexLayout'
 import {
   DEPTH_PER_LEVEL_M,
@@ -13,6 +13,14 @@ import {
 describe('web core helpers', () => {
   it('merges tailwind classes cleanly', () => {
     expect(cn('px-2 py-1', 'px-4')).toBe('py-1 px-4')
+  })
+
+  it('extracts distinct trailing random chars for UUIDv7 session IDs', () => {
+    const s1 = '01a2d12f-ecf5-7310-9525-15cd17315335'
+    const s2 = '01a2d12f-edce-7033-a094-d48e57d88591'
+    expect(shortSessionId(s1, 6)).toBe('315335')
+    expect(shortSessionId(s2, 6)).toBe('d88591')
+    expect(shortSessionId(s1, 6)).not.toBe(shortSessionId(s2, 6))
   })
 
   it('computes axial hex world coordinates', () => {

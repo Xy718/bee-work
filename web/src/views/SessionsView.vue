@@ -24,6 +24,7 @@ import { api, extractApiError } from '@/services/api'
 import { floorCode } from '@/composables/useHiveLayout'
 import { spiralLayout } from '@/composables/useHexLayout'
 import { generateSafeSuffix, isValidDnsLabel, toDnsSlug } from '@/lib/slug'
+import { shortSessionId } from '@/lib/utils'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -824,7 +825,7 @@ onMounted(loadPool)
               v-if="item.external_session_id"
               class="text-[11px] font-mono text-zinc-500"
             >
-              #{{ item.external_session_id.slice(0, 8) }}
+              #{{ shortSessionId(item.external_session_id, 8) }}
             </span>
             <span
               v-else-if="item.is_pending_session"
@@ -1313,7 +1314,7 @@ onMounted(loadPool)
           <div class="rounded-md border border-zinc-800 bg-zinc-900/60 p-2.5 space-y-1">
             <div class="font-medium text-zinc-100 truncate">{{ targetSession.name || targetSession.title }}</div>
             <div class="text-[11px] font-mono text-zinc-500 truncate">
-              {{ targetSession.device_name }} / {{ targetSession.provider_id }} / #{{ targetSession.external_session_id.slice(0, 8) }}
+              {{ targetSession.device_name }} / {{ targetSession.provider_id }} / #{{ shortSessionId(targetSession.external_session_id, 8) }}
             </div>
           </div>
 
