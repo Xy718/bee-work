@@ -26,6 +26,7 @@ import { floorCode, floorDepthMeters } from '@/composables/useHiveLayout'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Dialog,
   DialogContent,
@@ -63,6 +64,7 @@ interface BridgeDeviceOption {
 
 const { t, te } = useI18n()
 const router = useRouter()
+const loading = ref(true)
 const workspaces = ref<WorkspaceSummary[]>([])
 const templates = ref<TemplateItem[]>([])
 const devices = ref<BridgeDeviceOption[]>([])
@@ -122,29 +124,34 @@ function selectTemplateOption(tplSlug: string, tpl?: TemplateItem) {
 }
 
 async function loadData() {
-  const [wsResp, tplResp, devResp] = await Promise.all([
-    api.get('/workspaces'),
-    api.get('/workspace-templates').catch(() => ({ data: { items: [] } })),
-    api.get('/devices').catch(() => ({ data: { items: [] } })),
-  ])
-  const rawItems: WorkspaceSummary[] = wsResp.data.items || []
-  rawItems.sort((a, b) => {
-    const ta = a.created_at ? Date.parse(a.created_at) : 0
-    const tb = b.created_at ? Date.parse(b.created_at) : 0
-    return ta - tb
-  })
-  workspaces.value = rawItems
-  templates.value = tplResp.data.items || []
-  devices.value = devResp.data.items || []
+  loading.value = true
+  try {
+    const [wsResp, tplResp, devResp] = await Promise.all([
+      api.get('/workspaces'),
+      api.get('/workspace-templates').catch(() => ({ data: { items: [] } })),
+      api.get('/devices').catch(() => ({ data: { items: [] } })),
+    ])
+    const rawItems: WorkspaceSummary[] = wsResp.data.items || []
+    rawItems.sort((a, b) => {
+      const ta = a.created_at ? Date.parse(a.created_at) : 0
+      const tb = b.created_at ? Date.parse(b.created_at) : 0
+      return ta - tb
+    })
+    workspaces.value = rawItems
+    templates.value = tplResp.data.items || []
+    devices.value = devResp.data.items || []
 
-  if (!selectedTemplateDeviceId.value && onlineDevices.value.length > 0) {
-    selectedTemplateDeviceId.value = onlineDevices.value[0].id
-  }
+    if (!selectedTemplateDeviceId.value && onlineDevices.value.length > 0) {
+      selectedTemplateDeviceId.value = onlineDevices.value[0].id
+    }
 
-  if (rawItems.length === 0) {
-    selectedWorkspaceId.value = null
-  } else if (!selectedWorkspaceId.value || !rawItems.some((w) => w.id === selectedWorkspaceId.value)) {
-    selectedWorkspaceId.value = rawItems[0].id
+    if (rawItems.length === 0) {
+      selectedWorkspaceId.value = null
+    } else if (!selectedWorkspaceId.value || !rawItems.some((w) => w.id === selectedWorkspaceId.value)) {
+      selectedWorkspaceId.value = rawItems[0].id
+    }
+  } finally {
+    loading.value = false
   }
 }
 
@@ -300,7 +307,8 @@ onUnmounted(() => {
       <div class="h-11 px-3.5 border-b border-zinc-800/80 flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0 whitespace-nowrap">
           <span class="text-xs font-semibold tracking-wide text-zinc-100">{{ t('home.undergroundHive') }}</span>
-          <span class="text-[11px] font-mono text-zinc-500">
+          <Skeleton v-if="loading && workspaces.length === 0" class="h-3.5 w-14" />
+          <span v-else class="text-[11px] font-mono text-zinc-500">
             {{ t('home.floorStationSummary', { floors: workspaces.length, stations: totalStations }) }}
           </span>
         </div>
@@ -356,6 +364,24 @@ onUnmounted(() => {
 
         <!-- Vertical Shaft Line -->
         <div class="relative pl-3 border-l border-zinc-800 ml-2.5 space-y-1.5 py-0.5">
+          <template v-if="loading && workspaces.length === 0">
+            <div
+              v-for="sk in 3"
+              :key="`shaft-skel-${sk}`"
+              aria-busy="true"
+              class="relative"
+            >
+              <Skeleton class="absolute -left-[15px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full" />
+              <div class="w-full px-2.5 py-2.5 rounded-md border border-zinc-800/70 bg-zinc-900/40 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2 min-w-0 flex-1">
+                  <Skeleton class="h-3.5 w-5 shrink-0" />
+                  <Skeleton class="h-3.5" :class="sk === 1 ? 'w-24' : sk === 2 ? 'w-20' : 'w-28'" />
+                </div>
+                <Skeleton class="h-4 w-5 shrink-0" />
+              </div>
+            </div>
+          </template>
+
           <div
             v-for="(ws, idx) in workspaces"
             :key="ws.id"
@@ -436,7 +462,7 @@ onUnmounted(() => {
 
         <!-- Minimal Empty State -->
         <div
-          v-if="workspaces.length === 0"
+          v-if="!loading && workspaces.length === 0"
           class="absolute inset-0 z-10 flex items-center justify-center pointer-events-none"
         >
           <div
@@ -451,9 +477,47 @@ onUnmounted(() => {
           </div>
         </div>
 
+        <!-- Compact Right Inspector Card Skeleton -->
+        <div
+          v-if="loading && workspaces.length === 0"
+          aria-busy="true"
+          class="w-72 absolute top-3 right-3 z-20 rounded-lg border border-zinc-800 bg-zinc-950/90 backdrop-blur-md shadow-2xl p-3.5 space-y-3"
+        >
+          <div class="flex items-start justify-between gap-2">
+            <div class="space-y-1.5 flex-1">
+              <div class="flex items-center gap-2">
+                <Skeleton class="h-5 w-8" />
+                <Skeleton class="h-3.5 w-10" />
+              </div>
+              <Skeleton class="h-4 w-36" />
+              <Skeleton class="h-3 w-28" />
+            </div>
+            <Skeleton class="w-7 h-7 rounded shrink-0" />
+          </div>
+
+          <div class="space-y-1.5 pt-2 border-t border-zinc-800/80">
+            <div class="flex items-center justify-between">
+              <Skeleton class="h-3 w-12" />
+              <Skeleton class="h-3 w-5" />
+            </div>
+            <div v-for="st in 3" :key="`insp-skel-${st}`" class="flex items-center justify-between gap-2 px-2 py-2 rounded bg-zinc-900/75 border border-zinc-800/80">
+              <div class="flex items-center gap-2">
+                <Skeleton class="w-1.5 h-1.5 rounded-full" />
+                <Skeleton class="h-3.5" :class="st === 1 ? 'w-20' : st === 2 ? 'w-24' : 'w-16'" />
+              </div>
+              <Skeleton class="h-3.5 w-16" />
+            </div>
+          </div>
+
+          <div class="pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
+            <Skeleton class="w-7 h-7 rounded" />
+            <Skeleton class="h-7 w-24 rounded-md" />
+          </div>
+        </div>
+
         <!-- Compact Right Inspector Card -->
         <div
-          v-if="selectedWorkspace"
+          v-else-if="selectedWorkspace"
           class="w-72 absolute top-3 right-3 z-20 rounded-lg border border-zinc-800 bg-zinc-950/90 backdrop-blur-md shadow-2xl p-3.5 space-y-3"
         >
           <div class="flex items-start justify-between gap-2">
@@ -568,7 +632,34 @@ onUnmounted(() => {
 
       <!-- Planar Directory Mode -->
       <div v-else class="h-full overflow-y-auto p-6">
-        <div class="max-w-4xl mx-auto space-y-2.5">
+        <div v-if="loading && workspaces.length === 0" aria-busy="true" class="max-w-4xl mx-auto space-y-2.5">
+          <div
+            v-for="row in 3"
+            :key="`list-skel-${row}`"
+            class="rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-3.5 flex items-center justify-between gap-4"
+          >
+            <div class="flex items-center gap-3.5 min-w-0 flex-1">
+              <Skeleton class="w-12 h-11 rounded shrink-0" />
+              <div class="space-y-2 flex-1">
+                <div class="flex items-center gap-2">
+                  <Skeleton class="h-4 w-36" />
+                  <Skeleton class="h-3.5 w-24" />
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <Skeleton class="h-4 w-16" />
+                  <Skeleton class="h-4 w-20" />
+                  <Skeleton class="h-4 w-16" />
+                </div>
+              </div>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+              <Skeleton class="w-8 h-8 rounded" />
+              <Skeleton class="h-8 w-20 rounded-md" />
+            </div>
+          </div>
+        </div>
+
+        <div v-else class="max-w-4xl mx-auto space-y-2.5">
           <div
             v-for="(ws, idx) in workspaces"
             :key="ws.id"
@@ -672,7 +763,16 @@ onUnmounted(() => {
               {{ t('common.slugRuleError') }}
             </p>
           </div>
-          <div v-if="templates.length" class="space-y-1.5">
+          <div v-if="loading && templates.length === 0" aria-busy="true" class="space-y-1.5">
+            <Skeleton class="h-3.5 w-20" />
+            <div class="grid gap-1.5">
+              <div v-for="tk in 2" :key="`tpl-skel-${tk}`" class="px-3 py-2.5 rounded-md border border-zinc-800 bg-zinc-900/40 space-y-1.5">
+                <Skeleton class="h-3.5 w-28" />
+                <Skeleton class="h-3 w-52" />
+              </div>
+            </div>
+          </div>
+          <div v-else-if="templates.length" class="space-y-1.5">
             <Label class="text-xs">{{ t('home.templateLabel') }}</Label>
             <div class="grid gap-1.5">
               <button

@@ -19,6 +19,7 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Skeleton } from '@/components/ui/skeleton'
 
 export interface BlackboardGuardrail {
   id: string
@@ -100,6 +101,7 @@ const props = defineProps<{
   open: boolean
   workspaceId: string
   workspaceName?: string
+  loading?: boolean
   agents: WorkspaceAgentItem[]
   seatedAgentIds: Set<string>
   objectives: BlackboardObjectiveItem[]
@@ -916,7 +918,27 @@ async function submitUnblock(card: BlackboardTaskItem) {
               </div>
 
               <div
-                v-if="lane.items.length === 0"
+                v-if="loading && tasks.length === 0"
+                aria-busy="true"
+                class="space-y-2"
+              >
+                <div
+                  v-for="ks in 2"
+                  :key="`kskel-${lane.key}-${ks}`"
+                  class="rounded-[4px] border border-zinc-800/80 bg-zinc-900/55 p-2.5 space-y-2"
+                >
+                  <Skeleton class="h-3 w-24" />
+                  <Skeleton class="h-3.5 w-full" />
+                  <Skeleton class="h-3.5 w-2/3" />
+                  <div class="flex items-center justify-between pt-0.5">
+                    <Skeleton class="h-3.5 w-16" />
+                    <Skeleton class="h-4 w-10" />
+                  </div>
+                </div>
+              </div>
+
+              <div
+                v-else-if="lane.items.length === 0"
                 class="flex-1 min-h-[120px] flex items-center justify-center text-[11px] text-zinc-600 select-none"
               >
                 {{ lane.emptyHint }}

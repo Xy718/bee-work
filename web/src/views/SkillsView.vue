@@ -5,6 +5,7 @@ import { BookOpen, Check, Copy, FileCode2, FolderOpen, Plus, Radio, RefreshCw, S
 import { api } from '@/services/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Dialog,
   DialogContent,
@@ -27,7 +28,7 @@ interface SharedSkillItem {
 }
 
 const { t } = useI18n()
-const loading = ref(false)
+const loading = ref(true)
 const onlineNodes = ref(0)
 const skills = ref<SharedSkillItem[]>([])
 const activeScope = ref('')
@@ -99,7 +100,8 @@ onMounted(loadSkills)
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
         <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('nav.skills') }}</h1>
-        <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+        <Skeleton v-if="loading && skills.length === 0" class="h-5 w-16" />
+        <span v-else class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ t('skills.sharedCount', { count: skills.length }) }}
         </span>
       </div>
@@ -117,7 +119,13 @@ onMounted(loadSkills)
     </div>
 
     <!-- Scope Filter Pills -->
-    <div v-if="availableScopes.length > 0" class="flex flex-wrap items-center gap-1.5">
+    <div v-if="loading && availableScopes.length === 0" aria-busy="true" class="flex flex-wrap items-center gap-1.5">
+      <Skeleton class="h-7 w-14 rounded-md" />
+      <Skeleton class="h-7 w-16 rounded-md" />
+      <Skeleton class="h-7 w-16 rounded-md" />
+      <Skeleton class="h-7 w-20 rounded-md" />
+    </div>
+    <div v-else-if="availableScopes.length > 0" class="flex flex-wrap items-center gap-1.5">
       <button
         type="button"
         class="px-2.5 py-1 rounded-md text-xs font-medium border transition-colors"
@@ -146,9 +154,40 @@ onMounted(loadSkills)
       </button>
     </div>
 
+    <!-- Shared Skills Grid Skeleton -->
+    <div v-if="loading && skills.length === 0" aria-busy="true" class="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+      <div
+        v-for="sk in 6"
+        :key="`skill-skel-${sk}`"
+        class="rounded-lg border border-zinc-800 bg-zinc-900/45 p-4 space-y-3 flex flex-col justify-between"
+      >
+        <div class="space-y-2.5">
+          <div class="flex items-start justify-between gap-2">
+            <div class="flex items-center gap-2 min-w-0 flex-1">
+              <Skeleton class="w-4 h-4 shrink-0" />
+              <Skeleton class="h-4" :class="sk % 2 === 0 ? 'w-28' : 'w-36'" />
+            </div>
+            <Skeleton class="h-4 w-12 shrink-0" />
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <Skeleton class="h-3 w-24" />
+            <Skeleton class="h-3 w-16" />
+          </div>
+          <div class="space-y-1.5 pt-0.5">
+            <Skeleton class="h-3 w-full" />
+            <Skeleton class="h-3 w-4/5" />
+          </div>
+        </div>
+        <div class="pt-2.5 border-t border-zinc-800/70 flex items-center justify-between">
+          <Skeleton class="h-3 w-16" />
+          <Skeleton class="h-3 w-12" />
+        </div>
+      </div>
+    </div>
+
     <!-- Offline / Empty States -->
     <div
-      v-if="onlineNodes === 0 && !loading"
+      v-else-if="onlineNodes === 0 && !loading"
       class="rounded-lg border border-dashed border-zinc-800 p-10 text-center space-y-3"
     >
       <Radio class="w-7 h-7 text-amber-400 mx-auto" />

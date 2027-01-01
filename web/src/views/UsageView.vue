@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { RefreshCw } from 'lucide-vue-next'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
+import { Button } from '@/components/ui/button'
+import { Skeleton } from '@/components/ui/skeleton'
 import { api } from '@/services/api'
 
 interface UsageSummary {
@@ -43,11 +46,17 @@ interface UsageSummary {
 }
 
 const { t } = useI18n()
+const loading = ref(true)
 const summary = ref<UsageSummary | null>(null)
 
 async function loadUsage() {
-  const { data } = await api.get('/usage/summary', { params: { days: 30 } })
-  summary.value = data
+  loading.value = true
+  try {
+    const { data } = await api.get('/usage/summary', { params: { days: 30 } })
+    summary.value = data
+  } finally {
+    loading.value = false
+  }
 }
 
 onMounted(loadUsage)
@@ -55,12 +64,71 @@ onMounted(loadUsage)
 
 <template>
   <div class="max-w-5xl mx-auto w-full p-6 space-y-5">
-    <div class="flex items-center gap-2.5">
-      <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('nav.usage') }}</h1>
-      <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
-        {{ t('usage.window30d') }}
-      </span>
+    <div class="flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('nav.usage') }}</h1>
+        <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+          {{ t('usage.window30d') }}
+        </span>
+      </div>
+
+      <Button variant="outline" size="sm" :disabled="loading" class="h-8 text-xs gap-1.5" @click="loadUsage">
+        <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loading }" />
+        {{ t('common.refresh') }}
+      </Button>
     </div>
+
+    <!-- Usage Dashboard Skeleton -->
+    <template v-if="loading && !summary">
+      <div aria-busy="true" class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+        <div
+          v-for="k in 4"
+          :key="`kpi-skel-${k}`"
+          class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-2.5"
+        >
+          <Skeleton class="h-3.5 w-20" />
+          <Skeleton class="h-7 w-28" />
+          <Skeleton v-if="k === 2" class="h-3 w-36" />
+        </div>
+      </div>
+
+      <div aria-busy="true" class="grid md:grid-cols-2 gap-3.5">
+        <div
+          v-for="b in 2"
+          :key="`break-skel-${b}`"
+          class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-3"
+        >
+          <Skeleton class="h-3.5 w-24" />
+          <div
+            v-for="r in 3"
+            :key="`brow-skel-${b}-${r}`"
+            class="flex items-center justify-between border-b border-zinc-800/70 pb-2.5 last:border-0 last:pb-0"
+          >
+            <div class="flex items-center gap-2">
+              <Skeleton class="w-3.5 h-3.5" />
+              <Skeleton class="h-3.5 w-24" />
+            </div>
+            <Skeleton class="h-3.5 w-28" />
+          </div>
+        </div>
+      </div>
+
+      <div aria-busy="true" class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-3">
+        <Skeleton class="h-3.5 w-24" />
+        <div
+          v-for="lg in 5"
+          :key="`log-skel-${lg}`"
+          class="flex items-center justify-between border-b border-zinc-800/70 pb-2.5 last:border-0 last:pb-0 gap-2"
+        >
+          <div class="flex items-center gap-2 min-w-0">
+            <Skeleton class="h-5 w-16" />
+            <Skeleton class="h-3.5 w-32" />
+            <Skeleton class="h-3.5 w-24" />
+          </div>
+          <Skeleton class="h-3.5 w-36 shrink-0" />
+        </div>
+      </div>
+    </template>
 
     <div v-if="summary" class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
       <div class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-1">

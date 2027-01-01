@@ -79,3 +79,39 @@
     background: oklch(0.38 0 0);
   }
 }
+
+@keyframes bee-skeleton-shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(100%);
+  }
+}
+
+.bee-skeleton {
+  position: relative;
+  overflow: hidden;
+  background-color: rgba(39, 39, 42, 0.65);
+}
+
+.bee-skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgba(251, 191, 36, 0.045) 35%,
+    rgba(244, 244, 245, 0.085) 50%,
+    rgba(251, 191, 36, 0.045) 65%,
+    transparent 100%
+  );
+  animation: bee-skeleton-shimmer 1.75s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bee-skeleton::after {
+    animation: none;
+  }
+}

@@ -71,6 +71,7 @@ import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -268,6 +269,7 @@ const router = useRouter()
 const auth = useAuthStore()
 const workspaceId = computed(() => String(route.params.id))
 
+const loadingWorkspace = ref(true)
 const workspaceName = ref('')
 const agents = ref<WorkspaceAgentItem[]>([])
 const messages = ref<ChatMessage[]>([])
@@ -1739,31 +1741,36 @@ watch(
 )
 
 async function loadWorkspace() {
-  const [wsResp, msgResp, devResp, bbResp, objResp, taskResp, schedResp] = await Promise.all([
-    api.get(`/workspaces/${workspaceId.value}`),
-    api.get(`/workspaces/${workspaceId.value}/messages`),
-    api.get('/devices'),
-    api.get(`/workspaces/${workspaceId.value}/blackboard`),
-    api.get(`/workspaces/${workspaceId.value}/objectives`),
-    api.get(`/workspaces/${workspaceId.value}/tasks`),
-    api.get(`/workspaces/${workspaceId.value}/schedules`),
-  ])
-  workspaceName.value = wsResp.data.name
-  agents.value = wsResp.data.agents || []
-  roundtableOrder.value =
-    wsResp.data.roundtable_order ||
-    wsResp.data.layout_config?.roundtable_order ||
-    (wsResp.data.agents || []).map((a: WorkspaceAgentItem) => a.id)
-  corridors.value = wsResp.data.corridors || wsResp.data.layout_config?.corridors || []
-  trunkQueueCounts.value = wsResp.data.trunk_queue_counts || {}
-  messages.value = msgResp.data.items || []
-  devices.value = devResp.data.items || []
-  applyBlackboardPayload(bbResp.data)
-  objectives.value = objResp.data.items || []
-  tasks.value = taskResp.data.items || []
-  schedules.value = schedResp.data.items || []
+  loadingWorkspace.value = true
+  try {
+    const [wsResp, msgResp, devResp, bbResp, objResp, taskResp, schedResp] = await Promise.all([
+      api.get(`/workspaces/${workspaceId.value}`),
+      api.get(`/workspaces/${workspaceId.value}/messages`),
+      api.get('/devices'),
+      api.get(`/workspaces/${workspaceId.value}/blackboard`),
+      api.get(`/workspaces/${workspaceId.value}/objectives`),
+      api.get(`/workspaces/${workspaceId.value}/tasks`),
+      api.get(`/workspaces/${workspaceId.value}/schedules`),
+    ])
+    workspaceName.value = wsResp.data.name
+    agents.value = wsResp.data.agents || []
+    roundtableOrder.value =
+      wsResp.data.roundtable_order ||
+      wsResp.data.layout_config?.roundtable_order ||
+      (wsResp.data.agents || []).map((a: WorkspaceAgentItem) => a.id)
+    corridors.value = wsResp.data.corridors || wsResp.data.layout_config?.corridors || []
+    trunkQueueCounts.value = wsResp.data.trunk_queue_counts || {}
+    messages.value = msgResp.data.items || []
+    devices.value = devResp.data.items || []
+    applyBlackboardPayload(bbResp.data)
+    objectives.value = objResp.data.items || []
+    tasks.value = taskResp.data.items || []
+    schedules.value = schedResp.data.items || []
 
-  scrollChatToBottom()
+    scrollChatToBottom()
+  } finally {
+    loadingWorkspace.value = false
+  }
 }
 
 function applyBlackboardPayload(raw: Record<string, unknown> | BlackboardFullState) {
@@ -3327,8 +3334,10 @@ onUnmounted(() => {
         >
           <ArrowLeft class="w-4 h-4" />
         </button>
-        <span class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || t('workspace.defaultName') }}</span>
-        <span class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+        <Skeleton v-if="loadingWorkspace && !workspaceName" class="h-4 w-32 ml-0.5" />
+        <span v-else class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || t('workspace.defaultName') }}</span>
+        <Skeleton v-if="loadingWorkspace && agents.length === 0" class="h-5 w-14" />
+        <span v-else class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ t('workspace.workerCount', { count: agents.length }) }}
         </span>
         <span
@@ -3388,9 +3397,11 @@ onUnmounted(() => {
           <div class="flex items-center gap-2">
             <MessageSquare class="w-3.5 h-3.5 text-amber-400" />
             <span class="text-xs font-semibold text-zinc-100">{{ t('workspace.chatTitle') }}</span>
-            <span class="text-[10px] font-mono text-zinc-500">{{ messages.length }}</span>
+            <Skeleton v-if="loadingWorkspace && messages.length === 0" class="h-3.5 w-6" />
+            <span v-else class="text-[10px] font-mono text-zinc-500">{{ messages.length }}</span>
           </div>
-          <div v-if="agents.length > 0" class="flex items-center gap-1.5 text-[10px] font-mono">
+          <Skeleton v-if="loadingWorkspace && agents.length === 0" class="h-5 w-24" />
+          <div v-else-if="agents.length > 0" class="flex items-center gap-1.5 text-[10px] font-mono">
             <button
               type="button"
               :aria-label="t('workspace.roundtableOrderTitle')"
@@ -3502,7 +3513,32 @@ onUnmounted(() => {
         <!-- Unified Room Chat Stream (Pure Group Chat, Zero Selected-Agent Clutter) -->
         <div ref="chatScrollRef" class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-2.5">
           <div
-            v-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0 && !showRoundProgressPanel"
+            v-if="loadingWorkspace && messages.length === 0"
+            aria-busy="true"
+            class="space-y-2.5"
+          >
+            <div class="rounded-md border border-amber-500/20 bg-amber-500/[0.03] p-3 space-y-2">
+              <Skeleton class="h-3.5 w-24" />
+              <Skeleton class="h-3.5 w-48" />
+            </div>
+            <div
+              v-for="cb in 3"
+              :key="`chat-skel-${cb}`"
+              class="rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 space-y-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : cb === 2 ? 'w-28' : 'w-20'" />
+                <Skeleton class="h-3.5 w-28" />
+              </div>
+              <div class="space-y-1.5">
+                <Skeleton class="h-3.5 w-full" />
+                <Skeleton class="h-3.5" :class="cb % 2 === 0 ? 'w-4/5' : 'w-3/5'" />
+              </div>
+            </div>
+          </div>
+
+          <div
+            v-else-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0 && !showRoundProgressPanel"
             class="h-full flex items-center justify-center p-4"
           >
             <span class="text-xs text-zinc-500 text-center">
@@ -4186,9 +4222,19 @@ onUnmounted(() => {
 
             <div
               v-if="loadingWorkerSkillsId === composerSkillWorker.id && skillCandidates.length === 0"
-              class="px-3 py-3 text-center text-[11px] text-zinc-500"
+              aria-busy="true"
+              class="divide-y divide-zinc-800/60"
             >
-              {{ t('workspace.loadingSharedSkills') }}
+              <div v-for="sk in 3" :key="`csk-skel-${sk}`" class="px-3 py-2 space-y-1.5">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-1.5">
+                    <Skeleton class="h-3.5 w-24" />
+                    <Skeleton class="h-3.5 w-10" />
+                  </div>
+                  <Skeleton class="h-3 w-20" />
+                </div>
+                <Skeleton class="h-3 w-4/5" />
+              </div>
             </div>
             <div
               v-else-if="skillCandidates.length === 0"
@@ -4295,7 +4341,15 @@ onUnmounted(() => {
             <div class="rounded-2xl border border-zinc-800/85 bg-zinc-900/50 p-1">
               <!-- Slim Top Context Bar (Target Channel + Quick Objective) -->
               <div
-                v-if="orderedWorkspaceAgents.length > 0"
+                v-if="loadingWorkspace && orderedWorkspaceAgents.length === 0"
+                aria-busy="true"
+                class="px-2 py-1 flex items-center gap-1.5"
+              >
+                <Skeleton class="h-6 w-28 rounded-md" />
+                <Skeleton class="h-6 w-20 rounded-md" />
+              </div>
+              <div
+                v-else-if="orderedWorkspaceAgents.length > 0"
                 class="px-2 py-1 flex items-center justify-between gap-1.5 text-xs"
               >
                 <div class="flex items-center gap-1 min-w-0">
@@ -4395,9 +4449,14 @@ onUnmounted(() => {
                       <X class="w-3 h-3" />
                     </button>
                   </div>
-                  <span v-if="uploadingAttachment" class="text-[11px] font-mono text-amber-400 animate-pulse">
-                    {{ t('workspace.uploadingAttachment') }}
-                  </span>
+                  <div
+                    v-if="uploadingAttachment"
+                    aria-busy="true"
+                    class="inline-flex items-center gap-1.5 pl-1.5 pr-2.5 py-1 rounded-lg border border-zinc-800 bg-zinc-900/90"
+                  >
+                    <Skeleton class="w-5 h-5 rounded shrink-0" />
+                    <Skeleton class="h-3 w-24" />
+                  </div>
                 </div>
 
                 <!-- Spacious Borderless Multi-Line Textarea -->
@@ -4555,7 +4614,21 @@ onUnmounted(() => {
             <ChevronRight class="w-3.5 h-3.5 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
           </div>
 
-          <div v-if="hudVisibleObjectives.length > 0" class="mt-1.5 space-y-1">
+          <div
+            v-if="loadingWorkspace && objectives.length === 0 && tasks.length === 0"
+            aria-busy="true"
+            class="mt-1.5 space-y-1.5 min-w-[168px]"
+          >
+            <div class="flex items-center justify-between gap-3">
+              <Skeleton class="h-3 w-28" />
+              <Skeleton class="h-3 w-7" />
+            </div>
+            <div class="flex items-center justify-between gap-3">
+              <Skeleton class="h-3 w-20" />
+              <Skeleton class="h-3 w-7" />
+            </div>
+          </div>
+          <div v-else-if="hudVisibleObjectives.length > 0" class="mt-1.5 space-y-1">
             <div
               v-for="row in hudVisibleObjectives"
               :key="row.id"
@@ -4988,8 +5061,12 @@ onUnmounted(() => {
                   </select>
                 </label>
 
+                <Skeleton
+                  v-if="loadingGitStatus && !workerGitStatus && selectedAgent.working_dir"
+                  class="h-5 w-14"
+                />
                 <button
-                  v-if="workerGitStatus?.is_git"
+                  v-else-if="workerGitStatus?.is_git"
                   type="button"
                   class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[11px] transition-colors shrink-0 cursor-pointer"
                   :class="
@@ -5161,9 +5238,40 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <!-- Empty State: Zero Tasks Assigned to This Worker -->
+            <!-- Loading Skeleton for Worker Tasks -->
             <div
               v-if="
+                (loadingWorkspace || loadingDrawerTasks) &&
+                selectedAgentPendingProposals.length === 0 &&
+                selectedAgentActiveTasks.length === 0 &&
+                selectedAgentDoneTasks.length === 0
+              "
+              aria-busy="true"
+              class="space-y-2.5"
+            >
+              <div
+                v-for="tk in 3"
+                :key="`dtask-skel-${tk}`"
+                class="rounded-md border border-zinc-800/90 bg-zinc-900/55 p-2.5 space-y-2.5"
+              >
+                <div class="flex items-center justify-between gap-2">
+                  <Skeleton class="h-4 w-14" />
+                  <Skeleton class="h-3.5 w-28" />
+                </div>
+                <div class="space-y-1.5">
+                  <Skeleton class="h-3.5 w-full" />
+                  <Skeleton class="h-3.5 w-3/4" />
+                </div>
+                <div class="flex items-center gap-1.5 pt-0.5">
+                  <Skeleton class="h-6 w-16" />
+                  <Skeleton class="h-6 w-16" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Empty State: Zero Tasks Assigned to This Worker -->
+            <div
+              v-else-if="
                 selectedAgentPendingProposals.length === 0 &&
                 selectedAgentActiveTasks.length === 0 &&
                 selectedAgentDoneTasks.length === 0
@@ -5530,7 +5638,21 @@ onUnmounted(() => {
                 </button>
               </div>
               <div
-                v-if="previewIsBinary"
+                v-if="loadingPreview"
+                aria-busy="true"
+                class="flex-1 p-3 space-y-2 bg-zinc-950"
+              >
+                <Skeleton class="h-3 w-3/5" />
+                <Skeleton class="h-3 w-4/5" />
+                <Skeleton class="h-3 w-2/5" />
+                <Skeleton class="h-3 w-11/12" />
+                <Skeleton class="h-3 w-3/4" />
+                <Skeleton class="h-3 w-1/2" />
+                <Skeleton class="h-3 w-5/6" />
+                <Skeleton class="h-3 w-2/3" />
+              </div>
+              <div
+                v-else-if="previewIsBinary"
                 class="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-zinc-950"
               >
                 <FileCode2 class="w-7 h-7 text-zinc-600" />
@@ -5553,8 +5675,24 @@ onUnmounted(() => {
             </div>
 
             <template v-else>
-              <div v-if="loadingFiles || loadingPreview" class="p-6 text-center text-zinc-500">
-                {{ t('workspace.readingFiles') }}
+              <div v-if="loadingPreview" aria-busy="true" class="p-3 space-y-2">
+                <Skeleton v-for="ln in 8" :key="`prev-skel-${ln}`" class="h-3" :class="ln % 3 === 0 ? 'w-1/2' : ln % 2 === 0 ? 'w-5/6' : 'w-3/4'" />
+              </div>
+              <div v-else-if="loadingFiles" aria-busy="true" class="divide-y divide-zinc-800/50">
+                <div
+                  v-for="fk in 7"
+                  :key="`file-skel-${fk}`"
+                  class="px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div class="flex items-center gap-2 min-w-0 flex-1">
+                    <Skeleton class="w-3.5 h-3.5 shrink-0" />
+                    <Skeleton
+                      class="h-3.5"
+                      :class="fk % 3 === 0 ? 'w-40' : fk % 2 === 0 ? 'w-28' : 'w-32'"
+                    />
+                  </div>
+                  <Skeleton v-if="fk > 2" class="h-3 w-10 shrink-0" />
+                </div>
               </div>
               <div
                 v-else-if="visibleFileEntries.length === 0"
@@ -5624,8 +5762,24 @@ onUnmounted(() => {
             <div v-if="gitError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
               {{ gitError }}
             </div>
-            <div v-else-if="loadingGitStatus && !workerGitStatus" class="p-6 text-center text-zinc-500">
-              {{ t('workspace.loadingDiff') }}
+            <div v-else-if="loadingGitStatus && !workerGitStatus" aria-busy="true" class="flex-1 flex flex-col min-h-0">
+              <div class="border-b border-zinc-800/80 divide-y divide-zinc-800/50 bg-zinc-900/35">
+                <div class="px-3 py-2">
+                  <Skeleton class="h-3.5 w-24" />
+                </div>
+                <div v-for="gk in 3" :key="`gfile-skel-${gk}`" class="px-3 py-2 flex items-center gap-2">
+                  <Skeleton class="w-4 h-4 shrink-0" />
+                  <Skeleton class="h-3.5" :class="gk === 1 ? 'w-44' : gk === 2 ? 'w-36' : 'w-52'" />
+                </div>
+              </div>
+              <div class="p-3 space-y-2">
+                <Skeleton class="h-3.5 w-48" />
+                <Skeleton class="h-3 w-full" />
+                <Skeleton class="h-3 w-5/6" />
+                <Skeleton class="h-3 w-3/4" />
+                <Skeleton class="h-3 w-11/12" />
+                <Skeleton class="h-3 w-2/3" />
+              </div>
             </div>
             <div v-else-if="!workerGitStatus?.is_git" class="p-6 text-center text-zinc-500">
               {{ t('workspace.notGitRepo') }}
@@ -5684,8 +5838,14 @@ onUnmounted(() => {
               </div>
 
               <div class="flex-1 overflow-auto bg-zinc-950 p-2.5 font-mono text-[11px] leading-5">
-                <div v-if="loadingGitDiff" class="py-6 text-center text-zinc-500">
-                  {{ t('workspace.loadingDiff') }}
+                <div v-if="loadingGitDiff" aria-busy="true" class="p-1.5 space-y-2">
+                  <Skeleton class="h-3.5 w-48" />
+                  <Skeleton class="h-3 w-full" />
+                  <Skeleton class="h-3 w-4/5" />
+                  <Skeleton class="h-3 w-11/12" />
+                  <Skeleton class="h-3 w-2/3" />
+                  <Skeleton class="h-3 w-5/6" />
+                  <Skeleton class="h-3 w-3/5" />
                 </div>
                 <div v-else-if="!gitDiffText.trim()" class="py-6 text-center text-zinc-500">
                   {{ t('workspace.noDiffOutput') }}
@@ -5857,9 +6017,23 @@ onUnmounted(() => {
 
               <div
                 v-if="loadingSessions"
-                class="border border-zinc-800 rounded-md p-4 text-center text-zinc-500"
+                aria-busy="true"
+                class="border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
               >
-                {{ t('workspace.fetchingSharedSessions') }}
+                <div v-for="ms in 3" :key="`msess-skel-${ms}`" class="px-2.5 py-2.5 space-y-1.5">
+                  <div class="flex items-center justify-between gap-2">
+                    <div class="flex items-center gap-1.5">
+                      <Skeleton class="h-4 w-14" />
+                      <Skeleton class="h-4 w-20" />
+                      <Skeleton class="h-3.5 w-28" />
+                    </div>
+                    <Skeleton class="h-3 w-16" />
+                  </div>
+                  <div class="flex items-center justify-between gap-2">
+                    <Skeleton class="h-3 w-48" />
+                    <Skeleton class="h-3 w-14" />
+                  </div>
+                </div>
               </div>
               <div
                 v-else-if="filteredMountSessions.length === 0"
@@ -6154,7 +6328,12 @@ onUnmounted(() => {
                     </button>
                   </div>
 
-                  <div v-if="loadingNewDirs" class="p-2.5 text-center text-zinc-500">{{ t('sessions.readingDir') }}</div>
+                  <div v-if="loadingNewDirs" aria-busy="true" class="p-2 space-y-1.5">
+                    <div v-for="nd in 3" :key="`ndir-skel-${nd}`" class="px-1 py-1 flex items-center gap-2">
+                      <Skeleton class="w-3.5 h-3.5 shrink-0" />
+                      <Skeleton class="h-3.5" :class="nd === 1 ? 'w-28' : nd === 2 ? 'w-36' : 'w-24'" />
+                    </div>
+                  </div>
                   <div v-else-if="newBrowsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
                     {{ t('sessions.noSubdirs') }}
                   </div>
@@ -6251,9 +6430,19 @@ onUnmounted(() => {
         <div class="space-y-3 py-1 text-xs">
           <div
             v-if="loadingRebindSessions"
-            class="border border-zinc-800 rounded-md p-4 text-center text-zinc-500"
+            aria-busy="true"
+            class="border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
           >
-            {{ t('workspace.scanningLocalSessions') }}
+            <div v-for="rs in 3" :key="`rebind-skel-${rs}`" class="px-2.5 py-2.5 space-y-1.5">
+              <div class="flex items-center justify-between gap-2">
+                <Skeleton class="h-3.5 w-36" />
+                <Skeleton class="h-3 w-16" />
+              </div>
+              <div class="flex items-center justify-between gap-2">
+                <Skeleton class="h-3 w-52" />
+                <Skeleton class="h-3 w-14" />
+              </div>
+            </div>
           </div>
           <div
             v-else-if="rebindSessions.length > 0"
@@ -6321,8 +6510,21 @@ onUnmounted(() => {
           >
             {{ skillError }}
           </div>
-          <div v-if="loadingSkills && allSkills.length === 0" class="text-xs text-zinc-500 text-center py-6">
-            {{ t('workspace.loadingSharedSkills') }}
+          <div v-if="loadingSkills && allSkills.length === 0" aria-busy="true" class="space-y-2">
+            <div
+              v-for="sk in 3"
+              :key="`dskill-skel-${sk}`"
+              class="flex items-center justify-between gap-2 border border-zinc-800 rounded-md p-2.5 bg-zinc-900/45"
+            >
+              <div class="space-y-1.5 flex-1">
+                <Skeleton class="h-3.5 w-32" />
+                <div class="flex items-center gap-1.5">
+                  <Skeleton class="h-3 w-24" />
+                  <Skeleton class="h-4 w-16" />
+                </div>
+              </div>
+              <Skeleton class="h-7 w-20 rounded-md shrink-0" />
+            </div>
           </div>
           <div v-else-if="allSkills.length === 0" class="text-xs text-zinc-500 text-center py-6">
             {{ t('workspace.noOnlineSharedSkills') }}
@@ -6364,6 +6566,7 @@ onUnmounted(() => {
       v-model:open="blackboardDialogOpen"
       :workspace-id="workspaceId"
       :workspace-name="workspaceName"
+      :loading="loadingWorkspace"
       :agents="agents"
       :seated-agent-ids="workspaceTopology.blackboardAgentIds"
       :objectives="objectives"
@@ -6376,6 +6579,7 @@ onUnmounted(() => {
     <OfficeRulesDialog
       v-model:open="officeRulesDialogOpen"
       :workspace-id="workspaceId"
+      :loading="loadingWorkspace"
       :blackboard="blackboardState"
       :agents="agents"
       @blackboard-changed="applyBlackboardPayload"
@@ -6457,7 +6661,23 @@ onUnmounted(() => {
         </form>
 
         <div class="flex-1 overflow-y-auto space-y-2 py-2 min-h-[100px]">
-          <div v-if="schedules.length === 0" class="text-xs text-zinc-500 text-center py-6">
+          <div v-if="loadingWorkspace && schedules.length === 0" aria-busy="true" class="space-y-2">
+            <div
+              v-for="sc in 2"
+              :key="`sched-skel-${sc}`"
+              class="border border-zinc-800 rounded-md p-2.5 flex items-start justify-between gap-2 bg-zinc-900/40"
+            >
+              <div class="space-y-1.5 flex-1">
+                <div class="flex items-center gap-2">
+                  <Skeleton class="h-3.5 w-28" />
+                  <Skeleton class="h-4 w-16" />
+                </div>
+                <Skeleton class="h-3 w-52" />
+              </div>
+              <Skeleton class="w-6 h-6 rounded shrink-0" />
+            </div>
+          </div>
+          <div v-else-if="schedules.length === 0" class="text-xs text-zinc-500 text-center py-6">
             {{ t('workspace.noSchedules') }}
           </div>
           <div

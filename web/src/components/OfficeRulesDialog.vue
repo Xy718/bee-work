@@ -19,10 +19,12 @@ import {
   DialogContent,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { Skeleton } from '@/components/ui/skeleton'
 
 const props = defineProps<{
   open: boolean
   workspaceId: string
+  loading?: boolean
   blackboard: BlackboardFullState
   agents: WorkspaceAgentItem[]
 }>()
@@ -394,9 +396,28 @@ function formatTimeShort(iso?: string | null): string {
           </div>
         </div>
 
+        <!--加载骨架屏-->
+        <div
+          v-if="loading && rulesList.length === 0 && !addingRule"
+          aria-busy="true"
+          class="divide-y divide-zinc-800/70"
+        >
+          <div v-for="rk in 3" :key="`rule-skel-${rk}`" class="px-4 py-3.5 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <Skeleton class="h-4 w-28" />
+                <Skeleton class="h-4 w-16" />
+              </div>
+              <Skeleton class="h-5 w-9 rounded-full" />
+            </div>
+            <Skeleton class="h-3.5 w-full" />
+            <Skeleton class="h-3.5 w-3/4" />
+          </div>
+        </div>
+
         <!--空状态-->
         <div
-          v-if="rulesList.length === 0 && !addingRule"
+          v-else-if="rulesList.length === 0 && !addingRule"
           class="py-12 px-4 flex flex-col items-center justify-center gap-2.5 text-zinc-500"
         >
           <span>{{ t('workspace.ruleEmptyHint') }}</span>

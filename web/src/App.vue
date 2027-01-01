@@ -23,6 +23,7 @@ import { useAuthStore } from '@/stores/auth'
 import { setLocale as setLocaleValue } from '@/i18n'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Skeleton } from '@/components/ui/skeleton'
 import {
   Dialog,
   DialogContent,
@@ -105,6 +106,7 @@ const navItems = computed(() => [
 const bridgeOpen = ref(false)
 const nodes = ref<BridgeNodeSummary[]>([])
 const loadingNodes = ref(false)
+const bridgeInitialized = ref(false)
 const showAddForm = ref(false)
 const newNodeName = ref('')
 const pairCommand = ref('')
@@ -123,6 +125,7 @@ async function loadBridgeNodes() {
     // ignore background status fetch failure
   } finally {
     loadingNodes.value = false
+    bridgeInitialized.value = true
   }
 }
 
@@ -176,6 +179,22 @@ function handleLogout() {
   router.push('/login')
 }
 
+const pendingRoutePath = ref(typeof window !== 'undefined' ? window.location.pathname : '')
+const removeBeforeGuard = router.beforeEach((to) => {
+  pendingRoutePath.value = to.path
+  return true
+})
+const removeAfterGuard = router.afterEach(() => {
+  pendingRoutePath.value = ''
+})
+
+const fallbackSkeletonKind = computed(() => {
+  const p = pendingRoutePath.value || route.path || (typeof window !== 'undefined' ? window.location.pathname : '')
+  if (p.startsWith('/workspaces/')) return 'workspace'
+  if (p === '/') return 'home'
+  return 'page'
+})
+
 let pollTimer: ReturnType<typeof setInterval> | null = null
 
 watch(showNav, (val) => {
@@ -191,6 +210,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  removeBeforeGuard()
+  removeAfterGuard()
   window.removeEventListener('open-bridge-modal', openBridgeModal)
   if (pollTimer) clearInterval(pollTimer)
 })
@@ -230,7 +251,12 @@ onUnmounted(() => {
 
       <div class="flex items-center gap-1.5">
         <!-- Compact Top-Right Bridge Status Capsule -->
+        <Skeleton
+          v-if="!bridgeInitialized && loadingNodes"
+          class="h-6 w-20 rounded-full"
+        />
         <button
+          v-else
           type="button"
           class="px-2.5 py-1 rounded-full border text-xs font-mono flex items-center gap-1.5 transition-colors"
           :class="
@@ -276,10 +302,42 @@ onUnmounted(() => {
     <main class="flex-1 flex flex-col min-h-0">
       <div
         v-if="!auth.initialized && auth.loading"
-        class="flex-1 flex flex-col items-center justify-center gap-3 bg-[#0a0a0b] text-zinc-400"
+        aria-busy="true"
+        class="flex-1 flex flex-col bg-[#0a0a0b] overflow-hidden"
       >
-        <Hexagon class="w-7 h-7 text-amber-500 animate-pulse stroke-[1.75]" />
-        <span class="text-xs font-mono tracking-wide">{{ t('app.connectingServer') }}</span>
+        <div class="h-12 border-b border-zinc-800/90 bg-zinc-950/95 px-4 flex items-center justify-between shrink-0">
+          <div class="flex items-center gap-6">
+            <div class="flex items-center gap-2">
+              <Skeleton class="w-6 h-6 rounded-md" />
+              <Skeleton class="h-4 w-20" />
+            </div>
+            <div class="flex items-center gap-2">
+              <Skeleton class="h-7 w-16 rounded-md" />
+              <Skeleton class="h-7 w-16 rounded-md" />
+              <Skeleton class="h-7 w-16 rounded-md" />
+              <Skeleton class="h-7 w-16 rounded-md" />
+            </div>
+          </div>
+          <div class="flex items-center gap-2">
+            <Skeleton class="h-6 w-20 rounded-full" />
+            <Skeleton class="h-6 w-10 rounded-md" />
+          </div>
+        </div>
+        <div class="flex-1 flex min-h-0">
+          <div class="w-64 border-r border-zinc-800/80 bg-zinc-950/90 p-3.5 space-y-3 hidden sm:block">
+            <Skeleton class="h-5 w-28" />
+            <Skeleton class="h-9 w-full rounded-md" />
+            <Skeleton class="h-9 w-full rounded-md" />
+            <Skeleton class="h-9 w-full rounded-md" />
+          </div>
+          <div class="flex-1 p-6 space-y-4">
+            <div class="flex items-center justify-between">
+              <Skeleton class="h-5 w-40" />
+              <Skeleton class="h-7 w-24 rounded-md" />
+            </div>
+            <Skeleton class="h-[calc(100%-3rem)] w-full rounded-lg opacity-45" />
+          </div>
+        </div>
       </div>
 
       <div
@@ -301,7 +359,100 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <router-view v-else />
+      <router-view v-else v-slot="{ Component }">
+        <component :is="Component" v-if="Component" />
+
+        <!-- Route Chunk Download Skeleton (Zero Black Void During Lazy JS Load) -->
+        <div
+          v-else-if="fallbackSkeletonKind === 'workspace'"
+          aria-busy="true"
+          class="flex-none w-full h-[calc(100dvh-3rem)] flex flex-col overflow-hidden bg-[#0a0a0b]"
+        >
+          <div class="h-11 border-b border-zinc-800/80 px-3.5 flex items-center justify-between bg-zinc-950 shrink-0">
+            <div class="flex items-center gap-2">
+              <Skeleton class="w-7 h-7 rounded-md" />
+              <Skeleton class="h-4 w-32" />
+              <Skeleton class="h-5 w-14" />
+            </div>
+            <div class="flex items-center gap-2">
+              <Skeleton class="h-7 w-16 rounded-md" />
+              <Skeleton class="h-7 w-16 rounded-md" />
+              <Skeleton class="h-7 w-24 rounded-md" />
+            </div>
+          </div>
+          <div class="flex-1 flex min-h-0 overflow-hidden">
+            <div class="w-80 md:w-[360px] lg:w-[410px] xl:w-[460px] h-full shrink-0 border-r border-zinc-800/80 flex flex-col bg-zinc-950/85">
+              <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-950">
+                <Skeleton class="h-4 w-16" />
+                <Skeleton class="h-5 w-24" />
+              </div>
+              <div class="flex-1 p-3.5 space-y-2.5 overflow-hidden">
+                <div class="rounded-md border border-amber-500/20 bg-amber-500/[0.03] p-3 space-y-2">
+                  <Skeleton class="h-3.5 w-24" />
+                  <Skeleton class="h-3.5 w-48" />
+                </div>
+                <div
+                  v-for="cb in 3"
+                  :key="`rchunk-chat-${cb}`"
+                  class="rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 space-y-2.5"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <Skeleton class="h-3.5 w-24" />
+                    <Skeleton class="h-3.5 w-28" />
+                  </div>
+                  <Skeleton class="h-3.5 w-full" />
+                  <Skeleton class="h-3.5 w-3/4" />
+                </div>
+              </div>
+              <div class="px-3 pb-3 pt-2 bg-zinc-950">
+                <div class="rounded-2xl border border-zinc-800/85 bg-zinc-900/50 p-2 space-y-2">
+                  <div class="flex items-center gap-1.5">
+                    <Skeleton class="h-6 w-28 rounded-md" />
+                    <Skeleton class="h-6 w-20 rounded-md" />
+                  </div>
+                  <Skeleton class="h-20 w-full rounded-xl" />
+                </div>
+              </div>
+            </div>
+            <div class="flex-1 relative bg-[#0a0a0b] p-3.5">
+              <div class="w-56 rounded border border-zinc-800/70 bg-zinc-950/65 px-3 py-2 space-y-1.5">
+                <Skeleton class="h-3.5 w-16" />
+                <Skeleton class="h-3 w-40" />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div
+          v-else-if="fallbackSkeletonKind === 'home'"
+          aria-busy="true"
+          class="flex-none h-[calc(100dvh-3rem)] w-full bg-[#0a0a0b] flex overflow-hidden relative"
+        >
+          <div class="w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-950/95 p-3 space-y-2.5">
+            <Skeleton class="h-5 w-28" />
+            <Skeleton class="h-8 w-full rounded-md" />
+            <Skeleton class="h-9 w-full rounded-md" />
+            <Skeleton class="h-9 w-full rounded-md" />
+          </div>
+          <div class="flex-1 relative">
+            <div class="w-72 absolute top-3 right-3 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3.5 space-y-3">
+              <Skeleton class="h-4 w-32" />
+              <Skeleton class="h-3 w-24" />
+              <Skeleton class="h-24 w-full" />
+            </div>
+          </div>
+        </div>
+
+        <div v-else aria-busy="true" class="max-w-5xl mx-auto w-full p-6 space-y-4">
+          <div class="flex items-center justify-between">
+            <Skeleton class="h-6 w-36" />
+            <Skeleton class="h-8 w-44 rounded-md" />
+          </div>
+          <div class="grid gap-3">
+            <Skeleton v-for="pk in 4" :key="`pchunk-${pk}`" class="h-20 w-full rounded-lg" />
+          </div>
+        </div>
+      </router-view>
     </main>
 
     <!-- Lightweight Bridge Connection & Pairing Dialog -->
@@ -408,7 +559,33 @@ onUnmounted(() => {
             </div>
 
             <!-- Connected Bridge Nodes -->
-            <div v-if="nodes.length === 0" class="py-6 text-center text-zinc-500">
+            <div v-if="loadingNodes && nodes.length === 0" aria-busy="true" class="space-y-2">
+              <div
+                v-for="n in 2"
+                :key="`bridge-skel-${n}`"
+                class="rounded-[4px] border border-zinc-800/80 bg-zinc-900/35 px-3.5 py-2.5 flex items-center justify-between gap-3"
+              >
+                <div class="space-y-2 min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <Skeleton class="w-2 h-2 rounded-full shrink-0" />
+                    <Skeleton class="h-3.5 w-28" />
+                    <Skeleton class="h-4 w-14" />
+                    <Skeleton class="h-4 w-14" />
+                    <Skeleton class="h-4 w-16" />
+                  </div>
+                  <div class="flex items-center gap-1.5">
+                    <Skeleton class="w-3 h-3 shrink-0" />
+                    <Skeleton class="h-3 w-48" />
+                  </div>
+                </div>
+                <div class="flex items-center gap-1 shrink-0">
+                  <Skeleton class="w-7 h-7 rounded-[4px]" />
+                  <Skeleton class="w-7 h-7 rounded-[4px]" />
+                </div>
+              </div>
+            </div>
+
+            <div v-else-if="nodes.length === 0" class="py-6 text-center text-zinc-500">
               {{ t('bridge.emptyNodes') }}
             </div>
 

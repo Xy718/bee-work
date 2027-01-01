@@ -29,6 +29,7 @@ import ProviderGlyph from '@/components/ProviderGlyph.vue'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Switch } from '@/components/ui/switch'
 import {
   Dialog,
@@ -105,7 +106,7 @@ interface WorkspaceFloorItem {
 
 const { t } = useI18n()
 const router = useRouter()
-const loading = ref(false)
+const loading = ref(true)
 const onlineNodes = ref(0)
 const providers = ref<AggregatedProviderItem[]>([])
 const devices = ref<BridgeDeviceItem[]>([])
@@ -646,7 +647,8 @@ onMounted(loadPool)
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
         <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('sessions.title') }}</h1>
-        <span class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
+        <Skeleton v-if="loading && sessions.length === 0" class="h-5 w-16" />
+        <span v-else class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ t('sessions.sharedCount', { count: sessions.length }) }}
         </span>
       </div>
@@ -673,7 +675,13 @@ onMounted(loadPool)
     </div>
 
     <!-- Provider & Device Filter Pills -->
-    <div v-if="providers.length > 0 || onlineDevices.length > 1" class="flex flex-wrap items-center gap-1.5">
+    <div v-if="loading && providers.length === 0" aria-busy="true" class="flex flex-wrap items-center gap-1.5">
+      <Skeleton class="h-7 w-16 rounded-md" />
+      <Skeleton class="h-7 w-20 rounded-md" />
+      <Skeleton class="h-7 w-20 rounded-md" />
+      <Skeleton class="h-7 w-24 rounded-md" />
+    </div>
+    <div v-else-if="providers.length > 0 || onlineDevices.length > 1" class="flex flex-wrap items-center gap-1.5">
       <button
         type="button"
         class="px-2.5 py-1 rounded-md text-xs font-medium border transition-colors"
@@ -733,9 +741,34 @@ onMounted(loadPool)
       </template>
     </div>
 
+    <!-- Loading Skeleton List -->
+    <div v-if="loading && sessions.length === 0" aria-busy="true" class="grid gap-2.5">
+      <div
+        v-for="sk in 5"
+        :key="`sess-skel-${sk}`"
+        class="rounded-lg border border-zinc-800 bg-zinc-900/45 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+      >
+        <div class="space-y-2 min-w-0 flex-1">
+          <div class="flex items-center gap-2 flex-wrap">
+            <Skeleton class="h-5 w-16" />
+            <Skeleton class="h-5 w-24" />
+            <Skeleton class="h-4" :class="sk % 2 === 0 ? 'w-36' : 'w-48'" />
+          </div>
+          <div class="flex items-center gap-3">
+            <Skeleton class="h-3.5 w-64 max-w-full" />
+            <Skeleton class="h-3.5 w-16" />
+            <Skeleton class="h-3.5 w-20" />
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <Skeleton class="h-7 w-24 rounded-md" />
+        </div>
+      </div>
+    </div>
+
     <!-- Offline / Empty States -->
     <div
-      v-if="onlineNodes === 0 && !loading"
+      v-else-if="onlineNodes === 0 && !loading"
       class="rounded-lg border border-dashed border-zinc-800 p-10 text-center space-y-3"
     >
       <Radio class="w-7 h-7 text-amber-400 mx-auto" />
@@ -1176,7 +1209,12 @@ onMounted(loadPool)
                   </button>
                 </div>
 
-                <div v-if="loadingDirs" class="p-3 text-center text-zinc-500">{{ t('sessions.readingDir') }}</div>
+                <div v-if="loadingDirs" aria-busy="true" class="p-2 space-y-1.5">
+                  <div v-for="dk in 3" :key="`dir-skel-${dk}`" class="px-1.5 py-1 flex items-center gap-2">
+                    <Skeleton class="w-3.5 h-3.5 shrink-0" />
+                    <Skeleton class="h-3.5" :class="dk === 1 ? 'w-28' : dk === 2 ? 'w-36' : 'w-24'" />
+                  </div>
+                </div>
                 <div v-else-if="browsedDirs.length === 0" class="p-2.5 text-center text-zinc-500">
                   {{ t('sessions.noSubdirs') }}
                 </div>
