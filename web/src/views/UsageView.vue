@@ -78,54 +78,62 @@ onMounted(loadUsage)
       </Button>
     </div>
 
-    <!-- Usage Dashboard Skeleton -->
+    <!-- Usage Dashboard Skeleton (Exact 107px KPI Cards + Matching Breakdown & Logs) -->
     <template v-if="loading && !summary">
       <div aria-busy="true" class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
         <div
           v-for="k in 4"
           :key="`kpi-skel-${k}`"
-          class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-2.5"
+          class="h-[107px] rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-1"
         >
-          <Skeleton class="h-3.5 w-20" />
-          <Skeleton class="h-7 w-28" />
-          <Skeleton v-if="k === 2" class="h-3 w-36" />
+          <Skeleton class="h-4 w-20" />
+          <Skeleton class="h-8 w-28" />
+          <Skeleton v-if="k === 2" class="h-[16.5px] w-40" />
         </div>
       </div>
 
       <div aria-busy="true" class="grid md:grid-cols-2 gap-3.5">
-        <div
-          v-for="b in 2"
-          :key="`break-skel-${b}`"
-          class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-3"
-        >
-          <Skeleton class="h-3.5 w-24" />
+        <div class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-3">
+          <div class="text-xs font-medium text-zinc-400">{{ t('usage.byProvider') }}</div>
           <div
             v-for="r in 3"
-            :key="`brow-skel-${b}-${r}`"
-            class="flex items-center justify-between border-b border-zinc-800/70 pb-2.5 last:border-0 last:pb-0"
+            :key="`brow-prov-${r}`"
+            class="h-[29px] flex items-center justify-between border-b border-zinc-800/70 pb-2 last:border-0 last:pb-0"
           >
-            <div class="flex items-center gap-2">
+            <div class="flex items-center gap-1.5">
               <Skeleton class="w-3.5 h-3.5" />
-              <Skeleton class="h-3.5 w-24" />
+              <Skeleton class="h-4 w-20" />
             </div>
-            <Skeleton class="h-3.5 w-28" />
+            <Skeleton class="h-4 w-28" />
+          </div>
+        </div>
+
+        <div class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-3">
+          <div class="text-xs font-medium text-zinc-400">{{ t('usage.byWorkspace') }}</div>
+          <div
+            v-for="r in 7"
+            :key="`brow-ws-${r}`"
+            class="h-[29px] flex items-center justify-between border-b border-zinc-800/70 pb-2"
+          >
+            <Skeleton class="h-4 w-32" />
+            <Skeleton class="h-4 w-28" />
           </div>
         </div>
       </div>
 
       <div aria-busy="true" class="rounded-lg border border-zinc-800 bg-zinc-900/50 p-4 space-y-3">
-        <Skeleton class="h-3.5 w-24" />
+        <div class="text-xs font-medium text-zinc-400">{{ t('usage.recentLogs') }}</div>
         <div
-          v-for="lg in 5"
+          v-for="lg in 10"
           :key="`log-skel-${lg}`"
-          class="flex items-center justify-between border-b border-zinc-800/70 pb-2.5 last:border-0 last:pb-0 gap-2"
+          class="h-[30px] flex items-center justify-between border-b border-zinc-800/70 pb-2 last:border-0 last:pb-0 gap-2"
         >
           <div class="flex items-center gap-2 min-w-0">
-            <Skeleton class="h-5 w-16" />
-            <Skeleton class="h-3.5 w-32" />
-            <Skeleton class="h-3.5 w-24" />
+            <Skeleton class="h-[22px] w-16" />
+            <Skeleton class="h-4 w-32" />
+            <Skeleton class="h-4 w-24" />
           </div>
-          <Skeleton class="h-3.5 w-36 shrink-0" />
+          <Skeleton class="h-4 w-44 shrink-0" />
         </div>
       </div>
     </template>

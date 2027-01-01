@@ -11,6 +11,6 @@ const props = defineProps<{
   <div
     data-slot="skeleton"
     aria-hidden="true"
-    :class="cn('bee-skeleton rounded-[4px]', props.class)"
+    :class="cn('bee-skeleton relative overflow-hidden rounded-[4px]', props.class)"
   />
 </template>

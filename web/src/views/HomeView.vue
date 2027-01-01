@@ -307,7 +307,7 @@ onUnmounted(() => {
       <div class="h-11 px-3.5 border-b border-zinc-800/80 flex items-center justify-between gap-2">
         <div class="flex items-center gap-2 min-w-0 whitespace-nowrap">
           <span class="text-xs font-semibold tracking-wide text-zinc-100">{{ t('home.undergroundHive') }}</span>
-          <Skeleton v-if="loading && workspaces.length === 0" class="h-3.5 w-14" />
+          <Skeleton v-if="loading && workspaces.length === 0" class="h-[17px] w-[67px]" />
           <span v-else class="text-[11px] font-mono text-zinc-500">
             {{ t('home.floorStationSummary', { floors: workspaces.length, stations: totalStations }) }}
           </span>
@@ -366,18 +366,16 @@ onUnmounted(() => {
         <div class="relative pl-3 border-l border-zinc-800 ml-2.5 space-y-1.5 py-0.5">
           <template v-if="loading && workspaces.length === 0">
             <div
-              v-for="sk in 3"
-              :key="`shaft-skel-${sk}`"
               aria-busy="true"
               class="relative"
             >
               <Skeleton class="absolute -left-[15px] top-1/2 -translate-y-1/2 w-2 h-2 rounded-full" />
-              <div class="w-full px-2.5 py-2.5 rounded-md border border-zinc-800/70 bg-zinc-900/40 flex items-center justify-between gap-2">
+              <div class="w-full h-[38px] px-2.5 rounded-md border border-zinc-800/70 bg-zinc-900/40 flex items-center justify-between gap-2">
                 <div class="flex items-center gap-2 min-w-0 flex-1">
-                  <Skeleton class="h-3.5 w-5 shrink-0" />
-                  <Skeleton class="h-3.5" :class="sk === 1 ? 'w-24' : sk === 2 ? 'w-20' : 'w-28'" />
+                  <Skeleton class="h-3.5 w-6 shrink-0" />
+                  <Skeleton class="h-4 w-28" />
                 </div>
-                <Skeleton class="h-4 w-5 shrink-0" />
+                <Skeleton class="h-4 w-7 shrink-0" />
               </div>
             </div>
           </template>
@@ -436,7 +434,9 @@ onUnmounted(() => {
 
       <!-- Footer Action -->
       <div class="p-2.5 border-t border-zinc-800/80">
+        <Skeleton v-if="loading && workspaces.length === 0" class="w-full h-8 rounded-md" />
         <Button
+          v-else
           size="sm"
           class="w-full h-8 text-xs gap-1.5"
           @click="createOpen = true"
@@ -477,41 +477,54 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Compact Right Inspector Card Skeleton -->
+        <!-- Compact Right Inspector Card Skeleton (Exact 288x360 Box Match) -->
         <div
           v-if="loading && workspaces.length === 0"
           aria-busy="true"
-          class="w-72 absolute top-3 right-3 z-20 rounded-lg border border-zinc-800 bg-zinc-950/90 backdrop-blur-md shadow-2xl p-3.5 space-y-3"
+          class="w-72 h-[360px] absolute top-3 right-3 z-20 rounded-lg border border-zinc-800 bg-zinc-950/90 backdrop-blur-md shadow-2xl p-3.5 flex flex-col justify-between"
         >
-          <div class="flex items-start justify-between gap-2">
-            <div class="space-y-1.5 flex-1">
-              <div class="flex items-center gap-2">
-                <Skeleton class="h-5 w-8" />
-                <Skeleton class="h-3.5 w-10" />
+          <div class="space-y-3">
+            <div class="flex items-start justify-between gap-2">
+              <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-2">
+                  <Skeleton class="h-[22px] w-8 rounded" />
+                  <Skeleton class="h-4 w-10" />
+                </div>
+                <Skeleton class="h-5 w-36 mt-1.5" />
+                <Skeleton class="h-4 w-28 mt-0.5" />
               </div>
-              <Skeleton class="h-4 w-36" />
-              <Skeleton class="h-3 w-28" />
+              <Skeleton class="w-7 h-7 rounded shrink-0" />
             </div>
-            <Skeleton class="w-7 h-7 rounded shrink-0" />
-          </div>
 
-          <div class="space-y-1.5 pt-2 border-t border-zinc-800/80">
-            <div class="flex items-center justify-between">
-              <Skeleton class="h-3 w-12" />
-              <Skeleton class="h-3 w-5" />
+            <div class="h-8 flex flex-col justify-between">
+              <Skeleton class="h-3.5 w-full" />
+              <Skeleton class="h-3.5 w-3/4" />
             </div>
-            <div v-for="st in 3" :key="`insp-skel-${st}`" class="flex items-center justify-between gap-2 px-2 py-2 rounded bg-zinc-900/75 border border-zinc-800/80">
-              <div class="flex items-center gap-2">
-                <Skeleton class="w-1.5 h-1.5 rounded-full" />
-                <Skeleton class="h-3.5" :class="st === 1 ? 'w-20' : st === 2 ? 'w-24' : 'w-16'" />
+
+            <div class="space-y-1.5 pt-1 border-t border-zinc-800/80">
+              <div class="flex items-center justify-between text-[11px] text-zinc-500">
+                <span>{{ t('home.stations') }}</span>
+                <Skeleton class="h-3.5 w-4" />
               </div>
-              <Skeleton class="h-3.5 w-16" />
+              <div class="space-y-1">
+                <div
+                  v-for="st in 4"
+                  :key="`insp-skel-${st}`"
+                  class="h-[30px] flex items-center justify-between gap-2 px-2 rounded bg-zinc-900/80 border border-zinc-800/80"
+                >
+                  <div class="flex items-center gap-2">
+                    <Skeleton class="w-1.5 h-1.5 rounded-full" />
+                    <Skeleton class="h-3.5" :class="st % 2 === 1 ? 'w-20' : 'w-24'" />
+                  </div>
+                  <Skeleton class="h-3.5 w-20" />
+                </div>
+              </div>
             </div>
           </div>
 
           <div class="pt-2 border-t border-zinc-800/80 flex items-center justify-between gap-2">
             <Skeleton class="w-7 h-7 rounded" />
-            <Skeleton class="h-7 w-24 rounded-md" />
+            <Skeleton class="h-7 w-[92px] rounded-md" />
           </div>
         </div>
 
@@ -634,27 +647,28 @@ onUnmounted(() => {
       <div v-else class="h-full overflow-y-auto p-6">
         <div v-if="loading && workspaces.length === 0" aria-busy="true" class="max-w-4xl mx-auto space-y-2.5">
           <div
-            v-for="row in 3"
+            v-for="row in 1"
             :key="`list-skel-${row}`"
-            class="rounded-lg border border-zinc-800 bg-zinc-900/50 px-4 py-3.5 flex items-center justify-between gap-4"
+            class="h-[73px] rounded-lg border border-zinc-800 bg-zinc-900/60 px-4 py-3 flex items-center justify-between gap-4"
           >
             <div class="flex items-center gap-3.5 min-w-0 flex-1">
-              <Skeleton class="w-12 h-11 rounded shrink-0" />
-              <div class="space-y-2 flex-1">
+              <Skeleton class="w-12 h-[45px] rounded shrink-0" />
+              <div class="space-y-1 flex-1">
                 <div class="flex items-center gap-2">
-                  <Skeleton class="h-4 w-36" />
-                  <Skeleton class="h-3.5 w-24" />
+                  <Skeleton class="h-5 w-36" />
+                  <Skeleton class="h-4 w-28" />
                 </div>
                 <div class="flex items-center gap-1.5">
-                  <Skeleton class="h-4 w-16" />
-                  <Skeleton class="h-4 w-20" />
-                  <Skeleton class="h-4 w-16" />
+                  <Skeleton class="h-[22px] w-20" />
+                  <Skeleton class="h-[22px] w-20" />
+                  <Skeleton class="h-[22px] w-24" />
+                  <Skeleton class="h-[22px] w-24" />
                 </div>
               </div>
             </div>
-            <div class="flex items-center gap-2 shrink-0">
+            <div class="flex items-center gap-1.5 shrink-0">
               <Skeleton class="w-8 h-8 rounded" />
-              <Skeleton class="h-8 w-20 rounded-md" />
+              <Skeleton class="h-8 w-[72px] rounded-md" />
             </div>
           </div>
         </div>

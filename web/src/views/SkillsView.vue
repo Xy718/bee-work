@@ -100,7 +100,7 @@ onMounted(loadSkills)
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
         <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('nav.skills') }}</h1>
-        <Skeleton v-if="loading && skills.length === 0" class="h-5 w-16" />
+        <Skeleton v-if="loading && skills.length === 0" class="h-[22px] w-[76px]" />
         <span v-else class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ t('skills.sharedCount', { count: skills.length }) }}
         </span>
@@ -120,10 +120,12 @@ onMounted(loadSkills)
 
     <!-- Scope Filter Pills -->
     <div v-if="loading && availableScopes.length === 0" aria-busy="true" class="flex flex-wrap items-center gap-1.5">
-      <Skeleton class="h-7 w-14 rounded-md" />
-      <Skeleton class="h-7 w-16 rounded-md" />
-      <Skeleton class="h-7 w-16 rounded-md" />
-      <Skeleton class="h-7 w-20 rounded-md" />
+      <Skeleton class="h-[26px] w-[47px] rounded-md" />
+      <Skeleton class="h-[26px] w-[101px] rounded-md" />
+      <Skeleton class="h-[26px] w-[73px] rounded-md" />
+      <Skeleton class="h-[26px] w-[65px] rounded-md" />
+      <Skeleton class="h-[26px] w-[58px] rounded-md" />
+      <Skeleton class="h-[26px] w-[87px] rounded-md" />
     </div>
     <div v-else-if="availableScopes.length > 0" class="flex flex-wrap items-center gap-1.5">
       <button
@@ -154,33 +156,34 @@ onMounted(loadSkills)
       </button>
     </div>
 
-    <!-- Shared Skills Grid Skeleton -->
+    <!-- Shared Skills Grid Skeleton (Exact 316x182 Card Geometry) -->
     <div v-if="loading && skills.length === 0" aria-busy="true" class="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
       <div
-        v-for="sk in 6"
+        v-for="sk in 9"
         :key="`skill-skel-${sk}`"
-        class="rounded-lg border border-zinc-800 bg-zinc-900/45 p-4 space-y-3 flex flex-col justify-between"
+        class="h-[182px] rounded-lg border border-zinc-800 bg-zinc-900/45 p-4 flex flex-col justify-between"
       >
-        <div class="space-y-2.5">
+        <div class="space-y-2">
           <div class="flex items-start justify-between gap-2">
             <div class="flex items-center gap-2 min-w-0 flex-1">
               <Skeleton class="w-4 h-4 shrink-0" />
-              <Skeleton class="h-4" :class="sk % 2 === 0 ? 'w-28' : 'w-36'" />
+              <Skeleton class="h-5" :class="sk % 2 === 0 ? 'w-28' : 'w-36'" />
             </div>
-            <Skeleton class="h-4 w-12 shrink-0" />
+            <Skeleton class="h-[22px] w-14 shrink-0" />
           </div>
           <div class="flex items-center justify-between gap-2">
-            <Skeleton class="h-3 w-24" />
-            <Skeleton class="h-3 w-16" />
+            <Skeleton class="h-4 w-28" />
+            <Skeleton class="h-4 w-20" />
           </div>
           <div class="space-y-1.5 pt-0.5">
-            <Skeleton class="h-3 w-full" />
-            <Skeleton class="h-3 w-4/5" />
+            <Skeleton class="h-3.5 w-full" />
+            <Skeleton class="h-3.5 w-11/12" />
+            <Skeleton class="h-3.5 w-3/4" />
           </div>
         </div>
-        <div class="pt-2.5 border-t border-zinc-800/70 flex items-center justify-between">
-          <Skeleton class="h-3 w-16" />
-          <Skeleton class="h-3 w-12" />
+        <div class="pt-2 border-t border-zinc-800/70 flex items-center justify-between">
+          <Skeleton class="h-4 w-16" />
+          <Skeleton class="h-4 w-14" />
         </div>
       </div>
     </div>

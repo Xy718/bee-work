@@ -90,8 +90,6 @@
 }
 
 .bee-skeleton {
-  position: relative;
-  overflow: hidden;
   background-color: rgba(39, 39, 42, 0.65);
 }
 

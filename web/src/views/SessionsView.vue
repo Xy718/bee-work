@@ -647,7 +647,7 @@ onMounted(loadPool)
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
       <div class="flex items-center gap-2.5">
         <h1 class="text-lg font-semibold tracking-tight text-zinc-100">{{ t('sessions.title') }}</h1>
-        <Skeleton v-if="loading && sessions.length === 0" class="h-5 w-16" />
+        <Skeleton v-if="loading && sessions.length === 0" class="h-[22px] w-[76px]" />
         <span v-else class="text-xs font-mono px-2 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ t('sessions.sharedCount', { count: sessions.length }) }}
         </span>
@@ -676,10 +676,10 @@ onMounted(loadPool)
 
     <!-- Provider & Device Filter Pills -->
     <div v-if="loading && providers.length === 0" aria-busy="true" class="flex flex-wrap items-center gap-1.5">
-      <Skeleton class="h-7 w-16 rounded-md" />
-      <Skeleton class="h-7 w-20 rounded-md" />
-      <Skeleton class="h-7 w-20 rounded-md" />
-      <Skeleton class="h-7 w-24 rounded-md" />
+      <Skeleton class="h-[26px] w-[71px] rounded-md" />
+      <Skeleton class="h-[26px] w-[82px] rounded-md" />
+      <Skeleton class="h-[26px] w-[79px] rounded-md" />
+      <Skeleton class="h-[26px] w-[105px] rounded-md" />
     </div>
     <div v-else-if="providers.length > 0 || onlineDevices.length > 1" class="flex flex-wrap items-center gap-1.5">
       <button
@@ -741,23 +741,50 @@ onMounted(loadPool)
       </template>
     </div>
 
-    <!-- Loading Skeleton List -->
+    <!-- Loading Skeleton List (Exact 100px Mounted + 71px Unmounted Card Geometry) -->
     <div v-if="loading && sessions.length === 0" aria-busy="true" class="grid gap-2.5">
       <div
-        v-for="sk in 5"
-        :key="`sess-skel-${sk}`"
-        class="rounded-lg border border-zinc-800 bg-zinc-900/45 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        v-for="sk in 4"
+        :key="`sess-skel-m-${sk}`"
+        class="h-[100px] rounded-lg border border-zinc-800 bg-zinc-900/45 px-4 py-3 flex items-center justify-between gap-3"
       >
-        <div class="space-y-2 min-w-0 flex-1">
-          <div class="flex items-center gap-2 flex-wrap">
-            <Skeleton class="h-5 w-16" />
-            <Skeleton class="h-5 w-24" />
-            <Skeleton class="h-4" :class="sk % 2 === 0 ? 'w-36' : 'w-48'" />
+        <div class="space-y-1.5 min-w-0 flex-1">
+          <div class="flex items-center gap-2">
+            <Skeleton class="h-6 w-16" />
+            <Skeleton class="h-6 w-28" />
+            <Skeleton class="h-5" :class="sk % 2 === 0 ? 'w-32' : 'w-40'" />
+            <Skeleton class="h-4 w-20" />
           </div>
           <div class="flex items-center gap-3">
-            <Skeleton class="h-3.5 w-64 max-w-full" />
-            <Skeleton class="h-3.5 w-16" />
-            <Skeleton class="h-3.5 w-20" />
+            <Skeleton class="h-4 w-72 max-w-full" />
+            <Skeleton class="h-4 w-14" />
+          </div>
+          <div class="flex items-center gap-3">
+            <Skeleton class="h-4 w-56" />
+            <Skeleton class="h-4 w-24" />
+          </div>
+        </div>
+        <div class="flex items-center gap-2 shrink-0">
+          <Skeleton class="h-7 w-32 rounded" />
+          <Skeleton class="h-7 w-24 rounded-md" />
+        </div>
+      </div>
+
+      <div
+        v-for="sk2 in 2"
+        :key="`sess-skel-s-${sk2}`"
+        class="h-[71px] rounded-lg border border-zinc-800 bg-zinc-900/45 px-4 py-3 flex items-center justify-between gap-3"
+      >
+        <div class="space-y-1.5 min-w-0 flex-1">
+          <div class="flex items-center gap-2">
+            <Skeleton class="h-6 w-16" />
+            <Skeleton class="h-6 w-28" />
+            <Skeleton class="h-5 w-44" />
+            <Skeleton class="h-4 w-20" />
+          </div>
+          <div class="flex items-center gap-3">
+            <Skeleton class="h-4 w-64 max-w-full" />
+            <Skeleton class="h-4 w-24" />
           </div>
         </div>
         <div class="flex items-center gap-2 shrink-0">
@@ -924,7 +951,7 @@ onMounted(loadPool)
           <DialogTitle>{{ t('sessions.newWorker') }}</DialogTitle>
         </DialogHeader>
 
-        <div class="grid gap-3 py-1 text-xs overflow-y-auto pr-1">
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-3 py-1 text-xs overflow-y-auto overflow-x-hidden pr-1">
           <!-- 1. Worker Bee Name + Live Pinyin DNS-Safe Slug with Random Suffix -->
           <div class="space-y-1">
             <Label class="text-xs">{{ t('sessions.workerName') }}</Label>

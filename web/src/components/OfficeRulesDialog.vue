@@ -402,16 +402,21 @@ function formatTimeShort(iso?: string | null): string {
           aria-busy="true"
           class="divide-y divide-zinc-800/70"
         >
-          <div v-for="rk in 3" :key="`rule-skel-${rk}`" class="px-4 py-3.5 space-y-2">
-            <div class="flex items-center justify-between gap-2">
+          <div
+            v-for="rk in 4"
+            :key="`rule-skel-${rk}`"
+            class="px-4 py-3.5 flex items-start justify-between gap-3"
+            :class="rk === 4 ? 'h-[88px]' : 'h-[69px]'"
+          >
+            <div class="min-w-0 flex-1 space-y-1.5">
               <div class="flex items-center gap-2">
                 <Skeleton class="h-4 w-28" />
                 <Skeleton class="h-4 w-16" />
               </div>
-              <Skeleton class="h-5 w-9 rounded-full" />
+              <Skeleton class="h-3.5 w-11/12" />
+              <Skeleton v-if="rk === 4" class="h-3.5 w-3/4" />
             </div>
-            <Skeleton class="h-3.5 w-full" />
-            <Skeleton class="h-3.5 w-3/4" />
+            <Skeleton class="h-5 w-9 rounded-full shrink-0 mt-0.5" />
           </div>
         </div>
 

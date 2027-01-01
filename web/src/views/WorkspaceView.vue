@@ -3334,9 +3334,9 @@ onUnmounted(() => {
         >
           <ArrowLeft class="w-4 h-4" />
         </button>
-        <Skeleton v-if="loadingWorkspace && !workspaceName" class="h-4 w-32 ml-0.5" />
+        <Skeleton v-if="loadingWorkspace && !workspaceName" class="h-5 w-[124px] ml-0.5" />
         <span v-else class="font-semibold text-sm text-zinc-100 ml-0.5">{{ workspaceName || t('workspace.defaultName') }}</span>
-        <Skeleton v-if="loadingWorkspace && agents.length === 0" class="h-5 w-14" />
+        <Skeleton v-if="loadingWorkspace && agents.length === 0" class="h-[23px] w-[50px] rounded" />
         <span v-else class="text-[11px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-400">
           {{ t('workspace.workerCount', { count: agents.length }) }}
         </span>
@@ -3357,8 +3357,12 @@ onUnmounted(() => {
         >
           <Shield class="w-3.5 h-3.5 text-amber-400" />
           <span>{{ t('workspace.officeRulesBtn') }}</span>
+          <Skeleton
+            v-if="loadingWorkspace && enabledOfficeRuleCount === 0"
+            class="w-4 h-4 rounded"
+          />
           <span
-            v-if="enabledOfficeRuleCount > 0"
+            v-else-if="enabledOfficeRuleCount > 0"
             class="text-[10px] font-mono px-1 rounded bg-amber-500/15 text-amber-300"
           >
             {{ enabledOfficeRuleCount }}
@@ -3397,10 +3401,10 @@ onUnmounted(() => {
           <div class="flex items-center gap-2">
             <MessageSquare class="w-3.5 h-3.5 text-amber-400" />
             <span class="text-xs font-semibold text-zinc-100">{{ t('workspace.chatTitle') }}</span>
-            <Skeleton v-if="loadingWorkspace && messages.length === 0" class="h-3.5 w-6" />
+            <Skeleton v-if="loadingWorkspace && messages.length === 0" class="h-3.5 w-5" />
             <span v-else class="text-[10px] font-mono text-zinc-500">{{ messages.length }}</span>
           </div>
-          <Skeleton v-if="loadingWorkspace && agents.length === 0" class="h-5 w-24" />
+          <Skeleton v-if="loadingWorkspace && agents.length === 0" class="h-[21px] w-[101px] rounded" />
           <div v-else-if="agents.length > 0" class="flex items-center gap-1.5 text-[10px] font-mono">
             <button
               type="button"
@@ -3511,28 +3515,39 @@ onUnmounted(() => {
         </div>
 
         <!-- Unified Room Chat Stream (Pure Group Chat, Zero Selected-Agent Clutter) -->
-        <div ref="chatScrollRef" class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-2.5">
+        <div ref="chatScrollRef" class="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] overscroll-contain p-3.5 space-y-2.5">
           <div
             v-if="loadingWorkspace && messages.length === 0"
             aria-busy="true"
-            class="space-y-2.5"
+            class="min-h-full flex flex-col justify-end space-y-2.5"
           >
-            <div class="rounded-md border border-amber-500/20 bg-amber-500/[0.03] p-3 space-y-2">
+            <div class="h-[71px] rounded-md border border-amber-500/20 bg-amber-500/[0.03] p-3 flex flex-col justify-between shrink-0">
               <Skeleton class="h-3.5 w-24" />
-              <Skeleton class="h-3.5 w-48" />
+              <Skeleton class="h-4 w-28" />
             </div>
             <div
-              v-for="cb in 3"
-              :key="`chat-skel-${cb}`"
-              class="rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 space-y-2.5"
+              v-for="cb in 2"
+              :key="`chat-skel-s-${cb}`"
+              class="h-[71px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
             >
               <div class="flex items-center justify-between gap-2">
-                <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : cb === 2 ? 'w-28' : 'w-20'" />
-                <Skeleton class="h-3.5 w-28" />
+                <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
+                <Skeleton class="h-3.5 w-36" />
+              </div>
+              <Skeleton class="h-4" :class="cb === 1 ? 'w-11/12' : 'w-4/5'" />
+            </div>
+            <div
+              v-for="cb2 in 2"
+              :key="`chat-skel-m-${cb2}`"
+              class="h-[92px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <Skeleton class="h-3.5 w-24" />
+                <Skeleton class="h-3.5 w-36" />
               </div>
               <div class="space-y-1.5">
-                <Skeleton class="h-3.5 w-full" />
-                <Skeleton class="h-3.5" :class="cb % 2 === 0 ? 'w-4/5' : 'w-3/5'" />
+                <Skeleton class="h-4 w-full" />
+                <Skeleton class="h-4" :class="cb2 === 1 ? 'w-2/5' : 'w-1/3'" />
               </div>
             </div>
           </div>
@@ -4343,10 +4358,20 @@ onUnmounted(() => {
               <div
                 v-if="loadingWorkspace && orderedWorkspaceAgents.length === 0"
                 aria-busy="true"
-                class="px-2 py-1 flex items-center gap-1.5"
+                class="px-2 py-1 flex items-center justify-between gap-1.5 text-xs"
               >
-                <Skeleton class="h-6 w-28 rounded-md" />
-                <Skeleton class="h-6 w-20 rounded-md" />
+                <div class="flex items-center gap-1 min-w-0">
+                  <span class="h-6 px-2 rounded-md inline-flex items-center gap-1.5 text-zinc-300">
+                    <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <span class="truncate">{{ t('workspace.modeRoundtableShort') }}</span>
+                    <Skeleton class="h-4 w-4 rounded" />
+                    <ChevronDown class="w-3 h-3 text-zinc-500 shrink-0" />
+                  </span>
+                  <span class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-zinc-400 shrink-0">
+                    <Target class="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
+                    <span>{{ t('workspace.objectiveSkillName') }}</span>
+                  </span>
+                </div>
               </div>
               <div
                 v-else-if="orderedWorkspaceAgents.length > 0"
@@ -4492,12 +4517,13 @@ onUnmounted(() => {
                       </TooltipContent>
                     </Tooltip>
 
-                    <Tooltip v-if="orderedWorkspaceAgents.length > 0">
+                    <Tooltip v-if="loadingWorkspace || orderedWorkspaceAgents.length > 0">
                       <TooltipTrigger as-child>
                         <button
                           type="button"
                           :aria-label="t('workspace.mentionWorkerTip')"
-                          class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer"
+                          :disabled="loadingWorkspace && orderedWorkspaceAgents.length === 0"
+                          class="w-7 h-7 rounded-lg flex items-center justify-center shrink-0 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-default"
                           :class="
                             mentionOpen
                               ? 'bg-amber-500/15 text-amber-200'
@@ -4513,8 +4539,12 @@ onUnmounted(() => {
                       </TooltipContent>
                     </Tooltip>
 
+                    <Skeleton
+                      v-if="loadingWorkspace && !composerSkillWorker"
+                      class="h-7 w-[58px] rounded-lg"
+                    />
                     <button
-                      v-if="composerSkillWorker"
+                      v-else-if="composerSkillWorker"
                       type="button"
                       class="h-7 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs transition-colors cursor-pointer min-w-0"
                       :class="
@@ -4617,16 +4647,9 @@ onUnmounted(() => {
           <div
             v-if="loadingWorkspace && objectives.length === 0 && tasks.length === 0"
             aria-busy="true"
-            class="mt-1.5 space-y-1.5 min-w-[168px]"
+            class="mt-1 h-[16.5px] flex items-center"
           >
-            <div class="flex items-center justify-between gap-3">
-              <Skeleton class="h-3 w-28" />
-              <Skeleton class="h-3 w-7" />
-            </div>
-            <div class="flex items-center justify-between gap-3">
-              <Skeleton class="h-3 w-20" />
-              <Skeleton class="h-3 w-7" />
-            </div>
+            <Skeleton class="h-3.5 w-[90px]" />
           </div>
           <div v-else-if="hudVisibleObjectives.length > 0" class="mt-1.5 space-y-1">
             <div
@@ -5063,7 +5086,7 @@ onUnmounted(() => {
 
                 <Skeleton
                   v-if="loadingGitStatus && !workerGitStatus && selectedAgent.working_dir"
-                  class="h-5 w-14"
+                  class="h-[21px] w-14"
                 />
                 <button
                   v-else-if="workerGitStatus?.is_git"
@@ -5680,18 +5703,18 @@ onUnmounted(() => {
               </div>
               <div v-else-if="loadingFiles" aria-busy="true" class="divide-y divide-zinc-800/50">
                 <div
-                  v-for="fk in 7"
+                  v-for="fk in 5"
                   :key="`file-skel-${fk}`"
-                  class="px-3 py-2 flex items-center justify-between gap-2"
+                  class="h-8 px-3 flex items-center justify-between gap-2"
                 >
                   <div class="flex items-center gap-2 min-w-0 flex-1">
                     <Skeleton class="w-3.5 h-3.5 shrink-0" />
                     <Skeleton
                       class="h-3.5"
-                      :class="fk % 3 === 0 ? 'w-40' : fk % 2 === 0 ? 'w-28' : 'w-32'"
+                      :class="fk === 1 ? 'w-20' : fk === 2 ? 'w-24' : fk === 3 ? 'w-28' : fk === 4 ? 'w-32' : 'w-24'"
                     />
                   </div>
-                  <Skeleton v-if="fk > 2" class="h-3 w-10 shrink-0" />
+                  <Skeleton v-if="fk > 2" class="h-3 w-9 shrink-0" />
                 </div>
               </div>
               <div
@@ -5877,7 +5900,7 @@ onUnmounted(() => {
           <DialogTitle>{{ t('workspace.addWorkerAt', { q: newAgent.hex_q, r: newAgent.hex_r }) }}</DialogTitle>
         </DialogHeader>
 
-        <div class="grid gap-3 py-1 text-xs overflow-y-auto pr-1">
+        <div class="grid grid-cols-[minmax(0,1fr)] gap-3 py-1 text-xs overflow-y-auto overflow-x-hidden pr-1">
           <!-- Mount Mode Switch -->
           <div class="grid grid-cols-2 gap-1.5 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
             <button
@@ -5986,6 +6009,11 @@ onUnmounted(() => {
                   >
                     {{ t('common.all') }}
                   </button>
+                  <template v-if="loadingSessions && aggregatedProviders.length === 0">
+                    <Skeleton class="h-[23px] w-[62px] rounded" />
+                    <Skeleton class="h-[23px] w-[60px] rounded" />
+                    <Skeleton class="h-[23px] w-[82px] rounded" />
+                  </template>
                   <button
                     v-for="p in aggregatedProviders"
                     :key="p.provider_id"
@@ -6018,9 +6046,9 @@ onUnmounted(() => {
               <div
                 v-if="loadingSessions"
                 aria-busy="true"
-                class="border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+                class="h-48 overflow-hidden border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
               >
-                <div v-for="ms in 3" :key="`msess-skel-${ms}`" class="px-2.5 py-2.5 space-y-1.5">
+                <div v-for="ms in 4" :key="`msess-skel-${ms}`" class="h-[52px] px-2.5 py-2 flex flex-col justify-between">
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-1.5">
                       <Skeleton class="h-4 w-14" />
@@ -6030,8 +6058,8 @@ onUnmounted(() => {
                     <Skeleton class="h-3 w-16" />
                   </div>
                   <div class="flex items-center justify-between gap-2">
-                    <Skeleton class="h-3 w-48" />
-                    <Skeleton class="h-3 w-14" />
+                    <Skeleton class="h-3 w-52" />
+                    <Skeleton class="h-3 w-16" />
                   </div>
                 </div>
               </div>
@@ -6431,16 +6459,16 @@ onUnmounted(() => {
           <div
             v-if="loadingRebindSessions"
             aria-busy="true"
-            class="border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+            class="h-48 overflow-hidden border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
           >
-            <div v-for="rs in 3" :key="`rebind-skel-${rs}`" class="px-2.5 py-2.5 space-y-1.5">
+            <div v-for="rs in 4" :key="`rebind-skel-${rs}`" class="h-[52px] px-2.5 py-2 flex flex-col justify-between">
               <div class="flex items-center justify-between gap-2">
                 <Skeleton class="h-3.5 w-36" />
                 <Skeleton class="h-3 w-16" />
               </div>
               <div class="flex items-center justify-between gap-2">
                 <Skeleton class="h-3 w-52" />
-                <Skeleton class="h-3 w-14" />
+                <Skeleton class="h-3 w-16" />
               </div>
             </div>
           </div>

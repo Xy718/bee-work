@@ -192,7 +192,9 @@ const fallbackSkeletonKind = computed(() => {
   const p = pendingRoutePath.value || route.path || (typeof window !== 'undefined' ? window.location.pathname : '')
   if (p.startsWith('/workspaces/')) return 'workspace'
   if (p === '/') return 'home'
-  return 'page'
+  if (p.startsWith('/skills')) return 'skills'
+  if (p.startsWith('/usage')) return 'usage'
+  return 'sessions'
 })
 
 let pollTimer: ReturnType<typeof setInterval> | null = null
@@ -253,7 +255,7 @@ onUnmounted(() => {
         <!-- Compact Top-Right Bridge Status Capsule -->
         <Skeleton
           v-if="!bridgeInitialized && loadingNodes"
-          class="h-6 w-20 rounded-full"
+          class="h-[26px] w-[92px] rounded-full"
         />
         <button
           v-else
@@ -309,33 +311,57 @@ onUnmounted(() => {
           <div class="flex items-center gap-6">
             <div class="flex items-center gap-2">
               <Skeleton class="w-6 h-6 rounded-md" />
-              <Skeleton class="h-4 w-20" />
+              <Skeleton class="h-4 w-[68px]" />
             </div>
-            <div class="flex items-center gap-2">
-              <Skeleton class="h-7 w-16 rounded-md" />
-              <Skeleton class="h-7 w-16 rounded-md" />
-              <Skeleton class="h-7 w-16 rounded-md" />
-              <Skeleton class="h-7 w-16 rounded-md" />
+            <div class="flex items-center gap-1">
+              <Skeleton class="h-[30px] w-[58px] rounded-md" />
+              <Skeleton class="h-[30px] w-[58px] rounded-md" />
+              <Skeleton class="h-[30px] w-[58px] rounded-md" />
+              <Skeleton class="h-[30px] w-[58px] rounded-md" />
             </div>
           </div>
-          <div class="flex items-center gap-2">
-            <Skeleton class="h-6 w-20 rounded-full" />
-            <Skeleton class="h-6 w-10 rounded-md" />
+          <div class="flex items-center gap-1.5">
+            <Skeleton class="h-[26px] w-[92px] rounded-full" />
+            <Skeleton class="h-6 w-8 rounded-md" />
+            <Skeleton class="h-6 w-14 rounded-md" />
           </div>
         </div>
         <div class="flex-1 flex min-h-0">
-          <div class="w-64 border-r border-zinc-800/80 bg-zinc-950/90 p-3.5 space-y-3 hidden sm:block">
-            <Skeleton class="h-5 w-28" />
-            <Skeleton class="h-9 w-full rounded-md" />
-            <Skeleton class="h-9 w-full rounded-md" />
-            <Skeleton class="h-9 w-full rounded-md" />
-          </div>
-          <div class="flex-1 p-6 space-y-4">
-            <div class="flex items-center justify-between">
-              <Skeleton class="h-5 w-40" />
-              <Skeleton class="h-7 w-24 rounded-md" />
+          <div class="w-60 border-r border-zinc-800/80 bg-zinc-950/95 flex flex-col justify-between shrink-0">
+            <div>
+              <div class="h-11 px-3.5 border-b border-zinc-800/80 flex items-center justify-between">
+                <Skeleton class="h-4 w-28" />
+                <Skeleton class="h-6 w-12" />
+              </div>
+              <div class="px-2.5 py-3 space-y-2">
+                <Skeleton class="h-[34px] w-full rounded-md" />
+                <div class="pl-3 border-l border-zinc-800 ml-2.5 space-y-1.5 py-0.5">
+                  <Skeleton class="h-[38px] w-full rounded-md" />
+                </div>
+              </div>
             </div>
-            <Skeleton class="h-[calc(100%-3rem)] w-full rounded-lg opacity-45" />
+            <div class="p-2.5 border-t border-zinc-800/80">
+              <Skeleton class="h-8 w-full rounded-md" />
+            </div>
+          </div>
+          <div class="flex-1 relative bg-[#0a0a0b]">
+            <div class="w-72 h-[360px] absolute top-3 right-3 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3.5 flex flex-col justify-between">
+              <div class="space-y-2">
+                <div class="flex items-center gap-2">
+                  <Skeleton class="h-5 w-8" />
+                  <Skeleton class="h-4 w-10" />
+                </div>
+                <Skeleton class="h-5 w-36" />
+                <Skeleton class="h-3.5 w-28" />
+              </div>
+              <div class="space-y-1">
+                <Skeleton v-for="r in 4" :key="`boot-st-${r}`" class="h-[30px] w-full rounded" />
+              </div>
+              <div class="pt-2 border-t border-zinc-800/80 flex items-center justify-between">
+                <Skeleton class="w-7 h-7 rounded" />
+                <Skeleton class="h-7 w-24 rounded-md" />
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -362,7 +388,7 @@ onUnmounted(() => {
       <router-view v-else v-slot="{ Component }">
         <component :is="Component" v-if="Component" />
 
-        <!-- Route Chunk Download Skeleton (Zero Black Void During Lazy JS Load) -->
+        <!-- Route Chunk Download Skeleton (Pixel-Matched to Each Target View) -->
         <div
           v-else-if="fallbackSkeletonKind === 'workspace'"
           aria-busy="true"
@@ -371,53 +397,88 @@ onUnmounted(() => {
           <div class="h-11 border-b border-zinc-800/80 px-3.5 flex items-center justify-between bg-zinc-950 shrink-0">
             <div class="flex items-center gap-2">
               <Skeleton class="w-7 h-7 rounded-md" />
-              <Skeleton class="h-4 w-32" />
-              <Skeleton class="h-5 w-14" />
+              <Skeleton class="h-5 w-[124px] ml-0.5" />
+              <Skeleton class="h-[23px] w-[50px] rounded" />
             </div>
             <div class="flex items-center gap-2">
-              <Skeleton class="h-7 w-16 rounded-md" />
-              <Skeleton class="h-7 w-16 rounded-md" />
-              <Skeleton class="h-7 w-24 rounded-md" />
+              <Skeleton class="h-7 w-[89px] rounded-md" />
+              <Skeleton class="h-7 w-[69px] rounded-md" />
+              <Skeleton class="h-7 w-[89px] rounded-md" />
             </div>
           </div>
           <div class="flex-1 flex min-h-0 overflow-hidden">
-            <div class="w-80 md:w-[360px] lg:w-[410px] xl:w-[460px] h-full shrink-0 border-r border-zinc-800/80 flex flex-col bg-zinc-950/85">
-              <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between bg-zinc-950">
-                <Skeleton class="h-4 w-16" />
-                <Skeleton class="h-5 w-24" />
+            <div class="w-80 md:w-[360px] lg:w-[410px] xl:w-[460px] h-full shrink-0 border-r border-zinc-800/80 flex flex-col min-h-0 overflow-hidden bg-zinc-950/85">
+              <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-950">
+                <div class="flex items-center gap-2">
+                  <Skeleton class="w-3.5 h-3.5 rounded-xs" />
+                  <Skeleton class="h-4 w-8" />
+                  <Skeleton class="h-3.5 w-5" />
+                </div>
+                <Skeleton class="h-[21px] w-[101px] rounded" />
               </div>
-              <div class="flex-1 p-3.5 space-y-2.5 overflow-hidden">
-                <div class="rounded-md border border-amber-500/20 bg-amber-500/[0.03] p-3 space-y-2">
+              <div class="flex-1 min-h-0 p-3.5 flex flex-col justify-end space-y-2.5 overflow-y-auto [scrollbar-gutter:stable]">
+                <div class="h-[71px] rounded-md border border-amber-500/20 bg-amber-500/[0.03] p-3 flex flex-col justify-between shrink-0">
                   <Skeleton class="h-3.5 w-24" />
-                  <Skeleton class="h-3.5 w-48" />
+                  <Skeleton class="h-4 w-28" />
                 </div>
                 <div
-                  v-for="cb in 3"
-                  :key="`rchunk-chat-${cb}`"
-                  class="rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 space-y-2.5"
+                  v-for="cb in 2"
+                  :key="`rchunk-s-${cb}`"
+                  class="h-[71px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
+                    <Skeleton class="h-3.5 w-36" />
+                  </div>
+                  <Skeleton class="h-4" :class="cb === 1 ? 'w-11/12' : 'w-4/5'" />
+                </div>
+                <div
+                  v-for="cb2 in 2"
+                  :key="`rchunk-m-${cb2}`"
+                  class="h-[92px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
                 >
                   <div class="flex items-center justify-between gap-2">
                     <Skeleton class="h-3.5 w-24" />
-                    <Skeleton class="h-3.5 w-28" />
+                    <Skeleton class="h-3.5 w-36" />
                   </div>
-                  <Skeleton class="h-3.5 w-full" />
-                  <Skeleton class="h-3.5 w-3/4" />
+                  <div class="space-y-1.5">
+                    <Skeleton class="h-4 w-full" />
+                    <Skeleton class="h-4" :class="cb2 === 1 ? 'w-2/5' : 'w-1/3'" />
+                  </div>
                 </div>
               </div>
-              <div class="px-3 pb-3 pt-2 bg-zinc-950">
-                <div class="rounded-2xl border border-zinc-800/85 bg-zinc-900/50 p-2 space-y-2">
-                  <div class="flex items-center gap-1.5">
-                    <Skeleton class="h-6 w-28 rounded-md" />
-                    <Skeleton class="h-6 w-20 rounded-md" />
+              <div class="px-3 pb-3 pt-2 shrink-0 bg-zinc-950">
+                <div class="rounded-2xl border border-zinc-800/85 bg-zinc-900/50 p-1">
+                  <div class="h-8 px-2 py-1 flex items-center gap-1">
+                    <Skeleton class="h-6 w-[112px] rounded-md" />
+                    <Skeleton class="h-6 w-[76px] rounded-md" />
                   </div>
-                  <Skeleton class="h-20 w-full rounded-xl" />
+                  <div class="h-[82px] rounded-[13px] border border-zinc-800/95 bg-[#0b0b0e] px-3 pt-2.5 pb-2 flex flex-col justify-between">
+                    <Skeleton class="h-4 w-52" />
+                    <div class="flex items-center justify-between">
+                      <div class="flex items-center gap-1">
+                        <Skeleton class="w-7 h-7 rounded-lg" />
+                        <Skeleton class="w-7 h-7 rounded-lg" />
+                        <Skeleton class="h-7 w-[58px] rounded-lg" />
+                      </div>
+                      <Skeleton class="w-7 h-7 rounded-full" />
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
-            <div class="flex-1 relative bg-[#0a0a0b] p-3.5">
-              <div class="w-56 rounded border border-zinc-800/70 bg-zinc-950/65 px-3 py-2 space-y-1.5">
-                <Skeleton class="h-3.5 w-16" />
-                <Skeleton class="h-3 w-40" />
+            <div class="flex-1 relative bg-[#0a0a0b]">
+              <div class="absolute top-3.5 left-3.5 w-[116px] h-[55px] px-3 py-2 rounded bg-zinc-950/65 border border-zinc-800/70 flex flex-col justify-between">
+                <div class="flex items-center justify-between">
+                  <Skeleton class="h-3.5 w-10" />
+                  <Skeleton class="w-3 h-3" />
+                </div>
+                <Skeleton class="h-3.5 w-[90px]" />
+              </div>
+              <div class="absolute top-3.5 right-3.5 w-[88px] h-8 rounded-md bg-zinc-950/80 border border-zinc-800/80 px-1.5 flex items-center justify-between">
+                <Skeleton class="w-5 h-5 rounded-xs" />
+                <Skeleton class="w-5 h-5 rounded-xs" />
+                <Skeleton class="w-5 h-5 rounded-xs" />
               </div>
             </div>
           </div>
@@ -428,28 +489,133 @@ onUnmounted(() => {
           aria-busy="true"
           class="flex-none h-[calc(100dvh-3rem)] w-full bg-[#0a0a0b] flex overflow-hidden relative"
         >
-          <div class="w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-950/95 p-3 space-y-2.5">
-            <Skeleton class="h-5 w-28" />
-            <Skeleton class="h-8 w-full rounded-md" />
-            <Skeleton class="h-9 w-full rounded-md" />
-            <Skeleton class="h-9 w-full rounded-md" />
+          <div class="w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-950/95 flex flex-col justify-between">
+            <div>
+              <div class="h-11 px-3.5 border-b border-zinc-800/80 flex items-center justify-between gap-2">
+                <div class="flex items-center gap-2">
+                  <Skeleton class="h-4 w-14" />
+                  <Skeleton class="h-[17px] w-[67px]" />
+                </div>
+                <div class="flex items-center gap-1">
+                  <Skeleton class="w-6 h-6 rounded" />
+                  <Skeleton class="w-6 h-6 rounded" />
+                </div>
+              </div>
+              <div class="px-2.5 py-3">
+                <Skeleton class="h-[34px] w-full mb-2 rounded-md" />
+                <div class="pl-3 border-l border-zinc-800 ml-2.5 space-y-1.5 py-0.5">
+                  <Skeleton class="h-[38px] w-full rounded-md" />
+                </div>
+              </div>
+            </div>
+            <div class="p-2.5 border-t border-zinc-800/80">
+              <Skeleton class="w-full h-8 rounded-md" />
+            </div>
           </div>
           <div class="flex-1 relative">
-            <div class="w-72 absolute top-3 right-3 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3.5 space-y-3">
-              <Skeleton class="h-4 w-32" />
-              <Skeleton class="h-3 w-24" />
-              <Skeleton class="h-24 w-full" />
+            <div class="w-72 h-[360px] absolute top-3 right-3 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3.5 flex flex-col justify-between">
+              <div class="space-y-3">
+                <div class="space-y-1">
+                  <div class="flex items-center gap-2">
+                    <Skeleton class="h-[22px] w-8" />
+                    <Skeleton class="h-4 w-10" />
+                  </div>
+                  <Skeleton class="h-5 w-36 mt-1" />
+                  <Skeleton class="h-4 w-28" />
+                </div>
+                <div class="h-8 flex flex-col justify-between">
+                  <Skeleton class="h-3.5 w-full" />
+                  <Skeleton class="h-3.5 w-3/4" />
+                </div>
+                <div class="space-y-1.5 pt-1 border-t border-zinc-800/80">
+                  <div class="flex items-center justify-between">
+                    <Skeleton class="h-3.5 w-10" />
+                    <Skeleton class="h-3.5 w-4" />
+                  </div>
+                  <div class="space-y-1">
+                    <Skeleton v-for="st in 4" :key="`hchunk-st-${st}`" class="h-[30px] w-full rounded" />
+                  </div>
+                </div>
+              </div>
+              <div class="pt-2 border-t border-zinc-800/80 flex items-center justify-between">
+                <Skeleton class="w-7 h-7 rounded" />
+                <Skeleton class="h-7 w-[92px] rounded-md" />
+              </div>
             </div>
           </div>
         </div>
 
-        <div v-else aria-busy="true" class="max-w-5xl mx-auto w-full p-6 space-y-4">
-          <div class="flex items-center justify-between">
-            <Skeleton class="h-6 w-36" />
-            <Skeleton class="h-8 w-44 rounded-md" />
+        <div
+          v-else-if="fallbackSkeletonKind === 'skills'"
+          aria-busy="true"
+          class="max-w-5xl mx-auto w-full p-6 space-y-5"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <Skeleton class="h-7 w-12" />
+              <Skeleton class="h-[22px] w-[76px]" />
+            </div>
+            <div class="flex items-center gap-2">
+              <Skeleton class="h-8 w-56 rounded-md" />
+              <Skeleton class="h-8 w-[68px] rounded-md" />
+            </div>
           </div>
-          <div class="grid gap-3">
-            <Skeleton v-for="pk in 4" :key="`pchunk-${pk}`" class="h-20 w-full rounded-lg" />
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Skeleton class="h-[26px] w-[47px] rounded-md" />
+            <Skeleton class="h-[26px] w-[101px] rounded-md" />
+            <Skeleton class="h-[26px] w-[73px] rounded-md" />
+            <Skeleton class="h-[26px] w-[65px] rounded-md" />
+            <Skeleton class="h-[26px] w-[58px] rounded-md" />
+            <Skeleton class="h-[26px] w-[87px] rounded-md" />
+          </div>
+          <div class="grid md:grid-cols-2 lg:grid-cols-3 gap-3.5">
+            <Skeleton v-for="sk in 9" :key="`skchunk-${sk}`" class="h-[182px] w-full rounded-lg" />
+          </div>
+        </div>
+
+        <div
+          v-else-if="fallbackSkeletonKind === 'usage'"
+          aria-busy="true"
+          class="max-w-5xl mx-auto w-full p-6 space-y-5"
+        >
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <Skeleton class="h-7 w-12" />
+              <Skeleton class="h-[22px] w-16" />
+            </div>
+            <Skeleton class="h-8 w-[68px] rounded-md" />
+          </div>
+          <div class="grid sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <Skeleton v-for="k in 4" :key="`uchunk-k-${k}`" class="h-[107px] w-full rounded-lg" />
+          </div>
+          <div class="grid md:grid-cols-2 gap-3.5">
+            <Skeleton class="h-[337px] w-full rounded-lg" />
+            <Skeleton class="h-[337px] w-full rounded-lg" />
+          </div>
+          <Skeleton class="h-[470px] w-full rounded-lg" />
+        </div>
+
+        <div v-else aria-busy="true" class="max-w-5xl mx-auto w-full p-6 space-y-5">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5">
+              <Skeleton class="h-7 w-12" />
+              <Skeleton class="h-[22px] w-[76px]" />
+            </div>
+            <div class="flex items-center gap-2">
+              <Skeleton class="h-8 w-52 rounded-md" />
+              <Skeleton class="h-8 w-[68px] rounded-md" />
+              <Skeleton class="h-8 w-[88px] rounded-md" />
+            </div>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <Skeleton class="h-[26px] w-[71px] rounded-md" />
+            <Skeleton class="h-[26px] w-[82px] rounded-md" />
+            <Skeleton class="h-[26px] w-[79px] rounded-md" />
+            <Skeleton class="h-[26px] w-[105px] rounded-md" />
+          </div>
+          <div class="grid gap-2.5">
+            <Skeleton v-for="pk in 4" :key="`pchunk-${pk}`" class="h-[100px] w-full rounded-lg" />
+            <Skeleton v-for="pk2 in 2" :key="`pchunk2-${pk2}`" class="h-[71px] w-full rounded-lg" />
           </div>
         </div>
       </router-view>
@@ -561,21 +727,21 @@ onUnmounted(() => {
             <!-- Connected Bridge Nodes -->
             <div v-if="loadingNodes && nodes.length === 0" aria-busy="true" class="space-y-2">
               <div
-                v-for="n in 2"
+                v-for="n in 1"
                 :key="`bridge-skel-${n}`"
-                class="rounded-[4px] border border-zinc-800/80 bg-zinc-900/35 px-3.5 py-2.5 flex items-center justify-between gap-3"
+                class="h-[62px] rounded-[4px] border border-zinc-800/80 bg-zinc-900/35 px-3.5 py-2.5 flex items-center justify-between gap-3"
               >
-                <div class="space-y-2 min-w-0 flex-1">
+                <div class="space-y-1.5 min-w-0 flex-1">
                   <div class="flex items-center gap-2">
                     <Skeleton class="w-2 h-2 rounded-full shrink-0" />
-                    <Skeleton class="h-3.5 w-28" />
-                    <Skeleton class="h-4 w-14" />
-                    <Skeleton class="h-4 w-14" />
-                    <Skeleton class="h-4 w-16" />
+                    <Skeleton class="h-4 w-28" />
+                    <Skeleton class="h-[22px] w-16" />
+                    <Skeleton class="h-[22px] w-16" />
+                    <Skeleton class="h-[22px] w-20" />
                   </div>
                   <div class="flex items-center gap-1.5">
                     <Skeleton class="w-3 h-3 shrink-0" />
-                    <Skeleton class="h-3 w-48" />
+                    <Skeleton class="h-4 w-44" />
                   </div>
                 </div>
                 <div class="flex items-center gap-1 shrink-0">
