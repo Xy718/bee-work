@@ -217,12 +217,16 @@ class Orchestrator:
         parts.append(
             "[Station Identity & 3D Corridor Protocol]\n"
             f"Your handle: @{agent.slug} ({agent.display_name})\n"
-            "Your live 3D hexagonal corridor neighbors, Office Rules, and Central Blackboard Objectives/Tasks (when "
-            "connected to (0, 0)) are synced at `.bee/corridor-context.json` inside your working directory, and "
-            "accessible via `bee_corridor_neighbors`, `bee_consult_peer`, `bee_handoff_task`, "
-            "`bee_blackboard_create_objective`, `bee_blackboard_update`, and `bee_blackboard_raise_decision` MCP tools.\n"
+            "Your live 3D hexagonal corridor neighbors, Office Rules, pending Task Proposals, and Central Blackboard "
+            "Objectives/Tasks (when connected to (0, 0)) are synced at `.bee/corridor-context.json` inside your "
+            "working directory, and accessible via `bee_corridor_neighbors`, `bee_propose_task`, `bee_decide_task`, "
+            "`bee_list_task_proposals`, `bee_consult_peer`, `bee_handoff_task`, `bee_blackboard_create_objective`, "
+            "`bee_blackboard_update`, and `bee_blackboard_raise_decision` MCP tools (or via `bee-work task ...` CLI).\n"
+            "When you determine a formal task should be started and confirmed by the human operator, a specific peer "
+            "worker (`@slug`), or any connected peer (`any-agent`), call `bee_propose_task` (or `bee-work task propose`) "
+            "to render an interactive Task Confirmation Card in the office chat window.\n"
             "Office Rules are read-only rules owned by the human operator; if a task conflicts with Office Rules or "
-            "needs human decision, call `bee_blackboard_raise_decision` (or put `escalate:human <reason>` on its own line)."
+            "needs human decision, set `rule_conflict=true` on `bee_propose_task` or call `bee_blackboard_raise_decision`."
         )
         return "\n\n".join(parts)
 
@@ -268,39 +272,75 @@ class Orchestrator:
         *,
         failed_reason: str = "",
         escalated_reason: str = "",
+        proposal_message_id: str | None = None,
     ) -> None:
-        if not task_id:
+        if not task_id and not proposal_message_id:
             return
-        task = (
-            await db.execute(
-                select(WorkspaceTask).where(
-                    WorkspaceTask.id == task_id,
-                    WorkspaceTask.workspace_id == workspace_id,
-                    WorkspaceTask.deleted_at.is_(None),
+        task: WorkspaceTask | None = None
+        if task_id:
+            task = (
+                await db.execute(
+                    select(WorkspaceTask).where(
+                        WorkspaceTask.id == task_id,
+                        WorkspaceTask.workspace_id == workspace_id,
+                        WorkspaceTask.deleted_at.is_(None),
+                    )
                 )
-            )
-        ).scalar_one_or_none()
-        if not task:
-            return
+            ).scalar_one_or_none()
 
-        if escalated_reason or failed_reason:
-            task.status = "blocked"
-            task.description = (escalated_reason or failed_reason)[:1000]
-        elif task.status != "blocked":
-            #工蜂在回合内若未主动挂起阻塞，主干回合正常收敛后自动勾为完成
-            task.status = "done"
+        next_task_state = "blocked" if (escalated_reason or failed_reason) else "done"
+        prog_changed = False
+        obj_id: str | None = None
+        if task is not None:
+            if escalated_reason or failed_reason:
+                task.status = "blocked"
+                task.description = (escalated_reason or failed_reason)[:1000]
+            elif task.status != "blocked":
+                #工蜂在回合内若未主动挂起阻塞，主干回合正常收敛后自动勾为完成
+                task.status = "done"
+            next_task_state = task.status
+            obj_id = task.objective_id
+            prog_changed = await self._recompute_objective_progress(db, workspace_id, obj_id)
 
-        prog_changed = await self._recompute_objective_progress(db, workspace_id, task.objective_id)
+        updated_proposal_payload: dict[str, Any] | None = None
+        if proposal_message_id:
+            prop_msg = (
+                await db.execute(
+                    select(WorkspaceMessage).where(
+                        WorkspaceMessage.id == proposal_message_id,
+                        WorkspaceMessage.workspace_id == workspace_id,
+                        WorkspaceMessage.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if prop_msg and isinstance(prop_msg.meta, dict) and prop_msg.meta.get("card_type") == "task_proposal":
+                meta_copy = dict(prop_msg.meta)
+                prop_data = dict(meta_copy.get("proposal") or {})
+                prop_data["state"] = "blocked" if next_task_state == "blocked" else "done"
+                if escalated_reason or failed_reason:
+                    prop_data["error_note"] = (escalated_reason or failed_reason)[:600]
+                meta_copy["proposal"] = prop_data
+                prop_msg.meta = meta_copy
+                prop_msg.status = prop_data["state"]
+                updated_proposal_payload = self._serialize_message(prop_msg)
+
         await db.commit()
-        await event_bus.publish(
-            "task.updated",
-            {"action": "auto_transition", "task_id": task.id, "status": task.status},
-            workspace_id=workspace_id,
-        )
+        if task is not None:
+            await event_bus.publish(
+                "task.updated",
+                {"action": "auto_transition", "task_id": task.id, "status": task.status},
+                workspace_id=workspace_id,
+            )
         if prog_changed:
             await event_bus.publish(
                 "objective.updated",
-                {"objective_id": task.objective_id},
+                {"objective_id": obj_id},
+                workspace_id=workspace_id,
+            )
+        if updated_proposal_payload is not None:
+            await event_bus.publish(
+                "message.updated",
+                updated_proposal_payload,
                 workspace_id=workspace_id,
             )
         await self.push_workspace_corridor_contexts(db, workspace_id)
@@ -389,8 +429,10 @@ class Orchestrator:
         office_rules = (
             render_effective_rules_for_agent(bb, agent.id)[:4000] if (connected_to_bb and bb) else ""
         )
+        pending_proposals = await self.list_workspace_task_proposals(db, workspace, state_filter="pending")
         return {
             "workspace_id": workspace.id,
+            "workspace_slug": workspace.slug,
             "workspace_name": workspace.name,
             "agent_slug": agent.slug,
             "display_name": agent.display_name,
@@ -402,6 +444,7 @@ class Orchestrator:
             "human_guardrails": guardrails,
             "blackboard_content": office_rules,
             "objectives": objectives_payload,
+            "pending_task_proposals": pending_proposals,
             "assigned_tasks": [
                 {"id": t.id, "status": t.status, "title": t.title, "description": (t.description or "")[:300]}
                 for t in tasks
@@ -494,10 +537,13 @@ class Orchestrator:
         ).scalar_one_or_none()
 
         sections: list[str] = [
-            "[Blackboard Roundtable - Read-Only Shadow Fork]\n"
-            f"You are seated at the central Blackboard Roundtable as @{agent.slug} ({agent.display_name}).\n"
-            "This turn runs inside an ephemeral read-only Shadow Fork: do NOT modify files, and do NOT emit `delegate:` commands.\n"
-            "Contribute concrete, high-signal insights grounded in your working directory and accumulated session memory."
+            "[Blackboard Workspace - Persistent Main Session]\n"
+            f"You are working in the shared Blackboard Workspace as @{agent.slug} ({agent.display_name}).\n"
+            "This turn runs directly on your persistent Main Session: you may inspect and write intermediate files, "
+            "drafts, scripts, and data inside your working directory as permitted by your station execution policy.\n"
+            "When you determine a formal task should be initiated for confirmation (by `human`, a specific peer "
+            "`@slug`, or `any-agent`) before execution, call `bee_propose_task` (or run `bee-work task propose ...`) "
+            "so an interactive Task Confirmation Card is rendered in the office chat window."
         ]
         if allow_pass:
             sections.append(
@@ -518,8 +564,8 @@ class Orchestrator:
             if rendered_rules:
                 sections.append(f"[Office Rules]\n{rendered_rules[:1400]}")
         if recent_lines:
-            sections.append("[Recent Roundtable Context]\n" + "\n".join(recent_lines[-4:]))
-        sections.append(f"[Current Roundtable Topic]\n{human_content}")
+            sections.append("[Recent Workspace Chat]\n" + "\n".join(recent_lines[-4:]))
+        sections.append(f"[Current Workspace Message]\n{human_content}")
         return "\n\n".join(sections)
 
     async def handle_external_session_turn(self, device_id: str, payload: dict[str, Any]) -> None:
@@ -816,7 +862,7 @@ class Orchestrator:
                         collaboration_depth=collaboration_depth,
                         visited_slugs=visited | {target.slug.lower()},
                         allow_pass=False,
-                        execution_mode="shadow_fork",
+                        execution_mode="trunk",
                         turn_source="roundtable",
                         round_id=msg.id,
                     )
@@ -861,7 +907,7 @@ class Orchestrator:
                     collaboration_depth=collaboration_depth,
                     visited_slugs=visited | {target.slug.lower()},
                     allow_pass=True,
-                    execution_mode="shadow_fork",
+                    execution_mode="trunk",
                     turn_source="roundtable",
                     round_id=msg_id,
                 )
@@ -954,7 +1000,7 @@ class Orchestrator:
                 collaboration_depth=collaboration_depth,
                 visited_slugs=visited | {fallback_seat.slug.lower()},
                 allow_pass=False,
-                execution_mode="shadow_fork",
+                execution_mode="trunk",
                 turn_source="roundtable",
                 round_id=msg_id,
             )
@@ -964,6 +1010,589 @@ class Orchestrator:
                 {"round_id": msg_id, "phase": "done"},
                 workspace_id=workspace_id,
             )
+
+    @staticmethod
+    def _serialize_message(msg: WorkspaceMessage) -> dict[str, Any]:
+        return {
+            "id": msg.id,
+            "sender_type": msg.sender_type,
+            "sender_id": msg.sender_id,
+            "sender_name": msg.sender_name,
+            "content": msg.content,
+            "mentions": list(msg.mentions or []),
+            "meta": dict(msg.meta or {}),
+            "status": msg.status,
+            "created_at": msg.created_at.isoformat(),
+        }
+
+    @staticmethod
+    def _resolve_roster_agent(roster: list[AgentProfile], ref: str) -> AgentProfile | None:
+        clean = (ref or "").strip().lstrip("@")
+        if not clean:
+            return None
+        lower = clean.lower()
+        return next(
+            (
+                a
+                for a in roster
+                if a.id == clean or a.slug.lower() == lower or a.display_name.strip().lower() == lower
+            ),
+            None,
+        )
+
+    async def list_workspace_task_proposals(
+        self,
+        db: AsyncSession,
+        workspace: Workspace,
+        *,
+        state_filter: str = "",
+        limit: int = 30,
+    ) -> list[dict[str, Any]]:
+        rows = (
+            await db.execute(
+                select(WorkspaceMessage)
+                .where(
+                    WorkspaceMessage.workspace_id == workspace.id,
+                    WorkspaceMessage.deleted_at.is_(None),
+                )
+                .order_by(WorkspaceMessage.created_at.desc())
+                .limit(200)
+            )
+        ).scalars().all()
+        want_state = state_filter.strip().lower()
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            meta = row.meta if isinstance(row.meta, dict) else {}
+            if meta.get("card_type") != "task_proposal":
+                continue
+            prop = dict(meta.get("proposal") or {})
+            if not prop:
+                continue
+            if want_state and str(prop.get("state") or "").lower() != want_state:
+                continue
+            prop.setdefault("id", row.id)
+            prop.setdefault("created_at", row.created_at.isoformat())
+            items.append(prop)
+            if len(items) >= limit:
+                break
+        items.reverse()
+        return items
+
+    async def propose_workspace_task(
+        self,
+        *,
+        db: AsyncSession,
+        workspace: Workspace,
+        title: str,
+        summary: str = "",
+        instruction: str = "",
+        assignee_ref: str = "",
+        confirm_by: str = "human",
+        objective_id: str | None = None,
+        rule_conflict: bool = False,
+        proposer_agent: AgentProfile | None = None,
+        proposer_human_name: str = "",
+        proposer_human_id: str | None = None,
+    ) -> dict[str, Any]:
+        """由工蜂（通过 bee-work CLI 或 MCP）或人类发起结构化待确认任务卡片，支持人类、指定工蜂或其他连通工蜂确认。"""
+        clean_title = (title or "").strip()[:240]
+        if not clean_title:
+            raise ValueError("Task title is required")
+        clean_summary = (summary or "").strip()[:4000]
+        clean_instruction = (instruction or "").strip()[:8000] or clean_title
+
+        roster = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace.id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        if not roster:
+            raise ValueError("No workers are stationed in this workspace")
+
+        topology = build_workspace_topology(roster, _extract_corridors(workspace))
+        reachable_ids: set[str] = set()
+        if proposer_agent is not None:
+            reachable_ids = {str(p["id"]) for p in topology.reachable_peers_for(proposer_agent.id)}
+
+        # 解析执行方工蜂（默认发起工蜂自身，否则取顺位第 1 的黑板连通工蜂）
+        assignee: AgentProfile | None = None
+        if assignee_ref.strip():
+            assignee = self._resolve_roster_agent(roster, assignee_ref)
+            if assignee is None:
+                raise ValueError(f"Assignee worker '{assignee_ref}' not found in workspace")
+            if proposer_agent is not None and assignee.id != proposer_agent.id and assignee.id not in reachable_ids:
+                raise ValueError(
+                    f"Assignee @{assignee.slug} is physically disconnected from @{proposer_agent.slug} on the 3D hex grid."
+                )
+        elif proposer_agent is not None:
+            assignee = proposer_agent
+        else:
+            bb_ids = set(topology.blackboard_agent_ids())
+            ordered = order_agents_by_roundtable(workspace.layout_config, [a for a in roster if a.id in bb_ids])
+            assignee = ordered[0] if ordered else roster[0]
+
+        # 解析确认方：human | any_agent | 指定 @工蜂（若标记规则冲突则强制要求人类确认）
+        raw_cb = (confirm_by or "human").strip()
+        cb_lower = raw_cb.lower()
+        forced_human = bool(rule_conflict)
+        confirm_mode = "human"
+        confirm_agent: AgentProfile | None = None
+
+        if forced_human or cb_lower in ("", "human", "user", "owner", "admin"):
+            confirm_mode = "human"
+        elif cb_lower in ("any-agent", "any_agent", "any-ai", "any_ai", "peer", "peers", "ai"):
+            if proposer_agent is not None:
+                candidate_peers = [a for a in roster if a.id in reachable_ids and a.id != proposer_agent.id]
+            else:
+                candidate_peers = list(roster)
+            confirm_mode = "any_agent" if candidate_peers else "human"
+        else:
+            confirm_agent = self._resolve_roster_agent(roster, raw_cb)
+            if confirm_agent is None:
+                raise ValueError(f"Confirming worker '{raw_cb}' not found in workspace")
+            if proposer_agent is not None and confirm_agent.id == proposer_agent.id:
+                raise ValueError(
+                    "Proposer cannot designate itself as sole AI approver; use 'human', 'any-agent', or a peer '@slug'."
+                )
+            if proposer_agent is not None and confirm_agent.id not in reachable_ids:
+                raise ValueError(
+                    f"Confirming worker @{confirm_agent.slug} is physically disconnected from @{proposer_agent.slug}."
+                )
+            confirm_mode = "agent"
+
+        # 解析关联的中央黑板目标（若当前办公室已有进行中目标则自动归属）
+        resolved_obj_id: str | None = (objective_id or "").strip() or None
+        if resolved_obj_id:
+            obj_chk = (
+                await db.execute(
+                    select(WorkspaceObjective).where(
+                        WorkspaceObjective.id == resolved_obj_id,
+                        WorkspaceObjective.workspace_id == workspace.id,
+                        WorkspaceObjective.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if obj_chk is None:
+                resolved_obj_id = None
+        if not resolved_obj_id and proposer_agent is not None:
+            active_caller_t = (
+                await db.execute(
+                    select(WorkspaceTask)
+                    .where(
+                        WorkspaceTask.workspace_id == workspace.id,
+                        WorkspaceTask.assignee_agent_id == proposer_agent.id,
+                        WorkspaceTask.status == "in_progress",
+                        WorkspaceTask.deleted_at.is_(None),
+                    )
+                    .order_by(WorkspaceTask.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if active_caller_t and active_caller_t.objective_id:
+                resolved_obj_id = active_caller_t.objective_id
+        if not resolved_obj_id:
+            latest_obj = (
+                await db.execute(
+                    select(WorkspaceObjective)
+                    .where(
+                        WorkspaceObjective.workspace_id == workspace.id,
+                        WorkspaceObjective.status != "done",
+                        WorkspaceObjective.deleted_at.is_(None),
+                    )
+                    .order_by(WorkspaceObjective.created_at.desc())
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            if latest_obj:
+                resolved_obj_id = latest_obj.id
+
+        msg_id = str(uuid.uuid4())
+        proposer_slug = proposer_agent.slug if proposer_agent else ""
+        proposer_name = (
+            proposer_agent.display_name
+            if proposer_agent
+            else (proposer_human_name.strip() or "Operator")
+        )
+        mentions: list[str] = []
+        for s in (assignee.slug, confirm_agent.slug if confirm_agent else ""):
+            if s and s.lower() not in mentions:
+                mentions.append(s.lower())
+
+        proposal_data: dict[str, Any] = {
+            "id": msg_id,
+            "title": clean_title,
+            "summary": clean_summary,
+            "instruction": clean_instruction,
+            "proposer_type": "agent" if proposer_agent else "human",
+            "proposer_agent_id": proposer_agent.id if proposer_agent else None,
+            "proposer_slug": proposer_slug,
+            "proposer_name": proposer_name,
+            "assignee_agent_id": assignee.id,
+            "assignee_slug": assignee.slug,
+            "assignee_name": assignee.display_name,
+            "objective_id": resolved_obj_id,
+            "confirm_mode": confirm_mode,
+            "confirm_agent_id": confirm_agent.id if confirm_agent else None,
+            "confirm_agent_slug": confirm_agent.slug if confirm_agent else "",
+            "confirm_agent_name": confirm_agent.display_name if confirm_agent else "",
+            "rule_conflict": bool(rule_conflict),
+            "forced_human_confirm": forced_human,
+            "state": "pending",
+            "decided_by_type": "",
+            "decided_by_name": "",
+            "decided_by_slug": "",
+            "decision_note": "",
+            "decided_at": "",
+            "linked_task_id": "",
+        }
+
+        msg = WorkspaceMessage(
+            id=msg_id,
+            workspace_id=workspace.id,
+            sender_type="agent" if proposer_agent else "human",
+            sender_id=proposer_agent.id if proposer_agent else proposer_human_id,
+            sender_name=proposer_name,
+            content=clean_title,
+            mentions=mentions,
+            collaboration_depth=0,
+            status="pending_confirm",
+            meta={
+                "card_type": "task_proposal",
+                "turn_source": "task_proposal",
+                "provider_id": proposer_agent.provider_id if proposer_agent else "",
+                "proposal": proposal_data,
+            },
+        )
+        db.add(msg)
+        await db.commit()
+        await db.refresh(msg)
+        proposal_data["created_at"] = msg.created_at.isoformat()
+
+        await event_bus.publish(
+            "message.created",
+            self._serialize_message(msg),
+            workspace_id=workspace.id,
+        )
+        await self.push_workspace_corridor_contexts(db, workspace.id)
+
+        # 若指定了其他工蜂或任意连通工蜂确认，自动沿 3D 过道唤醒审核方工蜂进行裁决
+        reviewer_target: AgentProfile | None = None
+        if confirm_mode == "agent" and confirm_agent is not None:
+            reviewer_target = confirm_agent
+        elif confirm_mode == "any_agent":
+            peer_pool = [
+                a
+                for a in roster
+                if (proposer_agent is None or (a.id != proposer_agent.id and a.id in reachable_ids))
+                and a.device_id
+                and bridge_hub.is_online(a.device_id)
+            ]
+            ordered_peers = order_agents_by_roundtable(workspace.layout_config, peer_pool)
+            reviewer_target = ordered_peers[0] if ordered_peers else None
+
+        if reviewer_target and reviewer_target.device_id and bridge_hub.is_online(reviewer_target.device_id):
+            origin_coord = (
+                (int(proposer_agent.hex_q or 0), int(proposer_agent.hex_r or 0))
+                if proposer_agent is not None
+                else (0, 0)
+            )
+            rev_path = topology.shortest_path_coords(
+                origin_coord,
+                (int(reviewer_target.hex_q or 0), int(reviewer_target.hex_r or 0)),
+            )
+            await event_bus.publish(
+                "corridor.pulse",
+                {
+                    "kind": "consult_request",
+                    "from_slug": proposer_slug or "blackboard",
+                    "to_slug": reviewer_target.slug,
+                    "path": rev_path,
+                },
+                workspace_id=workspace.id,
+            )
+
+            bb = (
+                await db.execute(
+                    select(Blackboard)
+                    .where(Blackboard.workspace_id == workspace.id, Blackboard.deleted_at.is_(None))
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            rules_block = render_effective_rules_for_agent(bb, reviewer_target.id).strip() if bb else ""
+
+            review_lines = [
+                f"[Workspace Task Proposal Confirmation Request -> @{reviewer_target.slug}]",
+                f"Proposal ID: {msg.id}",
+                f"Initiated by: {('@' + proposer_slug + ' (' + proposer_name + ')') if proposer_slug else proposer_name}",
+                f"Target Assignee: @{assignee.slug} ({assignee.display_name})",
+                f"Task Title: {clean_title}",
+            ]
+            if clean_summary:
+                review_lines.append(f"Context / Intermediate Summary:\n{clean_summary}")
+            if clean_instruction and clean_instruction != clean_title:
+                review_lines.append(f"Execution Instruction:\n{clean_instruction}")
+            if rules_block:
+                review_lines.append(f"Active Office Rules:\n{rules_block[:1400]}")
+            review_lines.append(
+                "\nReview Protocol:\n"
+                "1. Verify whether this proposed task is accurate, ready to execute, and compliant with Office Rules.\n"
+                f"2. Call the `bee_decide_task` MCP tool with `proposal_id=\"{msg.id}\"`, "
+                "`action=\"approve\"` (or `\"reject\"`), and a concise `note` (or run CLI "
+                f"`bee-work task approve {msg.id} --note \"...\"` / `bee-work task reject {msg.id} --reason \"...\"`).\n"
+                "3. Reply briefly in chat stating your confirmation decision."
+            )
+            visited = {s for s in (proposer_slug.lower(), reviewer_target.slug.lower()) if s}
+            asyncio.create_task(
+                self._run_agent_turn(
+                    workspace_id=workspace.id,
+                    agent_id=reviewer_target.id,
+                    prompt="\n\n".join(review_lines),
+                    causation_id=msg.id,
+                    collaboration_depth=1,
+                    visited_slugs=visited,
+                    allow_pass=False,
+                    execution_mode="trunk",
+                    turn_source="task_review",
+                )
+            )
+
+        return {"message": self._serialize_message(msg), "proposal": proposal_data}
+
+    async def decide_workspace_task_proposal(
+        self,
+        *,
+        db: AsyncSession,
+        workspace: Workspace,
+        proposal_id: str,
+        action: str,
+        note: str = "",
+        actor_type: str,
+        actor_name: str,
+        actor_id: str | None = None,
+        actor_agent: AgentProfile | None = None,
+    ) -> dict[str, Any]:
+        """确认或驳回聊天窗内的待确认任务卡片；确认后自动写入中央黑板看板「进行中」并派发给执行工蜂主 Session。"""
+        norm_action = (action or "").strip().lower()
+        if norm_action not in ("approve", "reject"):
+            raise ValueError("action must be 'approve' or 'reject'")
+
+        msg = (
+            await db.execute(
+                select(WorkspaceMessage).where(
+                    WorkspaceMessage.id == proposal_id,
+                    WorkspaceMessage.workspace_id == workspace.id,
+                    WorkspaceMessage.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if not msg or not isinstance(msg.meta, dict) or msg.meta.get("card_type") != "task_proposal":
+            raise LookupError("Task proposal not found")
+
+        meta_copy = dict(msg.meta)
+        prop = dict(meta_copy.get("proposal") or {})
+        cur_state = str(prop.get("state") or "pending")
+        if cur_state != "pending":
+            raise ValueError(f"Task proposal is already '{cur_state}'")
+
+        roster = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == workspace.id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        topology = build_workspace_topology(roster, _extract_corridors(workspace))
+
+        # 权限校验：人类始终拥有最高裁决权；工蜂裁决须满足卡片指定的 confirm_mode 与非自审约束
+        if actor_type == "agent":
+            if actor_agent is None:
+                raise PermissionError("Agent identity required for AI task confirmation")
+            if prop.get("forced_human_confirm") or prop.get("confirm_mode") == "human":
+                raise PermissionError("This task proposal requires human confirmation")
+            c_mode = str(prop.get("confirm_mode") or "human")
+            if c_mode == "agent" and actor_agent.id != prop.get("confirm_agent_id"):
+                expected_slug = prop.get("confirm_agent_slug") or prop.get("confirm_agent_name") or "designated reviewer"
+                raise PermissionError(f"Only @{expected_slug} or the human operator can confirm this task")
+            if c_mode == "any_agent":
+                if actor_agent.id == prop.get("proposer_agent_id"):
+                    raise PermissionError("Proposing worker cannot self-approve an 'any-agent' task proposal")
+                proposer_id = str(prop.get("proposer_agent_id") or "")
+                if proposer_id:
+                    peer_ids = {str(p["id"]) for p in topology.reachable_peers_for(proposer_id)}
+                    if actor_agent.id not in peer_ids:
+                        raise PermissionError("Confirming worker is not connected to the proposer via 3D corridors")
+
+        now_iso = datetime.now(UTC).isoformat()
+        clean_note = (note or "").strip()[:1000]
+        prop["decided_by_type"] = actor_type
+        prop["decided_by_name"] = actor_name
+        prop["decided_by_slug"] = actor_agent.slug if actor_agent else ""
+        prop["decision_note"] = clean_note
+        prop["decided_at"] = now_iso
+
+        if norm_action == "reject":
+            prop["state"] = "rejected"
+            meta_copy["proposal"] = prop
+            msg.meta = meta_copy
+            msg.status = "rejected"
+            await db.commit()
+            await db.refresh(msg)
+            serialized = self._serialize_message(msg)
+            await event_bus.publish("message.updated", serialized, workspace_id=workspace.id)
+            await self.push_workspace_corridor_contexts(db, workspace.id)
+            return {"message": serialized, "proposal": prop}
+
+        # norm_action == "approve": 联动中央黑板看板（进入进行中）并派发给执行工蜂主 Session
+        assignee_id = str(prop.get("assignee_agent_id") or "")
+        assignee = next((a for a in roster if a.id == assignee_id), None)
+        if assignee is None and prop.get("assignee_slug"):
+            assignee = self._resolve_roster_agent(roster, str(prop["assignee_slug"]))
+        if assignee is None:
+            raise ValueError("Target assignee worker no longer exists in this workspace")
+
+        parent_obj_id = str(prop.get("objective_id") or "").strip() or None
+        if parent_obj_id:
+            obj_row = (
+                await db.execute(
+                    select(WorkspaceObjective).where(
+                        WorkspaceObjective.id == parent_obj_id,
+                        WorkspaceObjective.workspace_id == workspace.id,
+                        WorkspaceObjective.deleted_at.is_(None),
+                    )
+                )
+            ).scalar_one_or_none()
+            if obj_row is None:
+                parent_obj_id = None
+
+        task_title = str(prop.get("title") or msg.content)[:240]
+        task_desc = (str(prop.get("summary") or "") or str(prop.get("instruction") or ""))[:1000]
+
+        linked_task: WorkspaceTask | None = None
+        if parent_obj_id:
+            existing_todo = (
+                await db.execute(
+                    select(WorkspaceTask)
+                    .where(
+                        WorkspaceTask.workspace_id == workspace.id,
+                        WorkspaceTask.objective_id == parent_obj_id,
+                        WorkspaceTask.assignee_agent_id == assignee.id,
+                        WorkspaceTask.status == "todo",
+                        WorkspaceTask.deleted_at.is_(None),
+                    )
+                    .order_by(WorkspaceTask.created_at.asc())
+                )
+            ).scalars().all()
+            linked_task = next(
+                (t for t in existing_todo if t.title.strip().lower() == task_title.lower()),
+                None,
+            )
+
+        if linked_task is not None:
+            linked_task.status = "in_progress"
+            if task_desc and not (linked_task.description or "").strip():
+                linked_task.description = task_desc
+        else:
+            linked_task = WorkspaceTask(
+                workspace_id=workspace.id,
+                objective_id=parent_obj_id,
+                assignee_agent_id=assignee.id,
+                title=task_title,
+                description=task_desc,
+                status="in_progress",
+            )
+            db.add(linked_task)
+        await db.flush()
+        prog_changed = await self._recompute_objective_progress(db, workspace.id, linked_task.objective_id)
+
+        prop["state"] = "executing"
+        prop["linked_task_id"] = linked_task.id
+        if linked_task.objective_id:
+            prop["objective_id"] = linked_task.objective_id
+        meta_copy["proposal"] = prop
+        msg.meta = meta_copy
+        msg.status = "executing"
+        await db.commit()
+        await db.refresh(msg)
+
+        serialized = self._serialize_message(msg)
+        await event_bus.publish("message.updated", serialized, workspace_id=workspace.id)
+        await event_bus.publish(
+            "task.updated",
+            {"action": "proposal_approved", "task_id": linked_task.id, "proposal_id": msg.id},
+            workspace_id=workspace.id,
+        )
+        if prog_changed:
+            await event_bus.publish(
+                "objective.updated",
+                {"objective_id": linked_task.objective_id},
+                workspace_id=workspace.id,
+            )
+        await self.push_workspace_corridor_contexts(db, workspace.id)
+
+        origin_coord = (
+            (int(actor_agent.hex_q or 0), int(actor_agent.hex_r or 0))
+            if actor_agent is not None
+            else (0, 0)
+        )
+        exec_path = topology.shortest_path_coords(
+            origin_coord,
+            (int(assignee.hex_q or 0), int(assignee.hex_r or 0)),
+        )
+        await event_bus.publish(
+            "corridor.pulse",
+            {
+                "kind": "commit_contract",
+                "from_slug": actor_agent.slug if actor_agent else "blackboard",
+                "to_slug": assignee.slug,
+                "path": exec_path,
+            },
+            workspace_id=workspace.id,
+        )
+
+        approver_label = f"@{actor_agent.slug} ({actor_name})" if actor_agent else actor_name
+        proposer_label = (
+            f"@{prop['proposer_slug']} ({prop['proposer_name']})"
+            if prop.get("proposer_slug")
+            else str(prop.get("proposer_name") or "Operator")
+        )
+        exec_lines = [
+            f"[Confirmed Workspace Task -> @{assignee.slug}]",
+            f"Task ID: {linked_task.id} (Proposal ID: {msg.id})",
+            f"Proposed by: {proposer_label}",
+            f"Confirmed by: {approver_label}" + (f" — Note: {clean_note}" if clean_note else ""),
+            f"Task Title: {task_title}",
+        ]
+        if prop.get("summary"):
+            exec_lines.append(f"Context / Intermediate Basis:\n{prop['summary']}")
+        exec_lines.append(f"Action Instruction:\n{prop.get('instruction') or task_title}")
+
+        visited = {assignee.slug.lower()}
+        if actor_agent:
+            visited.add(actor_agent.slug.lower())
+        asyncio.create_task(
+            self._run_agent_turn(
+                workspace_id=workspace.id,
+                agent_id=assignee.id,
+                prompt="\n\n".join(exec_lines),
+                causation_id=msg.id,
+                collaboration_depth=1,
+                visited_slugs=visited,
+                allow_pass=False,
+                execution_mode="trunk",
+                turn_source="task_proposal",
+                linked_task_id=linked_task.id,
+                proposal_message_id=msg.id,
+            )
+        )
+        return {"message": serialized, "proposal": prop, "task_id": linked_task.id}
 
     async def commit_roundtable(
         self,
@@ -1897,6 +2526,75 @@ class Orchestrator:
                     "text": f"Marked step '{blocked_task.title}' as blocked on Central Blackboard awaiting human decision.",
                 }
 
+            if tool_name == "bee_list_task_proposals":
+                state_arg = str(arguments.get("state") or "").strip()
+                items = await self.list_workspace_task_proposals(db, workspace, state_filter=state_arg)
+                return {
+                    "ok": True,
+                    "result": {"items": items},
+                    "text": json.dumps({"items": items}, ensure_ascii=False, indent=2),
+                }
+
+            if tool_name == "bee_propose_task":
+                if caller_mode == "shadow_fork":
+                    return {
+                        "ok": False,
+                        "error": "Read-only consultation fork cannot propose tasks.",
+                    }
+                try:
+                    created = await self.propose_workspace_task(
+                        db=db,
+                        workspace=workspace,
+                        title=str(arguments.get("title") or ""),
+                        summary=str(arguments.get("summary") or ""),
+                        instruction=str(arguments.get("instruction") or ""),
+                        assignee_ref=str(arguments.get("assignee") or arguments.get("assignee_slug") or ""),
+                        confirm_by=str(arguments.get("confirm_by") or "human"),
+                        objective_id=str(arguments.get("objective_id") or "").strip() or None,
+                        rule_conflict=bool(arguments.get("rule_conflict", False)),
+                        proposer_agent=caller,
+                    )
+                except ValueError as exc:
+                    return {"ok": False, "error": str(exc)}
+                prop_res = created["proposal"]
+                return {
+                    "ok": True,
+                    "result": prop_res,
+                    "text": json.dumps(prop_res, ensure_ascii=False, indent=2),
+                }
+
+            if tool_name == "bee_decide_task":
+                if caller_mode == "shadow_fork":
+                    return {
+                        "ok": False,
+                        "error": "Read-only consultation fork cannot approve or reject task proposals.",
+                    }
+                raw_pid = str(arguments.get("proposal_id") or "").strip()
+                raw_act = str(arguments.get("action") or "").strip()
+                raw_note = str(arguments.get("note") or arguments.get("reason") or "").strip()
+                if not raw_pid or not raw_act:
+                    return {"ok": False, "error": "proposal_id and action ('approve' or 'reject') are required"}
+                try:
+                    decided = await self.decide_workspace_task_proposal(
+                        db=db,
+                        workspace=workspace,
+                        proposal_id=raw_pid,
+                        action=raw_act,
+                        note=raw_note,
+                        actor_type="agent",
+                        actor_name=caller.display_name,
+                        actor_id=caller.id,
+                        actor_agent=caller,
+                    )
+                except (LookupError, PermissionError, ValueError) as exc:
+                    return {"ok": False, "error": str(exc)}
+                prop_res = decided["proposal"]
+                return {
+                    "ok": True,
+                    "result": prop_res,
+                    "text": json.dumps(prop_res, ensure_ascii=False, indent=2),
+                }
+
             raw_peer_slug = str(arguments.get("peer_slug") or "").strip().lstrip("@").lower()
             if not raw_peer_slug:
                 return {"ok": False, "error": "peer_slug is required"}
@@ -2178,6 +2876,7 @@ class Orchestrator:
         round_id: str | None = None,
         peer_origin_slug: str | None = None,
         linked_task_id: str | None = None,
+        proposal_message_id: str | None = None,
     ) -> AgentTurnOutcome:
         is_shadow = execution_mode == "shadow_fork"
         factory = get_session_factory()
@@ -2189,8 +2888,14 @@ class Orchestrator:
                 )
             ).scalar_one_or_none()
             if not pre_agent:
-                if not is_shadow and linked_task_id:
-                    await self._finalize_linked_task(pre_db, workspace_id, linked_task_id, failed_reason="Agent not found")
+                if not is_shadow and (linked_task_id or proposal_message_id):
+                    await self._finalize_linked_task(
+                        pre_db,
+                        workspace_id,
+                        linked_task_id,
+                        failed_reason="Agent not found",
+                        proposal_message_id=proposal_message_id,
+                    )
                 return AgentTurnOutcome(ok=False, error="Agent not found")
             pre_slug = pre_agent.slug
             lock = None if is_shadow else self._get_execution_lock(pre_agent)
@@ -2251,6 +2956,7 @@ class Orchestrator:
                 round_id=round_id,
                 peer_origin_slug=peer_origin_slug,
                 linked_task_id=linked_task_id,
+                proposal_message_id=proposal_message_id,
             )
         finally:
             if lock is not None and lock.locked():
@@ -2272,6 +2978,7 @@ class Orchestrator:
         round_id: str | None,
         peer_origin_slug: str | None,
         linked_task_id: str | None = None,
+        proposal_message_id: str | None = None,
     ) -> AgentTurnOutcome:
         is_shadow = execution_mode == "shadow_fork"
 
@@ -2307,9 +3014,13 @@ class Orchestrator:
                         {"agent_id": agent.id, "slug": agent.slug, "state": "offline", "error": agent.last_error},
                         workspace_id=workspace_id,
                     )
-                if not is_shadow and linked_task_id:
+                if not is_shadow and (linked_task_id or proposal_message_id):
                     await self._finalize_linked_task(
-                        db, workspace_id, linked_task_id, failed_reason="Bound bridge device is offline"
+                        db,
+                        workspace_id,
+                        linked_task_id,
+                        failed_reason="Bound bridge device is offline",
+                        proposal_message_id=proposal_message_id,
                     )
                 return AgentTurnOutcome(ok=False, error="Bound bridge device is offline")
 
@@ -2361,6 +3072,7 @@ class Orchestrator:
                         "state": "thinking",
                         "turn_id": turn_id,
                         "execution_mode": execution_mode,
+                        "allow_pass": allow_pass,
                     },
                     workspace_id=workspace_id,
                 )
@@ -2398,9 +3110,13 @@ class Orchestrator:
                     agent.runtime_state = "offline"
                     agent.last_error = "Failed to send turn to bridge"
                     await db.commit()
-                if not is_shadow and linked_task_id:
+                if not is_shadow and (linked_task_id or proposal_message_id):
                     await self._finalize_linked_task(
-                        db, workspace_id, linked_task_id, failed_reason="Failed to send turn to bridge"
+                        db,
+                        workspace_id,
+                        linked_task_id,
+                        failed_reason="Failed to send turn to bridge",
+                        proposal_message_id=proposal_message_id,
                     )
                 return AgentTurnOutcome(ok=False, error="Failed to send turn to bridge")
 
@@ -2665,8 +3381,14 @@ class Orchestrator:
                         },
                         workspace_id=workspace_id,
                     )
-                if not is_shadow and linked_task_id:
-                    await self._finalize_linked_task(db, workspace_id, linked_task_id, failed_reason=error_msg)
+                if not is_shadow and (linked_task_id or proposal_message_id):
+                    await self._finalize_linked_task(
+                        db,
+                        workspace_id,
+                        linked_task_id,
+                        failed_reason=error_msg,
+                        proposal_message_id=proposal_message_id,
+                    )
                 return AgentTurnOutcome(ok=False, error=error_msg)
 
             reply_meta: dict[str, Any] = {
@@ -2788,11 +3510,19 @@ class Orchestrator:
                         workspace_id=workspace_id,
                     )
                     await self._finalize_linked_task(
-                        db, workspace_id, esc_task_id, escalated_reason=escalate_reason
+                        db,
+                        workspace_id,
+                        esc_task_id,
+                        escalated_reason=escalate_reason,
+                        proposal_message_id=proposal_message_id,
                     )
-                elif linked_task_id:
+                elif linked_task_id or proposal_message_id:
                     await self._finalize_linked_task(
-                        db, workspace_id, linked_task_id, failed_reason=error_msg
+                        db,
+                        workspace_id,
+                        linked_task_id,
+                        failed_reason=error_msg,
+                        proposal_message_id=proposal_message_id,
                     )
 
                 if delegates and collaboration_depth < workspace.max_collaboration_depth:

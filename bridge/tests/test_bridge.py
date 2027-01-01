@@ -543,6 +543,9 @@ async def test_mcp_corridor_jsonrpc_and_shadow_fork_session_ref_suppression(tmp_
             "bee_handoff_task",
             "bee_blackboard_create_objective",
             "bee_blackboard_update",
+            "bee_propose_task",
+            "bee_decide_task",
+            "bee_list_task_proposals",
             "bee_blackboard_raise_decision",
         ]
 
@@ -643,4 +646,87 @@ def test_worker_scoped_skill_discovery_and_invocation(tmp_path):
     augmented = augment_prompt_with_invoked_skills("@trade-lead /bee-objective 接下德国 2000 件壁灯询盘", skills)
     assert "[Invoked Skill: bee-objective (目标下达)]" in augmented
     assert "bee_blackboard_create_objective" in augmented
+
+
+async def test_bee_work_task_cli_via_local_ipc(tmp_path):
+    import asyncio
+    import json as _json
+
+    from bee_bridge.cli import bee_work_main
+    from bee_bridge.status_server import BridgeRuntimeStatus, LocalStatusServer
+
+    received: list[dict] = []
+
+    async def _fake_corridor_call(payload: dict) -> dict:
+        received.append(payload)
+        tool = payload.get("tool")
+        args = payload.get("arguments") or {}
+        if tool == "bee_propose_task":
+            return {"ok": True, "result": {"id": "prop-101", "state": "pending", "title": args.get("title")}}
+        if tool == "bee_decide_task":
+            return {"ok": True, "result": {"id": args.get("proposal_id"), "state": "executing"}}
+        return {"ok": True, "result": {"items": []}}
+
+    cfg = BridgeConfig(local_status_port=14529, allowed_roots=[str(tmp_path)])
+    srv = LocalStatusServer(cfg, BridgeRuntimeStatus(), on_corridor_call=_fake_corridor_call)
+    await srv.start()
+    try:
+        work_dir = tmp_path / "costing"
+        (work_dir / ".bee").mkdir(parents=True)
+        (work_dir / ".bee" / "corridor-context.json").write_text(
+            _json.dumps(
+                {
+                    "workspace_id": "ws-trade",
+                    "workspace_slug": "foreign-trade-office",
+                    "agent_profile_id": "ag-costing",
+                    "agent_slug": "costing",
+                    "local_status_port": 14529,
+                }
+            ),
+            encoding="utf-8",
+        )
+        cfg_file = tmp_path / "bridge.json"
+        cfg_file.write_text("{}", encoding="utf-8")
+
+        rc1 = await asyncio.to_thread(
+            bee_work_main,
+            [
+                "--config",
+                str(cfg_file),
+                "task",
+                "--working-dir",
+                str(work_dir),
+                "propose",
+                "--title",
+                "Draft PI for DE 500pcs",
+                "--assignee",
+                "@docs",
+                "--confirm-by",
+                "@lead",
+            ],
+        )
+        assert rc1 == 0
+        assert received[0]["tool"] == "bee_propose_task"
+        assert received[0]["arguments"]["confirm_by"] == "@lead"
+
+        rc2 = await asyncio.to_thread(
+            bee_work_main,
+            [
+                "--config",
+                str(cfg_file),
+                "task",
+                "--working-dir",
+                str(work_dir),
+                "approve",
+                "prop-101",
+                "--note",
+                "LGTM",
+            ],
+        )
+        assert rc2 == 0
+        assert received[1]["tool"] == "bee_decide_task"
+        assert received[1]["arguments"]["action"] == "approve"
+    finally:
+        await srv.stop()
+
 

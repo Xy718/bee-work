@@ -11,6 +11,7 @@ dependencies = [
 
 [project.scripts]
 bee-bridge = "bee_bridge.cli:main"
+bee-work = "bee_bridge.cli:bee_work_main"
 
 [dependency-groups]
 dev = [

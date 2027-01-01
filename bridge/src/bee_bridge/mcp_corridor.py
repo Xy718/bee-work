@@ -190,6 +190,91 @@ def build_mcp_tools_list(working_dir: str = "") -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "bee_propose_task",
+            "description": (
+                "Propose a structured Task Card in the office chat window for confirmation before execution. "
+                "Supports confirmation by the human operator ('human'), a specific corridor-connected peer ('@slug'), "
+                "or any connected peer worker ('any-agent'). Once confirmed, the task is automatically added to the "
+                "Central Blackboard Kanban ('in_progress') and dispatched to the assignee's Main Session."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "title": {
+                        "type": "string",
+                        "description": "Concise, actionable task title.",
+                    },
+                    "summary": {
+                        "type": "string",
+                        "description": "Intermediate findings, calculation basis, or context for the reviewer.",
+                    },
+                    "instruction": {
+                        "type": "string",
+                        "description": "Concrete execution instructions for the assignee once confirmed.",
+                    },
+                    "assignee": {
+                        "type": "string",
+                        "description": "Worker slug to execute the task once confirmed (defaults to yourself).",
+                    },
+                    "confirm_by": {
+                        "type": "string",
+                        "description": "Who should confirm execution: 'human', 'any-agent', or a specific '@peer-slug'.",
+                    },
+                    "objective_id": {
+                        "type": "string",
+                        "description": "Optional Central Blackboard Objective ID to link this task under.",
+                    },
+                    "rule_conflict": {
+                        "type": "boolean",
+                        "description": "Set true if this task requires an Office Rule exception (enforces human confirmation).",
+                    },
+                },
+                "required": ["title"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "bee_decide_task",
+            "description": (
+                "Approve or reject a pending Task Proposal Card in the office chat window when you are the designated "
+                "AI reviewer (or a connected peer on an 'any-agent' proposal)."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "proposal_id": {
+                        "type": "string",
+                        "description": "ID of the pending task proposal.",
+                    },
+                    "action": {
+                        "type": "string",
+                        "enum": ["approve", "reject"],
+                        "description": "Confirmation decision: 'approve' to execute or 'reject' to decline.",
+                    },
+                    "note": {
+                        "type": "string",
+                        "description": "Brief confirmation note or rejection reason.",
+                    },
+                },
+                "required": ["proposal_id", "action"],
+                "additionalProperties": False,
+            },
+        },
+        {
+            "name": "bee_list_task_proposals",
+            "description": "List Task Proposal Cards in the current office (optionally filtered by state such as 'pending').",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "state": {
+                        "type": "string",
+                        "description": "Optional state filter: 'pending', 'executing', 'done', 'blocked', or 'rejected'.",
+                    },
+                },
+                "additionalProperties": False,
+            },
+        },
+        {
             "name": "bee_blackboard_raise_decision",
             "description": (
                 "Flag a blocker or open decision requiring human ruling on the (0, 0) Central Blackboard "

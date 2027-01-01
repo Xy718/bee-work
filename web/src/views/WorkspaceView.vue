@@ -6,6 +6,7 @@ import {
   ArrowDown,
   ArrowLeft,
   ArrowLeftRight,
+  ArrowRight,
   ArrowUp,
   AtSign,
   BookOpen,
@@ -95,6 +96,35 @@ interface ToolCallEntry {
   tool?: string
 }
 
+interface TaskProposalPayload {
+  id: string
+  title: string
+  summary?: string
+  instruction?: string
+  proposer_type?: 'agent' | 'human'
+  proposer_agent_id?: string | null
+  proposer_slug?: string
+  proposer_name?: string
+  assignee_agent_id?: string
+  assignee_slug?: string
+  assignee_name?: string
+  objective_id?: string | null
+  confirm_mode?: 'human' | 'agent' | 'any_agent'
+  confirm_agent_id?: string | null
+  confirm_agent_slug?: string
+  confirm_agent_name?: string
+  rule_conflict?: boolean
+  forced_human_confirm?: boolean
+  state: 'pending' | 'executing' | 'done' | 'blocked' | 'rejected'
+  decided_by_type?: string
+  decided_by_name?: string
+  decided_by_slug?: string
+  decision_note?: string
+  error_note?: string
+  decided_at?: string
+  linked_task_id?: string
+}
+
 interface ChatMessage {
   id: string
   sender_type: string
@@ -103,6 +133,8 @@ interface ChatMessage {
   content: string
   mentions?: string[]
   meta?: {
+    card_type?: 'task_proposal'
+    proposal?: TaskProposalPayload
     source?: string
     terminal_role?: string
     execution_mode?: 'trunk' | 'shadow_fork'
@@ -260,13 +292,10 @@ const trunkQueueCounts = ref<Record<string, number>>({})
 const activeCorridorPulses = ref<Array<WorkspaceCorridorPulse & { expiresAt: number }>>([])
 let corridorPulseSweepTimer: ReturnType<typeof setTimeout> | null = null
 
-// Roundtable Commit-to-Trunk inline composer state
-const commitBarOpen = ref(false)
-const commitRoundId = ref('')
-const commitTargetIds = ref<string[]>([])
-const commitContractSummary = ref('')
-const commitInstruction = ref('')
-const committingRoundtable = ref(false)
+// Task Proposal Card inline decision UI state
+const decidingProposalId = ref('')
+const rejectingProposalId = ref('')
+const rejectReasonDraft = ref('')
 
 // @ keyboard autocomplete & worker /skill autocomplete state
 interface WorkerAvailableSkill {
@@ -869,66 +898,42 @@ function scheduleCorridorPulseSweep() {
   }, 900)
 }
 
-function openCommitFromMessage(m: ChatMessage) {
-  const roundId = m.meta?.round_id || ''
-  commitRoundId.value = roundId
-  const roundReplies = roundId
-    ? messages.value.filter(
-        (item) => item.sender_type === 'agent' && item.meta?.round_id === roundId,
-      )
-    : [m]
-
-  const responderIds = Array.from(
-    new Set(roundReplies.map((item) => item.sender_id).filter((id): id is string => Boolean(id))),
-  )
-  commitTargetIds.value =
-    m.sender_id && agents.value.some((a) => a.id === m.sender_id)
-      ? [m.sender_id]
-      : responderIds.length > 0
-        ? responderIds
-        : seatedRoundtableAgents.value.slice(0, 1).map((a) => a.id)
-
-  const summaryLines = (roundReplies.length > 0 ? roundReplies : [m]).map((item) => {
-    const compact = (item.content || '').replace(/\s+/g, ' ').trim()
-    const clipped = compact.length > 260 ? `${compact.slice(0, 260)}...` : compact
-    return `[${item.sender_name}]: ${clipped}`
-  })
-  commitContractSummary.value = summaryLines.slice(-4).join('\n')
-  if (!commitInstruction.value.trim()) {
-    commitInstruction.value = t('workspace.commitDefaultInstruction')
-  }
-  commitBarOpen.value = true
-}
-
-function toggleCommitTarget(agentId: string) {
-  if (commitTargetIds.value.includes(agentId)) {
-    commitTargetIds.value = commitTargetIds.value.filter((id) => id !== agentId)
+function toggleRejectProposalInput(proposalId: string) {
+  if (rejectingProposalId.value === proposalId) {
+    rejectingProposalId.value = ''
+    rejectReasonDraft.value = ''
   } else {
-    commitTargetIds.value = [...commitTargetIds.value, agentId]
+    rejectingProposalId.value = proposalId
+    rejectReasonDraft.value = ''
   }
 }
 
-async function submitCommitRoundtable() {
-  if (commitTargetIds.value.length === 0 || !commitInstruction.value.trim() || committingRoundtable.value) {
-    return
-  }
-  committingRoundtable.value = true
+async function decideTaskProposal(proposalId: string, action: 'approve' | 'reject', note = '') {
+  if (!proposalId || decidingProposalId.value) return
+  decidingProposalId.value = proposalId
   composerError.value = ''
   try {
-    await api.post(`/workspaces/${workspaceId.value}/commit-roundtable`, {
-      target_agent_ids: commitTargetIds.value,
-      contract_summary: commitContractSummary.value.trim(),
-      instruction: commitInstruction.value.trim(),
-      round_id: commitRoundId.value || null,
-    })
-    commitBarOpen.value = false
-    commitInstruction.value = ''
-    commitContractSummary.value = ''
-    commitRoundId.value = ''
+    const { data } = await api.post(
+      `/workspaces/${workspaceId.value}/task-proposals/${proposalId}/decision`,
+      {
+        action,
+        note: note.trim(),
+      },
+    )
+    if (data?.message) {
+      const idx = messages.value.findIndex((item) => item.id === proposalId)
+      if (idx >= 0) {
+        messages.value[idx] = data.message as ChatMessage
+      }
+    }
+    if (rejectingProposalId.value === proposalId) {
+      rejectingProposalId.value = ''
+      rejectReasonDraft.value = ''
+    }
   } catch (err: unknown) {
-    composerError.value = extractApiError(err, t('workspace.commitRoundtableFailed'))
+    composerError.value = extractApiError(err, t('workspace.taskDecisionFailed'))
   } finally {
-    committingRoundtable.value = false
+    decidingProposalId.value = ''
   }
 }
 const activeHexAction = ref<
@@ -1533,7 +1538,7 @@ async function connectSse() {
     if (!messages.value.some((m) => m.id === item.id)) {
       messages.value.push(item)
     }
-    if (item.sender_id && streamingBuffers.value[item.sender_id]) {
+    if (item.sender_id && streamingBuffers.value[item.sender_id] && item.meta?.card_type !== 'task_proposal') {
       delete streamingBuffers.value[item.sender_id]
     }
     if (item.sender_type === 'agent') {
@@ -1550,6 +1555,17 @@ async function connectSse() {
       }
     }
     scrollChatToBottom()
+  })
+  eventSource.addEventListener('message.updated', (ev) => {
+    const parsed = JSON.parse((ev as MessageEvent).data)
+    const updated = parsed.data as ChatMessage
+    if (!updated?.id) return
+    const idx = messages.value.findIndex((m) => m.id === updated.id)
+    if (idx >= 0) {
+      messages.value[idx] = updated
+    } else {
+      messages.value.push(updated)
+    }
   })
   eventSource.addEventListener('agent.state', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
@@ -1572,7 +1588,7 @@ async function connectSse() {
 
     target.runtime_state = d.state
     target.last_error = d.error || ''
-    if (d.state === 'thinking' && d.execution_mode === 'trunk' && !streamingBuffers.value[d.agent_id]) {
+    if (d.state === 'thinking' && d.execution_mode === 'trunk' && !d.allow_pass && !streamingBuffers.value[d.agent_id]) {
       streamingBuffers.value[d.agent_id] = {
         text: '',
         thoughts: '',
@@ -1695,7 +1711,7 @@ async function connectSse() {
           text: '',
           thoughts: '',
           tools: [],
-          executionMode: 'shadow_fork',
+          executionMode: 'trunk',
         }
       }
       scrollChatToBottom()
@@ -3796,111 +3812,266 @@ onUnmounted(() => {
             </span>
           </div>
 
-          <div
-            v-for="m in messages"
-            :key="m.id"
-            class="rounded-md border p-3 text-sm space-y-2"
-            :class="
-              m.sender_type === 'human' || m.sender_type === 'user'
-                ? 'border-amber-500/25 bg-amber-500/5'
-                : m.meta?.execution_mode === 'shadow_fork'
-                  ? 'border-zinc-800 bg-zinc-900/45'
-                  : 'border-zinc-800/90 bg-zinc-900/75'
-            "
-          >
-            <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
-              <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
-                <span
-                  v-if="m.meta?.source === 'terminal_sync'"
-                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0"
+          <template v-for="m in messages" :key="m.id">
+            <!-- Agent-Initiated Confirmable Task Proposal Card -->
+            <div
+              v-if="m.meta?.card_type === 'task_proposal' && m.meta.proposal"
+              class="rounded-xl border overflow-hidden text-xs transition-colors"
+              :class="
+                m.meta.proposal.state === 'pending'
+                  ? 'border-amber-500/45 bg-zinc-900/75 shadow-[0_8px_24px_rgba(0,0,0,0.45)]'
+                  : m.meta.proposal.state === 'executing'
+                    ? 'border-amber-500/35 bg-zinc-900/65'
+                    : m.meta.proposal.state === 'done'
+                      ? 'border-emerald-500/35 bg-zinc-900/55'
+                      : m.meta.proposal.state === 'blocked'
+                        ? 'border-red-500/35 bg-zinc-900/60'
+                        : 'border-zinc-800 bg-zinc-950/75 opacity-85'
+              "
+            >
+              <div class="px-3 py-2 border-b border-zinc-800/80 bg-zinc-950/60 flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5 min-w-0">
+                  <Target class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span class="font-semibold text-zinc-100">{{ t('workspace.taskProposalCardLabel') }}</span>
+                  <span
+                    v-if="m.meta.proposal.state === 'pending'"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/12 text-[10px] font-medium text-amber-300"
+                  >
+                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+                    <span>{{ t('workspace.taskStatePending') }}</span>
+                  </span>
+                  <span
+                    v-else-if="m.meta.proposal.state === 'executing'"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/40 bg-amber-500/15 text-[10px] font-medium text-amber-200"
+                  >
+                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                    <span>{{ t('workspace.taskStateExecuting') }}</span>
+                  </span>
+                  <span
+                    v-else-if="m.meta.proposal.state === 'done'"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-emerald-500/35 bg-emerald-500/12 text-[10px] font-medium text-emerald-300"
+                  >
+                    <Check class="w-2.5 h-2.5 shrink-0" />
+                    <span>{{ t('workspace.statusDone') }}</span>
+                  </span>
+                  <span
+                    v-else-if="m.meta.proposal.state === 'blocked'"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-red-500/40 bg-red-500/12 text-[10px] font-medium text-red-300"
+                  >
+                    <span>{{ t('workspace.statusBlocked') }}</span>
+                  </span>
+                  <span
+                    v-else
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-900 text-[10px] font-medium text-zinc-400"
+                  >
+                    <X class="w-2.5 h-2.5 shrink-0" />
+                    <span>{{ t('workspace.taskStateRejected') }}</span>
+                  </span>
+                </div>
+
+                <div class="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-400 min-w-0">
+                  <span class="truncate">{{ m.meta.proposal.proposer_name || m.meta.proposal.proposer_slug }}</span>
+                  <ArrowRight class="w-3 h-3 text-zinc-600 shrink-0" />
+                  <span class="text-amber-200 font-sans font-medium truncate">
+                    @{{ m.meta.proposal.assignee_name || m.meta.proposal.assignee_slug }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="px-3 py-2.5 space-y-1.5">
+                <div class="text-[13px] font-semibold text-zinc-100 leading-snug">
+                  {{ m.meta.proposal.title }}
+                </div>
+                <div
+                  v-if="m.meta.proposal.summary"
+                  class="text-xs text-zinc-400 leading-relaxed whitespace-pre-wrap"
                 >
-                  <Terminal class="w-2.5 h-2.5" />
-                  {{ t('workspace.terminalSync') }}
-                </span>
-                <span
-                  v-else-if="m.meta?.turn_source === 'corridor_consult'"
-                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 shrink-0"
+                  {{ m.meta.proposal.summary }}
+                </div>
+                <div
+                  v-if="
+                    m.meta.proposal.instruction &&
+                    m.meta.proposal.instruction !== m.meta.proposal.title &&
+                    m.meta.proposal.instruction !== m.meta.proposal.summary
+                  "
+                  class="rounded-lg border border-zinc-800/80 bg-zinc-950/70 px-2.5 py-1.5 text-[11px] font-mono text-zinc-300 whitespace-pre-wrap leading-relaxed"
                 >
-                  {{ t('workspace.badgeCorridorConsult') }}
-                </span>
-                <span
-                  v-else-if="m.meta?.execution_mode === 'shadow_fork'"
-                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/35 text-amber-300 shrink-0"
-                >
-                  {{ t('workspace.badgeShadowFork') }}
-                </span>
-                <span
-                  v-else-if="m.meta?.turn_source === 'commit_contract'"
-                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 border border-amber-500/45 text-amber-200 shrink-0"
-                >
-                  {{ t('workspace.badgeCommittedTrunk') }}
-                </span>
-                <span
-                  v-else-if="m.meta?.turn_source === 'corridor_handoff'"
-                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-amber-300 shrink-0"
-                >
-                  {{ t('workspace.badgeCorridorTicket') }}
-                </span>
-                <span
-                  v-else-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'trunk'"
-                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0"
-                >
-                  {{ t('workspace.badgeMainTrunk') }}
-                </span>
-                <span
-                  v-if="(m.meta?.usage?.cached_tokens || 0) > 0"
-                  :title="`Cached: ${m.meta?.usage?.cached_tokens}`"
-                  class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0"
-                >
-                  {{ t('workspace.badgeCacheHit') }}
+                  {{ m.meta.proposal.instruction }}
+                </div>
+              </div>
+
+              <div class="px-3 py-2 border-t border-zinc-800/75 bg-zinc-950/45">
+                <template v-if="m.meta.proposal.state === 'pending'">
+                  <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span
+                      v-if="m.meta.proposal.forced_human_confirm"
+                      class="inline-flex items-center gap-1 text-[11px] text-amber-300"
+                    >
+                      <Shield class="w-3 h-3 shrink-0" />
+                      <span>{{ t('workspace.taskConfirmRuleHuman') }}</span>
+                    </span>
+                    <span
+                      v-else-if="m.meta.proposal.confirm_mode === 'agent'"
+                      class="text-[11px] text-amber-300/90"
+                    >
+                      {{
+                        t('workspace.taskConfirmWaitAgent', {
+                          name: m.meta.proposal.confirm_agent_name || m.meta.proposal.confirm_agent_slug,
+                        })
+                      }}
+                    </span>
+                    <span
+                      v-else-if="m.meta.proposal.confirm_mode === 'any_agent'"
+                      class="text-[11px] text-zinc-400"
+                    >
+                      {{ t('workspace.taskConfirmWaitAnyAgent') }}
+                    </span>
+                    <span v-else class="text-[11px] text-zinc-400">
+                      {{ t('workspace.taskConfirmWaitHuman') }}
+                    </span>
+
+                    <div class="flex items-center gap-1.5 shrink-0 ml-auto">
+                      <button
+                        type="button"
+                        :disabled="decidingProposalId === m.id"
+                        class="h-7 px-2.5 rounded-md border border-zinc-800 bg-zinc-900 hover:border-zinc-700 hover:text-zinc-100 text-zinc-400 inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                        @click="toggleRejectProposalInput(m.id)"
+                      >
+                        <X class="w-3 h-3" />
+                        <span>{{ t('workspace.taskRejectBtn') }}</span>
+                      </button>
+                      <button
+                        type="button"
+                        :disabled="decidingProposalId === m.id"
+                        class="h-7 px-2.5 rounded-md bg-amber-500 hover:bg-amber-400 text-zinc-950 font-medium inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-45"
+                        @click="decideTaskProposal(m.id, 'approve')"
+                      >
+                        <Check class="w-3.5 h-3.5" />
+                        <span>{{ t('workspace.taskApproveBtn') }}</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div v-if="rejectingProposalId === m.id" class="mt-2 flex items-center gap-1.5">
+                    <Input
+                      v-model="rejectReasonDraft"
+                      :placeholder="t('workspace.taskRejectReasonPlaceholder')"
+                      class="h-7 text-xs bg-zinc-950 border-zinc-800 flex-1"
+                      @keydown.enter.prevent="decideTaskProposal(m.id, 'reject', rejectReasonDraft)"
+                      @keydown.esc.prevent="toggleRejectProposalInput(m.id)"
+                    />
+                    <button
+                      type="button"
+                      :disabled="decidingProposalId === m.id"
+                      class="h-7 px-2.5 rounded-md border border-red-500/40 bg-red-500/15 hover:bg-red-500/25 text-red-200 text-xs font-medium transition-colors cursor-pointer shrink-0 disabled:opacity-45"
+                      @click="decideTaskProposal(m.id, 'reject', rejectReasonDraft)"
+                    >
+                      {{ t('workspace.taskConfirmRejectBtn') }}
+                    </button>
+                  </div>
+                </template>
+
+                <div v-else class="flex items-center justify-between gap-2 flex-wrap text-[11px]">
+                  <div class="text-zinc-400 min-w-0 space-y-0.5">
+                    <div>
+                      <span v-if="m.meta.proposal.state === 'rejected'" class="text-zinc-400">
+                        {{ t('workspace.taskRejectedBy', { name: m.meta.proposal.decided_by_name || '-' }) }}
+                      </span>
+                      <span v-else class="text-zinc-300">
+                        {{ t('workspace.taskApprovedBy', { name: m.meta.proposal.decided_by_name || '-' }) }}
+                      </span>
+                      <span v-if="m.meta.proposal.decision_note" class="text-zinc-500 ml-1.5">
+                        {{ m.meta.proposal.decision_note }}
+                      </span>
+                    </div>
+                    <div v-if="m.meta.proposal.error_note" class="text-red-300/90">
+                      {{ m.meta.proposal.error_note }}
+                    </div>
+                  </div>
+
+                  <button
+                    v-if="m.meta.proposal.linked_task_id"
+                    type="button"
+                    class="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 transition-colors cursor-pointer shrink-0 ml-auto"
+                    @click="openBlackboardDialog"
+                  >
+                    <Hexagon class="w-3 h-3 shrink-0" />
+                    <span>{{ t('workspace.viewOnBlackboardBtn') }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Standard Conversation Bubble (Clean, Zero Forced Commit Buttons) -->
+            <div
+              v-else
+              class="rounded-md border p-3 text-sm space-y-2"
+              :class="
+                m.sender_type === 'human' || m.sender_type === 'user'
+                  ? 'border-amber-500/25 bg-amber-500/5'
+                  : 'border-zinc-800/90 bg-zinc-900/65'
+              "
+            >
+              <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
+                <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                  <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
+                  <span
+                    v-if="m.meta?.source === 'terminal_sync'"
+                    class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0"
+                  >
+                    <Terminal class="w-2.5 h-2.5" />
+                    {{ t('workspace.terminalSync') }}
+                  </span>
+                  <span
+                    v-else-if="m.meta?.turn_source === 'corridor_consult'"
+                    class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 shrink-0"
+                  >
+                    {{ t('workspace.badgeCorridorConsult') }}
+                  </span>
+                  <span
+                    v-else-if="m.meta?.turn_source === 'corridor_handoff'"
+                    class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/35 text-amber-300 shrink-0"
+                  >
+                    {{ t('workspace.badgeCorridorTicket') }}
+                  </span>
+                  <span
+                    v-if="(m.meta?.usage?.cached_tokens || 0) > 0"
+                    class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0"
+                  >
+                    {{ t('workspace.badgeCacheHit') }}
+                  </span>
+                </div>
+                <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0">
+                  <ProviderGlyph :provider-id="m.meta.provider_id" class="w-3.5 h-3.5 shrink-0" />
+                  {{ m.meta.provider_id }}
                 </span>
               </div>
-              <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0">
-                <ProviderGlyph :provider-id="m.meta.provider_id" class="w-3.5 h-3.5 shrink-0" />
-                {{ m.meta.provider_id }}
-              </span>
-            </div>
 
-            <!-- Persisted Tool-Call Trajectory Pills -->
-            <div v-if="m.meta?.tool_calls?.length" class="flex flex-wrap gap-1">
-              <span
-                v-for="(tc, tIdx) in m.meta.tool_calls.slice(0, 12)"
-                :key="tIdx"
-                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950/90 border border-zinc-800 text-[10.5px] font-mono text-zinc-300 max-w-full"
-              >
-                <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
-                <span class="text-amber-300/95 shrink-0">{{ summarizeToolCall(tc).name }}</span>
-                <span v-if="summarizeToolCall(tc).detail" class="text-zinc-500 truncate">
-                  {{ summarizeToolCall(tc).detail }}
+              <!-- Persisted Tool-Call Trajectory Pills -->
+              <div v-if="m.meta?.tool_calls?.length" class="flex flex-wrap gap-1">
+                <span
+                  v-for="(tc, tIdx) in m.meta.tool_calls.slice(0, 12)"
+                  :key="tIdx"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950/90 border border-zinc-800 text-[10.5px] font-mono text-zinc-300 max-w-full"
+                >
+                  <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                  <span class="text-amber-300/95 shrink-0">{{ summarizeToolCall(tc).name }}</span>
+                  <span v-if="summarizeToolCall(tc).detail" class="text-zinc-500 truncate">
+                    {{ summarizeToolCall(tc).detail }}
+                  </span>
                 </span>
-              </span>
-            </div>
+              </div>
 
-            <details
-              v-if="m.meta?.thoughts"
-              class="text-xs text-zinc-400 bg-zinc-950/70 rounded p-2 border border-zinc-800/70"
-            >
-              <summary class="cursor-pointer select-none">{{ t('workspace.thoughtProcess') }}</summary>
-              <pre class="whitespace-pre-wrap mt-1.5 font-mono text-[11px]">{{ m.meta.thoughts }}</pre>
-            </details>
-            <ChatMarkdown :content="m.content" />
-
-            <!--圆桌分身议事结论：按需显示拍板派发按钮，普通对话气泡无冗余底栏-->
-            <div
-              v-if="m.sender_type === 'agent' && m.meta?.execution_mode === 'shadow_fork' && m.meta?.turn_source !== 'corridor_consult'"
-              class="pt-1 flex items-center justify-end"
-            >
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-[11px] font-medium text-amber-300 hover:text-amber-200 transition-colors cursor-pointer"
-                @click="openCommitFromMessage(m)"
+              <details
+                v-if="m.meta?.thoughts"
+                class="text-xs text-zinc-400 bg-zinc-950/70 rounded p-2 border border-zinc-800/70"
               >
-                <Check class="w-3 h-3" />
-                <span>{{ t('workspace.commitToTrunkBtn') }}</span>
-              </button>
+                <summary class="cursor-pointer select-none">{{ t('workspace.thoughtProcess') }}</summary>
+                <pre class="whitespace-pre-wrap mt-1.5 font-mono text-[11px]">{{ m.meta.thoughts }}</pre>
+              </details>
+              <ChatMarkdown :content="m.content" />
             </div>
-          </div>
+          </template>
 
           <div
             v-for="(buf, aid) in streamingBuffers"
@@ -3918,8 +4089,11 @@ onUnmounted(() => {
                   }}
                 </span>
               </div>
-              <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0">
-                {{ buf.executionMode === 'shadow_fork' ? t('workspace.badgeShadowFork') : t('workspace.badgeMainTrunk') }}
+              <span
+                v-if="buf.executionMode === 'shadow_fork'"
+                class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-emerald-500/30 text-emerald-300 shrink-0"
+              >
+                {{ t('workspace.badgeCorridorConsult') }}
               </span>
             </div>
             <div v-if="buf.tools?.length" class="flex flex-wrap gap-1">
@@ -3984,69 +4158,6 @@ onUnmounted(() => {
             >
               {{ qPrompt }}
             </button>
-          </div>
-        </div>
-
-        <!-- Inline Roundtable Commit-to-Trunk Action Drawer -->
-        <div
-          v-if="commitBarOpen"
-          class="border-t border-amber-500/35 bg-zinc-900/95 px-3 py-2.5 space-y-2 shrink-0 text-xs"
-        >
-          <div class="flex items-center justify-between gap-2">
-            <span class="font-semibold text-amber-300 flex items-center gap-1.5">
-              <Check class="w-3.5 h-3.5" />
-              {{ t('workspace.commitPanelTitle') }}
-            </span>
-            <button
-              type="button"
-              class="p-0.5 rounded text-zinc-400 hover:text-zinc-100"
-              @click="commitBarOpen = false"
-            >
-              <X class="w-3.5 h-3.5" />
-            </button>
-          </div>
-
-          <div class="flex flex-wrap gap-1">
-            <button
-              v-for="ag in agents"
-              :key="ag.id"
-              type="button"
-              class="px-2 py-0.5 rounded border text-[11px] inline-flex items-center gap-1 transition-colors"
-              :class="
-                commitTargetIds.includes(ag.id)
-                  ? 'border-amber-500/60 bg-amber-500/20 text-amber-200 font-medium'
-                  : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:text-zinc-200'
-              "
-              @click="toggleCommitTarget(ag.id)"
-            >
-              <ProviderGlyph :provider-id="ag.provider_id" class="w-3 h-3 shrink-0" />
-              <span>@{{ ag.display_name || ag.slug }}</span>
-            </button>
-          </div>
-
-          <Textarea
-            v-model="commitContractSummary"
-            rows="2"
-            :placeholder="t('workspace.commitSummaryPlaceholder')"
-            class="text-[11px] font-mono bg-zinc-950 border-zinc-800 min-h-[48px]"
-          />
-
-          <div class="flex items-center gap-1.5">
-            <Input
-              v-model="commitInstruction"
-              :placeholder="t('workspace.commitInstructionPlaceholder')"
-              class="h-7 text-xs bg-zinc-950 border-zinc-800 flex-1"
-              @keydown.enter.prevent="submitCommitRoundtable"
-            />
-            <Button
-              size="sm"
-              class="h-7 px-2.5 text-xs gap-1 shrink-0"
-              :disabled="committingRoundtable || commitTargetIds.length === 0 || !commitInstruction.trim()"
-              @click="submitCommitRoundtable"
-            >
-              <Play class="w-3 h-3" />
-              <span>{{ committingRoundtable ? t('common.saving') : t('workspace.commitDispatchBtn') }}</span>
-            </Button>
           </div>
         </div>
 
@@ -4526,13 +4637,6 @@ onUnmounted(() => {
                       <span class="px-1 py-0.5 rounded bg-amber-500/15 font-mono text-[10px] leading-none tabular-nums">
                         {{ composerTargetedAgents.length }}
                       </span>
-                    </span>
-                    <span
-                      v-else-if="orderedWorkspaceAgents.length > 0"
-                      class="inline-flex items-center gap-1 px-1.5 h-7 rounded-lg text-[11px] text-zinc-500 select-none"
-                    >
-                      <GitBranch class="w-3 h-3 text-amber-400/70 shrink-0" />
-                      <span>{{ t('workspace.shadowReadonlyHint') }}</span>
                     </span>
 
                     <Tooltip>

@@ -76,16 +76,23 @@ def _cmd_mcp_corridor(args: argparse.Namespace) -> int:
     )
 
 
+def _discover_corridor_context(working_dir: str = "") -> dict:
+    start = Path(working_dir).expanduser().resolve() if working_dir else Path.cwd().resolve()
+    for candidate in (start, *start.parents):
+        ctx_file = candidate / ".bee" / "corridor-context.json"
+        if ctx_file.exists():
+            try:
+                data = json.loads(ctx_file.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+            except Exception:
+                pass
+    return {}
+
+
 def _cmd_corridor(args: argparse.Namespace) -> int:
     cfg = load_config(Path(args.config))
-    work_dir = Path(args.working_dir).expanduser().resolve() if args.working_dir else Path.cwd()
-    ctx_file = work_dir / ".bee" / "corridor-context.json"
-    local_ctx: dict = {}
-    if ctx_file.exists():
-        try:
-            local_ctx = json.loads(ctx_file.read_text(encoding="utf-8"))
-        except Exception:
-            local_ctx = {}
+    local_ctx = _discover_corridor_context(args.working_dir)
 
     agent_id = args.agent_id or str(local_ctx.get("agent_profile_id") or "")
     workspace_id = args.workspace_id or str(local_ctx.get("workspace_id") or "")
@@ -124,6 +131,24 @@ def _cmd_corridor(args: argparse.Namespace) -> int:
             "context": args.context or "",
             "options": list(args.option or []),
         }
+    elif action == "propose-task":
+        tool_name = "bee_propose_task"
+        tool_args = {
+            "title": args.title,
+            "summary": args.summary or "",
+            "instruction": args.instruction or "",
+            "assignee": args.assignee or "",
+            "confirm_by": args.confirm_by or "human",
+            "objective_id": args.objective_id or "",
+            "rule_conflict": bool(args.rule_conflict),
+        }
+    elif action == "decide-task":
+        tool_name = "bee_decide_task"
+        tool_args = {
+            "proposal_id": args.proposal_id,
+            "action": args.decision_action,
+            "note": args.note or "",
+        }
     else:
         print(f"Unknown corridor action: {action}")
         return 1
@@ -154,6 +179,189 @@ def _cmd_corridor(args: argparse.Namespace) -> int:
     else:
         print(json.dumps(data.get("result") or data, ensure_ascii=False, indent=2))
     return 0
+
+
+def _cmd_task(args: argparse.Namespace) -> int:
+    cfg = load_config(Path(args.config))
+    local_ctx = _discover_corridor_context(getattr(args, "working_dir", ""))
+
+    ctx_ws_id = str(local_ctx.get("workspace_id") or "")
+    ctx_ws_slug = str(local_ctx.get("workspace_slug") or "")
+    ctx_agent_id = str(local_ctx.get("agent_profile_id") or "")
+    ctx_agent_slug = str(local_ctx.get("agent_slug") or "")
+    port = int(getattr(args, "port", 0) or local_ctx.get("local_status_port") or cfg.local_status_port)
+
+    explicit_ws = str(getattr(args, "workspace", "") or "").strip()
+    target_ws = explicit_ws or ctx_ws_id or ctx_ws_slug
+    explicit_actor = str(getattr(args, "actor", "") or "").strip().lstrip("@")
+    explicit_server = str(getattr(args, "server", "") or "").strip().rstrip("/")
+    explicit_token = str(getattr(args, "token", "") or "").strip()
+
+    same_local_workspace = (
+        not explicit_server
+        and not explicit_token
+        and bool(ctx_agent_id)
+        and (not explicit_ws or explicit_ws in (ctx_ws_id, ctx_ws_slug))
+        and (not explicit_actor or explicit_actor.lower() == ctx_agent_slug.lower() or explicit_actor == ctx_agent_id)
+    )
+
+    task_action = args.task_action
+
+    # 优先走本机已连接 Bridge 的环回 IPC 通道（零额外鉴权配置）
+    if same_local_workspace:
+        if task_action == "propose":
+            ipc_tool = "bee_propose_task"
+            ipc_args: dict = {
+                "title": args.title,
+                "summary": args.summary or "",
+                "instruction": args.instruction or "",
+                "assignee": args.assignee or "",
+                "confirm_by": args.confirm_by or "human",
+                "objective_id": args.objective_id or "",
+                "rule_conflict": bool(args.rule_conflict),
+            }
+        elif task_action in ("approve", "reject"):
+            ipc_tool = "bee_decide_task"
+            ipc_args = {
+                "proposal_id": args.proposal_id,
+                "action": task_action,
+                "note": (args.note if task_action == "approve" else args.reason) or "",
+            }
+        elif task_action == "list":
+            ipc_tool = "bee_list_task_proposals"
+            ipc_args = {"state": args.state or ""}
+        else:
+            print(f"Unknown task action: {task_action}")
+            return 1
+
+        try:
+            ipc_resp = httpx.post(
+                f"http://127.0.0.1:{port}/api/local/corridor/call",
+                json={
+                    "agent_profile_id": ctx_agent_id,
+                    "workspace_id": ctx_ws_id,
+                    "tool": ipc_tool,
+                    "arguments": ipc_args,
+                    "execution_mode": "trunk",
+                },
+                timeout=60.0,
+            )
+            ipc_data = ipc_resp.json()
+            if ipc_data.get("ok"):
+                if isinstance(ipc_data.get("text"), str):
+                    print(ipc_data["text"])
+                else:
+                    print(json.dumps(ipc_data.get("result") or ipc_data, ensure_ascii=False, indent=2))
+                return 0
+            # 若并非本机 IPC 未启动，而是业务校验拒绝，直接输出错误并退出
+            err_str = str(ipc_data.get("error") or "")
+            if "not connected" not in err_str.lower() and "not attached" not in err_str.lower():
+                print(f"Error: {err_str or 'Task command rejected'}")
+                return 1
+        except Exception:
+            pass
+
+    # 回退或跨办公室直连 Server REST 接口（支持 --workspace <slug|id> 指定任意办公室）
+    server_url = (explicit_server or cfg.server_url).rstrip("/")
+    token = explicit_token or cfg.token
+    if not server_url:
+        print("Error: server URL not configured. Pass --server <url> or pair bee-bridge first.")
+        return 1
+    if not target_ws:
+        print("Error: target workspace not specified. Pass --workspace <slug|id> or run inside a worker directory.")
+        return 1
+
+    headers: dict[str, str] = {}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+
+    actor_slug = explicit_actor or ctx_agent_slug
+    actor_id = "" if explicit_actor else ctx_agent_id
+
+    try:
+        if task_action == "propose":
+            url = f"{server_url}/api/v1/workspaces/{target_ws}/task-proposals"
+            body = {
+                "title": args.title,
+                "summary": args.summary or "",
+                "instruction": args.instruction or "",
+                "assignee": args.assignee or "",
+                "confirm_by": args.confirm_by or "human",
+                "objective_id": args.objective_id or None,
+                "rule_conflict": bool(args.rule_conflict),
+                "proposer_agent_id": actor_id or None,
+                "proposer_slug": actor_slug or None,
+            }
+            resp = httpx.post(url, json=body, headers=headers, timeout=30.0)
+        elif task_action in ("approve", "reject"):
+            url = f"{server_url}/api/v1/workspaces/{target_ws}/task-proposals/{args.proposal_id}/decision"
+            body = {
+                "action": task_action,
+                "note": (args.note if task_action == "approve" else args.reason) or "",
+                "actor_agent_id": actor_id or None,
+                "actor_slug": actor_slug or None,
+            }
+            resp = httpx.post(url, json=body, headers=headers, timeout=30.0)
+        elif task_action == "list":
+            url = f"{server_url}/api/v1/workspaces/{target_ws}/task-proposals"
+            params = {"state": args.state} if args.state else {}
+            resp = httpx.get(url, params=params, headers=headers, timeout=20.0)
+        else:
+            print(f"Unknown task action: {task_action}")
+            return 1
+    except Exception as exc:
+        print(f"Error calling bee-work server at {server_url}: {exc}")
+        return 1
+
+    if resp.status_code >= 400:
+        try:
+            detail = resp.json().get("detail") or resp.text
+        except Exception:
+            detail = resp.text
+        print(f"Error ({resp.status_code}): {detail}")
+        return 1
+
+    data = resp.json()
+    out = data.get("proposal") or data
+    print(json.dumps(out, ensure_ascii=False, indent=2))
+    return 0
+
+
+def _register_task_subcommands(task_p: argparse.ArgumentParser) -> None:
+    task_p.add_argument("--workspace", "-w", default="", help="Target office workspace slug or ID (auto-detected from .bee/ if omitted)")
+    task_p.add_argument("--as", dest="actor", default="", help="Caller worker @slug when multiple workers share this device")
+    task_p.add_argument("--working-dir", default="", help="Working directory for .bee/corridor-context.json lookup")
+    task_p.add_argument("--server", default="", help="Override bee-work server URL")
+    task_p.add_argument("--token", default="", help="Override auth Bearer token")
+    task_p.add_argument("--port", type=int, default=0, help="Local bridge IPC port")
+
+    t_sub = task_p.add_subparsers(dest="task_action", required=True)
+
+    t_prop = t_sub.add_parser("propose", help="Propose a confirmable Task Card in the office chat window")
+    t_prop.add_argument("--title", required=True, help="Concise task title")
+    t_prop.add_argument("--assignee", default="", help="Executor worker @slug (defaults to caller)")
+    t_prop.add_argument(
+        "--confirm-by",
+        default="human",
+        help="Who confirms execution: 'human', 'any-agent', or a specific '@worker-slug'",
+    )
+    t_prop.add_argument("--summary", default="", help="Intermediate context, findings, or calculation summary")
+    t_prop.add_argument("--instruction", default="", help="Concrete execution instruction once confirmed")
+    t_prop.add_argument("--objective-id", default="", help="Optional Central Blackboard Objective ID")
+    t_prop.add_argument("--rule-conflict", action="store_true", help="Flag an Office Rule conflict (enforces human confirmation)")
+
+    t_app = t_sub.add_parser("approve", help="Approve a pending Task Proposal Card")
+    t_app.add_argument("proposal_id", help="Pending task proposal ID")
+    t_app.add_argument("--note", default="", help="Optional approval note")
+
+    t_rej = t_sub.add_parser("reject", help="Reject a pending Task Proposal Card")
+    t_rej.add_argument("proposal_id", help="Pending task proposal ID")
+    t_rej.add_argument("--reason", default="", help="Optional rejection reason")
+
+    t_list = t_sub.add_parser("list", help="List Task Proposal Cards in the target office")
+    t_list.add_argument("--state", default="", help="Optional state filter: pending, executing, done, blocked, rejected")
+
+    task_p.set_defaults(func=_cmd_task)
 
 
 def _cmd_menubar(args: argparse.Namespace) -> int:
@@ -230,9 +438,39 @@ def main() -> int:
     c_bb_dec.add_argument("question", help="Decision question for human")
     c_bb_dec.add_argument("--context", default="", help="Supporting context")
     c_bb_dec.add_argument("--option", action="append", default=[], help="Suggested option (repeatable)")
+    c_prop = corr_sub.add_parser("propose-task", help="Propose a confirmable Task Card in the office chat window")
+    c_prop.add_argument("--title", required=True, help="Task title")
+    c_prop.add_argument("--assignee", default="", help="Executor worker @slug")
+    c_prop.add_argument("--confirm-by", default="human", help="'human', 'any-agent', or '@worker-slug'")
+    c_prop.add_argument("--summary", default="", help="Intermediate findings or summary")
+    c_prop.add_argument("--instruction", default="", help="Concrete execution instruction")
+    c_prop.add_argument("--objective-id", default="", help="Optional Objective ID")
+    c_prop.add_argument("--rule-conflict", action="store_true", help="Flag Office Rule conflict")
+    c_dec = corr_sub.add_parser("decide-task", help="Approve or reject a pending Task Proposal Card")
+    c_dec.add_argument("proposal_id", help="Task proposal ID")
+    c_dec.add_argument("decision_action", choices=["approve", "reject"], help="approve or reject")
+    c_dec.add_argument("--note", default="", help="Confirmation note or rejection reason")
     corr_p.set_defaults(func=_cmd_corridor)
 
+    task_p = sub.add_parser("task", help="Propose, approve, reject, or list confirmable office tasks")
+    _register_task_subcommands(task_p)
+
     args = parser.parse_args()
+    return int(args.func(args))
+
+
+def bee_work_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="bee-work", description="bee-work office collaboration & task CLI")
+    parser.add_argument("--config", default=str(DEFAULT_CONFIG_PATH), help="Path to bridge.json")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    task_p = sub.add_parser("task", help="Propose, approve, reject, or list confirmable office tasks")
+    _register_task_subcommands(task_p)
+
+    status_p = sub.add_parser("status", help="Query running local bridge daemon status")
+    status_p.set_defaults(func=_cmd_status)
+
+    args = parser.parse_args(argv)
     return int(args.func(args))
 
 

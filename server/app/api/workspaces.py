@@ -7,12 +7,13 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import StreamingResponse
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bridge_hub.hub import bridge_hub
-from app.core.auth import AuthContext, require_auth
+from app.core.auth import AuthContext, bearer_scheme, hash_bridge_token, require_auth, resolve_optional_auth
 from app.core.database import get_db
 from app.core.events import event_bus
 from app.models.agent import AgentProfile
@@ -222,6 +223,25 @@ class UpdateCorridorRequest(BaseModel):
 
 class UpdateRoundtableOrderRequest(BaseModel):
     agent_ids: list[str] = Field(default_factory=list, max_length=128)
+
+
+class ProposeTaskRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=240)
+    summary: str = Field(default="", max_length=4000)
+    instruction: str = Field(default="", max_length=8000)
+    assignee: str = Field(default="", max_length=128)
+    confirm_by: str = Field(default="human", max_length=128)
+    objective_id: str | None = Field(default=None, max_length=64)
+    rule_conflict: bool = False
+    proposer_agent_id: str | None = Field(default=None, max_length=64)
+    proposer_slug: str | None = Field(default=None, max_length=64)
+
+
+class DecideTaskProposalRequest(BaseModel):
+    action: str = Field(pattern=r"^(approve|reject)$")
+    note: str = Field(default="", max_length=1000)
+    actor_agent_id: str | None = Field(default=None, max_length=64)
+    actor_slug: str | None = Field(default=None, max_length=64)
 
 
 def _serialize_agent(a: AgentProfile) -> dict:
@@ -628,6 +648,215 @@ async def update_workspace_roundtable_order(
         workspace_id=workspace_id,
     )
     return {"ok": True, "roundtable_order": next_order}
+
+
+async def _resolve_workspace_by_id_or_slug(db: AsyncSession, workspace_ref: str) -> Workspace:
+    ref = (workspace_ref or "").strip()
+    ws = (
+        await db.execute(
+            select(Workspace).where(
+                Workspace.deleted_at.is_(None),
+                or_(Workspace.id == ref, Workspace.slug == ref),
+            )
+        )
+    ).scalar_one_or_none()
+    if not ws:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Workspace not found")
+    return ws
+
+
+async def _resolve_user_or_bridge_device(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
+    db: AsyncSession,
+) -> tuple[AuthContext | None, BridgeDevice | None]:
+    raw_token = credentials.credentials.strip() if (credentials and credentials.credentials) else ""
+    if raw_token.startswith("bw_"):
+        tok_hash = hash_bridge_token(raw_token)
+        dev = (
+            await db.execute(
+                select(BridgeDevice).where(
+                    BridgeDevice.token_hash == tok_hash,
+                    BridgeDevice.deleted_at.is_(None),
+                )
+            )
+        ).scalar_one_or_none()
+        if dev is not None:
+            return None, dev
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid bridge device token")
+
+    user_ctx = await resolve_optional_auth(request=request, credentials=credentials, sse_token=None, db=db)
+    if user_ctx is not None:
+        return user_ctx, None
+    raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+
+
+async def _resolve_caller_agent_on_device(
+    db: AsyncSession,
+    workspace_id: str,
+    device_id: str,
+    *,
+    agent_id: str | None = None,
+    agent_slug: str | None = None,
+) -> AgentProfile:
+    rows = list(
+        (
+            await db.execute(
+                select(AgentProfile).where(
+                    AgentProfile.workspace_id == workspace_id,
+                    AgentProfile.device_id == device_id,
+                    AgentProfile.deleted_at.is_(None),
+                )
+            )
+        ).scalars().all()
+    )
+    if not rows:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="No worker in this workspace belongs to the authenticated bridge device",
+        )
+    if agent_id:
+        found = next((a for a in rows if a.id == agent_id.strip()), None)
+        if not found:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent profile does not match bridge device")
+        return found
+    if agent_slug:
+        clean = agent_slug.strip().lstrip("@").lower()
+        found = next((a for a in rows if a.slug.lower() == clean or a.display_name.strip().lower() == clean), None)
+        if not found:
+            raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Agent slug does not match bridge device")
+        return found
+    if len(rows) == 1:
+        return rows[0]
+    raise HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="Multiple workers on this device share the workspace; specify --as @slug or agent_id",
+    )
+
+
+@router.get("/workspaces/{workspace_ref}/task-proposals")
+async def list_task_proposals(
+    workspace_ref: str,
+    request: Request,
+    state: str = "",
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    await _resolve_user_or_bridge_device(request, credentials, db)
+    ws = await _resolve_workspace_by_id_or_slug(db, workspace_ref)
+    items = await orchestrator.list_workspace_task_proposals(db, ws, state_filter=state)
+    return {"items": items}
+
+
+@router.post("/workspaces/{workspace_ref}/task-proposals", status_code=status.HTTP_201_CREATED)
+async def create_task_proposal(
+    workspace_ref: str,
+    payload: ProposeTaskRequest,
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    user_ctx, bridge_dev = await _resolve_user_or_bridge_device(request, credentials, db)
+    ws = await _resolve_workspace_by_id_or_slug(db, workspace_ref)
+
+    proposer_agent: AgentProfile | None = None
+    if bridge_dev is not None:
+        proposer_agent = await _resolve_caller_agent_on_device(
+            db,
+            ws.id,
+            bridge_dev.id,
+            agent_id=payload.proposer_agent_id,
+            agent_slug=payload.proposer_slug,
+        )
+    elif payload.proposer_agent_id or payload.proposer_slug:
+        roster = list(
+            (
+                await db.execute(
+                    select(AgentProfile).where(
+                        AgentProfile.workspace_id == ws.id,
+                        AgentProfile.deleted_at.is_(None),
+                    )
+                )
+            ).scalars().all()
+        )
+        ref = (payload.proposer_agent_id or payload.proposer_slug or "").strip().lstrip("@").lower()
+        proposer_agent = next(
+            (a for a in roster if a.id.lower() == ref or a.slug.lower() == ref or a.display_name.strip().lower() == ref),
+            None,
+        )
+
+    try:
+        res = await orchestrator.propose_workspace_task(
+            db=db,
+            workspace=ws,
+            title=payload.title,
+            summary=payload.summary,
+            instruction=payload.instruction,
+            assignee_ref=payload.assignee,
+            confirm_by=payload.confirm_by,
+            objective_id=payload.objective_id,
+            rule_conflict=payload.rule_conflict,
+            proposer_agent=proposer_agent,
+            proposer_human_name=(user_ctx.display_name or user_ctx.username) if user_ctx else "",
+            proposer_human_id=user_ctx.user_id if user_ctx else None,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    return {"ok": True, **res}
+
+
+@router.post("/workspaces/{workspace_ref}/task-proposals/{proposal_id}/decision")
+async def decide_task_proposal(
+    workspace_ref: str,
+    proposal_id: str,
+    payload: DecideTaskProposalRequest,
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    db: AsyncSession = Depends(get_db),
+):
+    user_ctx, bridge_dev = await _resolve_user_or_bridge_device(request, credentials, db)
+    ws = await _resolve_workspace_by_id_or_slug(db, workspace_ref)
+
+    actor_agent: AgentProfile | None = None
+    actor_type = "human"
+    actor_name = ""
+    actor_id: str | None = None
+
+    if bridge_dev is not None:
+        actor_agent = await _resolve_caller_agent_on_device(
+            db,
+            ws.id,
+            bridge_dev.id,
+            agent_id=payload.actor_agent_id,
+            agent_slug=payload.actor_slug,
+        )
+        actor_type = "agent"
+        actor_name = actor_agent.display_name
+        actor_id = actor_agent.id
+    elif user_ctx is not None:
+        actor_type = "human"
+        actor_name = user_ctx.display_name or user_ctx.username
+        actor_id = user_ctx.user_id
+
+    try:
+        res = await orchestrator.decide_workspace_task_proposal(
+            db=db,
+            workspace=ws,
+            proposal_id=proposal_id,
+            action=payload.action,
+            note=payload.note,
+            actor_type=actor_type,
+            actor_name=actor_name,
+            actor_id=actor_id,
+            actor_agent=actor_agent,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    return {"ok": True, **res}
 
 
 @router.get("/workspaces/{workspace_id}/events")

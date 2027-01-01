@@ -196,7 +196,7 @@ async def test_roundtable_shadow_fork_vs_isolated_and_corridor_mcp_and_fifo_queu
 
     monkeypatch.setattr(bridge_hub, "send_json", _fake_send_json)
 
-    # 1. Unmentioned Roundtable message wakes ONLY Ring-1 arch via shadow_fork (coder at (0,2) stays untouched!)
+    # 1. Unmentioned Blackboard Workspace message wakes ONLY Ring-1 arch directly on Main Session (coder at (0,2) stays untouched!)
     chat_res = await client.post(
         f"/api/v1/workspaces/{ws_id}/chat",
         json={"content": "Evaluate order schema"},
@@ -209,10 +209,9 @@ async def test_roundtable_shadow_fork_vs_isolated_and_corridor_mcp_and_fifo_queu
     await asyncio.sleep(0.15)
     assert len(sent_turns) == 1
     assert sent_turns[0]["agent_profile_id"] == a1["id"]
-    assert sent_turns[0]["execution_mode"] == "shadow_fork"
+    assert sent_turns[0]["execution_mode"] == "trunk"
     assert sent_turns[0]["system_prompt"] == ""  # Prefix frozen because external_session_id exists!
 
-    # Verify external_session_id was NOT overwritten by rogue session_ref
     ws_detail = (await client.get(f"/api/v1/workspaces/{ws_id}", headers=headers)).json()
     arch_detail = next(x for x in ws_detail["agents"] if x["slug"] == "arch")
     assert arch_detail["external_session_id"] == "main-sid-arch"
@@ -251,6 +250,10 @@ async def test_roundtable_shadow_fork_vs_isolated_and_corridor_mcp_and_fifo_queu
     )
     assert allowed["ok"] is True
     assert "Reply(shadow_fork)" in allowed["text"]
+    # Verify shadow_fork consultation NEVER overwrote coder's bound main external_session_id
+    ws_after_consult = (await client.get(f"/api/v1/workspaces/{ws_id}", headers=headers)).json()
+    coder_detail = next(x for x in ws_after_consult["agents"] if x["slug"] == "coder")
+    assert coder_detail["external_session_id"] == "main-sid-coder"
 
     # 3. Commit Roundtable + FIFO Main Trunk Queue Auto-Drain
     sent_turns.clear()
@@ -782,5 +785,231 @@ async def test_roundtable_order_new_worker_appended_last_and_all_pass_fallback(
     assert len(replies_2) == 2
     assert replies_2[-1]["sender_id"] == w2["id"]
     assert f"Fallback reply from {w2['id']}" in replies_2[-1]["content"]
+
+
+async def test_task_proposal_human_and_peer_ai_confirmation_with_blackboard_kanban_sync(
+    client: AsyncClient,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    headers = {"Host": "127.0.0.1:4510"}
+    dev_resp = await client.post("/api/v1/devices", json={"name": "task-prop-mac"}, headers=headers)
+    device_id = dev_resp.json()["device"]["id"]
+    bridge_token = dev_resp.json()["bridge_token"]
+    monkeypatch.setattr(bridge_hub, "is_online", lambda did: did == device_id)
+
+    dispatched_prompts: list[tuple[str, str]] = []
+
+    async def _fake_send(did: str, payload: dict[str, Any]) -> bool:
+        if payload.get("type") != "turn.start":
+            return True
+        tid = payload["turn_id"]
+        aid = payload["agent_profile_id"]
+        prompt_str = str(payload.get("prompt") or "")
+        dispatched_prompts.append((aid, prompt_str))
+
+        async def _emit() -> None:
+            await asyncio.sleep(0.02)
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "text_delta", "content": "Task executed cleanly."},
+                }
+            )
+            await bridge_hub.dispatch_turn_event(
+                {
+                    "turn_id": tid,
+                    "agent_profile_id": aid,
+                    "driver_id": "codex.cli",
+                    "event": {"type": "done"},
+                }
+            )
+
+        asyncio.create_task(_emit())
+        return True
+
+    monkeypatch.setattr(bridge_hub, "send_json", _fake_send)
+
+    ws = (
+        await client.post(
+            "/api/v1/workspaces",
+            json={"slug": "trade-room", "name": "Trade Room"},
+            headers=headers,
+        )
+    ).json()
+    ws_id = ws["id"]
+
+    costing = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "costing",
+                "display_name": "Costing",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 1,
+                "hex_r": 0,
+            },
+            headers=headers,
+        )
+    ).json()
+    lead = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "lead",
+                "display_name": "Lead",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 1,
+                "hex_r": -1,
+            },
+            headers=headers,
+        )
+    ).json()
+    docs = (
+        await client.post(
+            f"/api/v1/workspaces/{ws_id}/agents",
+            json={
+                "slug": "docs",
+                "display_name": "Docs",
+                "device_id": device_id,
+                "provider_id": "codex",
+                "hex_q": 0,
+                "hex_r": -1,
+            },
+            headers=headers,
+        )
+    ).json()
+
+    # 1. Worker proposes a task via Bridge Device Bearer token targeting workspace by slug ("trade-room") for human confirmation
+    bridge_headers = {**headers, "Authorization": f"Bearer {bridge_token}"}
+    prop_http = await client.post(
+        "/api/v1/workspaces/trade-room/task-proposals",
+        json={
+            "title": "Generate DE 500pcs formal PI",
+            "summary": "FOB $12.40, gross margin 24%",
+            "instruction": "Draft formal PI and CE checklist",
+            "assignee": "@docs",
+            "confirm_by": "human",
+            "proposer_slug": "costing",
+        },
+        headers=bridge_headers,
+    )
+    assert prop_http.status_code == 201
+    p1 = prop_http.json()["proposal"]
+    assert p1["state"] == "pending"
+    assert p1["confirm_mode"] == "human"
+    assert p1["assignee_slug"] == "docs"
+
+    # AI worker MUST NOT be allowed to approve a human-confirmation proposal
+    unauth_ai = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": lead["id"],
+            "tool": "bee_decide_task",
+            "arguments": {"proposal_id": p1["id"], "action": "approve", "note": "Trying to bypass human"},
+            "execution_mode": "trunk",
+        },
+    )
+    assert unauth_ai["ok"] is False
+    assert "human confirmation" in unauth_ai["error"]
+
+    # Human approves via REST endpoint -> creates Central Blackboard Kanban card -> executes -> auto-completes to done!
+    human_app = await client.post(
+        f"/api/v1/workspaces/trade-room/task-proposals/{p1['id']}/decision",
+        json={"action": "approve", "note": "Margin approved"},
+        headers=headers,
+    )
+    assert human_app.status_code == 200
+    linked_tid = human_app.json()["task_id"]
+    assert linked_tid
+
+    await asyncio.sleep(0.14)
+    tasks_list = (await client.get(f"/api/v1/workspaces/{ws_id}/tasks", headers=headers)).json()["items"]
+    kanban_card = next(t for t in tasks_list if t["id"] == linked_tid)
+    assert kanban_card["status"] == "done"
+    assert kanban_card["assignee_agent_id"] == docs["id"]
+
+    props_after = (await client.get("/api/v1/workspaces/trade-room/task-proposals", headers=headers)).json()["items"]
+    p1_after = next(p for p in props_after if p["id"] == p1["id"])
+    assert p1_after["state"] == "done"
+    assert p1_after["decided_by_type"] == "human"
+
+    # 2. Worker proposes a task requiring specific peer AI (@lead) confirmation -> wakes @lead -> @lead approves via MCP
+    dispatched_prompts.clear()
+    prop_peer = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": costing["id"],
+            "tool": "bee_propose_task",
+            "arguments": {
+                "title": "Verify UKCA lighting label spec",
+                "summary": "24V DC indoor fixture",
+                "instruction": "Produce UKCA label checklist",
+                "assignee": "@docs",
+                "confirm_by": "@lead",
+            },
+            "execution_mode": "trunk",
+        },
+    )
+    assert prop_peer["ok"] is True
+    p2 = prop_peer["result"]
+    assert p2["confirm_mode"] == "agent"
+    assert p2["confirm_agent_slug"] == "lead"
+
+    await asyncio.sleep(0.08)
+    # Confirm @lead received the automatic review turn
+    assert any(aid == lead["id"] and p2["id"] in prm for aid, prm in dispatched_prompts)
+
+    # Wrong AI (@docs) cannot approve a proposal designated for @lead
+    wrong_ai = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": docs["id"],
+            "tool": "bee_decide_task",
+            "arguments": {"proposal_id": p2["id"], "action": "approve"},
+            "execution_mode": "trunk",
+        },
+    )
+    assert wrong_ai["ok"] is False
+
+    # Designated reviewer (@lead) approves -> dispatches to @docs -> converges to done
+    lead_ok = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": lead["id"],
+            "tool": "bee_decide_task",
+            "arguments": {"proposal_id": p2["id"], "action": "approve", "note": "Spec verified"},
+            "execution_mode": "trunk",
+        },
+    )
+    assert lead_ok["ok"] is True
+    await asyncio.sleep(0.14)
+
+    props_final = (await client.get("/api/v1/workspaces/trade-room/task-proposals", headers=headers)).json()["items"]
+    p2_final = next(p for p in props_final if p["id"] == p2["id"])
+    assert p2_final["state"] == "done"
+    assert p2_final["decided_by_slug"] == "lead"
+
+    # 3. Rule conflict flag forces human confirmation even if confirm_by="@lead" was passed
+    prop_conflict = await orchestrator.handle_corridor_mcp_call(
+        device_id,
+        {
+            "agent_profile_id": costing["id"],
+            "tool": "bee_propose_task",
+            "arguments": {
+                "title": "Special 60-day OA credit quote",
+                "confirm_by": "@lead",
+                "rule_conflict": True,
+            },
+            "execution_mode": "trunk",
+        },
+    )
+    assert prop_conflict["ok"] is True
+    assert prop_conflict["result"]["confirm_mode"] == "human"
+    assert prop_conflict["result"]["forced_human_confirm"] is True
+
 
 
