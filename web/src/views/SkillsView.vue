@@ -1,14 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { BookOpen, Check, Copy, FileCode2, FolderOpen, Plus, Radio, RefreshCw, Search } from 'lucide-vue-next'
+import { BookOpen, Check, Copy, FileCode2, FolderOpen, Plus, Radio, RefreshCw, Search, X } from 'lucide-vue-next'
 import { api } from '@/services/api'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
 
@@ -216,24 +215,45 @@ onMounted(loadSkills)
 
     <!-- SKILL.md Full Detail Dialog -->
     <Dialog v-model:open="detailOpen">
-      <DialogContent class="sm:max-w-2xl max-h-[85vh] flex flex-col">
-        <DialogHeader>
-          <div class="flex items-center justify-between gap-2 pr-6">
-            <DialogTitle class="flex items-center gap-2 text-base truncate">
-              <BookOpen class="w-4 h-4 text-amber-400 shrink-0" />
-              <span class="truncate">{{ activeSkill?.name }}</span>
-              <span class="text-xs font-mono font-normal text-zinc-500">({{ activeSkill?.slug }})</span>
-            </DialogTitle>
+      <DialogContent
+        :show-close-button="false"
+        class="sm:max-w-2xl w-[calc(100vw-28px)] max-h-[85vh] p-0 gap-0 rounded-[5px] overflow-hidden bg-[#0b0b0d] border border-zinc-800/85 shadow-[0_24px_64px_rgba(0,0,0,0.86)] focus:outline-none focus-visible:outline-none focus-visible:ring-0 flex flex-col text-xs"
+        @open-auto-focus.prevent
+      >
+        <div class="h-px w-full bg-gradient-to-r from-amber-400/75 via-amber-500/20 to-transparent shrink-0" />
 
+        <div class="h-[46px] px-4 border-b border-zinc-800/80 bg-[#0e0e11] flex items-center justify-between gap-3 shrink-0">
+          <div class="flex items-center gap-2 min-w-0">
+            <BookOpen class="w-4 h-4 text-amber-400 shrink-0" />
+            <DialogTitle class="text-sm leading-none font-semibold text-zinc-100 truncate">
+              {{ activeSkill?.name }}
+            </DialogTitle>
+            <span
+              v-if="activeSkill?.slug"
+              class="px-1.5 py-0.5 rounded-[3px] border border-zinc-800 bg-zinc-900 font-mono text-[10.5px] leading-none text-zinc-400 shrink-0"
+            >
+              {{ activeSkill.slug }}
+            </span>
+          </div>
+
+          <div class="flex items-center gap-1.5 shrink-0">
             <Button variant="secondary" size="sm" class="h-7 text-xs gap-1 shrink-0" @click="copySkillMd">
               <Check v-if="copiedMd" class="w-3 h-3 text-emerald-400" />
               <Copy v-else class="w-3 h-3" />
               {{ copiedMd ? t('common.copied') : t('skills.copySkillMd') }}
             </Button>
+            <button
+              type="button"
+              :aria-label="t('common.close')"
+              class="h-7 w-7 rounded-[4px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
+              @click="detailOpen = false"
+            >
+              <X class="w-4 h-4" />
+            </button>
           </div>
-        </DialogHeader>
+        </div>
 
-        <div v-if="activeSkill" class="flex-1 min-h-0 overflow-y-auto space-y-3 py-1 text-xs">
+        <div v-if="activeSkill" class="flex-1 min-h-0 overflow-y-auto space-y-3 p-4 text-xs">
           <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono text-zinc-400">
             <span
               v-for="sc in activeSkill.scopes"

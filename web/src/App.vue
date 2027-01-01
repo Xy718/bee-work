@@ -7,6 +7,7 @@ import {
   BookOpen,
   Check,
   Copy,
+  Folder,
   Hexagon,
   LogOut,
   Plus,
@@ -14,6 +15,7 @@ import {
   RefreshCw,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-vue-next'
 import { api } from '@/services/api'
 import ProviderGlyph from '@/components/ProviderGlyph.vue'
@@ -24,9 +26,14 @@ import { Input } from '@/components/ui/input'
 import {
   Dialog,
   DialogContent,
-  DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 
 interface BridgeNodeSummary {
   id: string
@@ -256,7 +263,7 @@ onUnmounted(() => {
         <button
           v-if="auth.authRequired && auth.authenticated"
           type="button"
-          :title="t('nav.logout')"
+          :aria-label="t('nav.logout')"
           class="px-2 py-1 rounded-md text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors flex items-center gap-1"
           @click="handleLogout"
         >
@@ -299,125 +306,186 @@ onUnmounted(() => {
 
     <!-- Lightweight Bridge Connection & Pairing Dialog -->
     <Dialog v-model:open="bridgeOpen">
-      <DialogContent class="sm:max-w-md">
-        <DialogHeader>
-          <div class="flex items-center justify-between pr-6">
-            <DialogTitle class="flex items-center gap-2 text-sm">
-              <Radio class="w-4 h-4 text-amber-400" />
-              {{ t('bridge.title') }}
-            </DialogTitle>
-            <div class="flex items-center gap-1">
-              <button
-                type="button"
-                :title="t('common.refresh')"
-                class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
-                @click="loadBridgeNodes"
+      <DialogContent
+        :show-close-button="false"
+        class="sm:max-w-[520px] w-[calc(100vw-28px)] max-h-[82vh] p-0 gap-0 rounded-[5px] overflow-hidden bg-[#0b0b0d] border border-zinc-800/85 shadow-[0_24px_64px_rgba(0,0,0,0.86)] focus:outline-none focus-visible:outline-none focus-visible:ring-0 flex flex-col text-xs"
+        @open-auto-focus.prevent
+      >
+        <div class="h-px w-full bg-gradient-to-r from-amber-400/75 via-amber-500/20 to-transparent shrink-0" />
+
+        <TooltipProvider :delay-duration="220">
+          <!-- Aligned Tactical Header Bar -->
+          <div class="h-[46px] px-4 border-b border-zinc-800/80 bg-[#0e0e11] flex items-center justify-between gap-3 shrink-0">
+            <div class="flex items-center gap-2 min-w-0">
+              <Radio class="w-4 h-4 text-amber-400 shrink-0" />
+              <DialogTitle class="text-[13px] leading-none font-semibold text-zinc-100 truncate">
+                {{ t('bridge.title') }}
+              </DialogTitle>
+              <span
+                v-if="nodes.length > 0"
+                class="px-1.5 py-0.5 rounded-[3px] border border-zinc-800 bg-zinc-900 font-mono text-[10px] leading-none text-zinc-400 tabular-nums shrink-0"
               >
-                <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loadingNodes }" />
-              </button>
+                {{ onlineCount }}/{{ nodes.length }}
+              </span>
+            </div>
+
+            <div class="flex items-center gap-1.5 shrink-0">
+              <Tooltip>
+                <TooltipTrigger as-child>
+                  <button
+                    type="button"
+                    :aria-label="t('common.refresh')"
+                    class="h-7 w-7 rounded-[4px] border border-zinc-800 bg-zinc-900/80 text-zinc-400 hover:text-zinc-100 hover:border-zinc-700 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
+                    @click="loadBridgeNodes"
+                  >
+                    <RefreshCw class="w-3.5 h-3.5" :class="{ 'animate-spin': loadingNodes }" />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {{ t('common.refresh') }}
+                </TooltipContent>
+              </Tooltip>
+
               <button
                 type="button"
-                class="px-2 py-1 rounded text-xs font-medium bg-amber-500/15 text-amber-400 hover:bg-amber-500/25 border border-amber-500/30 flex items-center gap-1 transition-colors"
+                class="h-7 px-2.5 rounded-[4px] border text-xs leading-none font-medium inline-flex items-center gap-1 transition-colors cursor-pointer focus:outline-none"
+                :class="
+                  showAddForm
+                    ? 'border-amber-500/50 bg-amber-500/20 text-amber-200'
+                    : 'border-amber-500/35 bg-amber-500/15 text-amber-300 hover:bg-amber-500/25 hover:text-amber-200'
+                "
                 @click="
                   showAddForm = !showAddForm;
                   pairCommand = ''
                 "
               >
-                <Plus class="w-3 h-3" />
-                {{ t('bridge.addTerminal') }}
+                <Plus class="w-3.5 h-3.5 shrink-0" />
+                <span>{{ t('bridge.addTerminal') }}</span>
+              </button>
+
+              <button
+                type="button"
+                :aria-label="t('common.close')"
+                class="h-7 w-7 rounded-[4px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/70 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
+                @click="bridgeOpen = false"
+              >
+                <X class="w-4 h-4" />
               </button>
             </div>
           </div>
-        </DialogHeader>
 
-        <div class="space-y-3 py-1 text-xs">
-          <!-- Inline Pair Command Generator -->
-          <div v-if="showAddForm || pairCommand" class="rounded-md border border-zinc-800 bg-zinc-900/60 p-3 space-y-2.5">
-            <form v-if="!pairCommand" class="flex gap-2" @submit.prevent="createBridgePair">
-              <Input v-model="newNodeName" :placeholder="t('bridge.nodePlaceholder')" class="h-8 text-xs" />
-              <Button type="submit" size="sm" class="h-8 text-xs shrink-0" :disabled="!newNodeName.trim()">
-                {{ t('bridge.generateCmd') }}
-              </Button>
-            </form>
-            <div v-else class="space-y-2">
-              <pre class="p-2.5 rounded bg-zinc-950 border border-zinc-800 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all text-zinc-200">{{ pairCommand }}</pre>
-              <div class="flex items-center justify-between">
-                <Button variant="secondary" size="sm" class="h-7 text-xs gap-1" @click="copyPairCommand">
-                  <Check v-if="copiedPair" class="w-3 h-3 text-emerald-400" />
-                  <Copy v-else class="w-3 h-3" />
-                  {{ copiedPair ? t('bridge.copied') : t('bridge.copyPairCmd') }}
+          <!-- Dialog Body -->
+          <div class="p-4 space-y-3 overflow-y-auto min-h-0">
+            <!-- Inline Pair Command Generator -->
+            <div v-if="showAddForm || pairCommand" class="rounded-[4px] border border-zinc-800 bg-zinc-900/60 p-3 space-y-2.5">
+              <form v-if="!pairCommand" class="flex gap-2" @submit.prevent="createBridgePair">
+                <Input v-model="newNodeName" :placeholder="t('bridge.nodePlaceholder')" class="h-8 text-xs bg-zinc-950 border-zinc-800" />
+                <Button type="submit" size="sm" class="h-8 text-xs shrink-0" :disabled="!newNodeName.trim()">
+                  {{ t('bridge.generateCmd') }}
                 </Button>
-                <button
-                  type="button"
-                  class="text-xs text-zinc-500 hover:text-zinc-300"
-                  @click="
-                    pairCommand = '';
-                    showAddForm = false
-                  "
-                >
-                  {{ t('bridge.collapse') }}
-                </button>
+              </form>
+              <div v-else class="space-y-2">
+                <pre class="p-2.5 rounded bg-zinc-950 border border-zinc-800 text-[11px] font-mono overflow-x-auto whitespace-pre-wrap break-all text-zinc-200">{{ pairCommand }}</pre>
+                <div class="flex items-center justify-between">
+                  <Button variant="secondary" size="sm" class="h-7 text-xs gap-1" @click="copyPairCommand">
+                    <Check v-if="copiedPair" class="w-3 h-3 text-emerald-400" />
+                    <Copy v-else class="w-3 h-3" />
+                    {{ copiedPair ? t('bridge.copied') : t('bridge.copyPairCmd') }}
+                  </Button>
+                  <button
+                    type="button"
+                    class="text-xs text-zinc-500 hover:text-zinc-300 cursor-pointer"
+                    @click="
+                      pairCommand = '';
+                      showAddForm = false
+                    "
+                  >
+                    {{ t('bridge.collapse') }}
+                  </button>
+                </div>
               </div>
+              <p v-if="pairError" class="text-xs text-destructive">{{ pairError }}</p>
             </div>
-            <p v-if="pairError" class="text-xs text-destructive">{{ pairError }}</p>
-          </div>
 
-          <!-- Connected Bridge Nodes (Clean 1-row cards, zero driver clutter) -->
-          <div v-if="nodes.length === 0" class="py-6 text-center text-zinc-500">
-            {{ t('bridge.emptyNodes') }}
-          </div>
+            <!-- Connected Bridge Nodes -->
+            <div v-if="nodes.length === 0" class="py-6 text-center text-zinc-500">
+              {{ t('bridge.emptyNodes') }}
+            </div>
 
-          <div v-else class="space-y-2 max-h-64 overflow-y-auto">
-            <div
-              v-for="node in nodes"
-              :key="node.id"
-              class="rounded-md border border-zinc-800 bg-zinc-900/40 px-3 py-2.5 flex items-center justify-between gap-2"
-            >
-              <div class="space-y-1 min-w-0">
-                <div class="flex items-center gap-2">
-                  <span
-                    class="w-2 h-2 rounded-full shrink-0"
-                    :class="node.status === 'online' ? 'bg-emerald-500' : 'bg-zinc-600'"
-                  />
-                  <span class="font-medium text-zinc-100 truncate">{{ node.name }}</span>
-                  <div class="flex items-center gap-1">
+            <div v-else class="space-y-2 max-h-64 overflow-y-auto">
+              <div
+                v-for="node in nodes"
+                :key="node.id"
+                class="rounded-[4px] border border-zinc-800/90 bg-zinc-900/45 px-3.5 py-2.5 flex items-center justify-between gap-3"
+              >
+                <div class="space-y-1.5 min-w-0 flex-1">
+                  <div class="flex items-center gap-2 flex-wrap min-w-0">
                     <span
-                      v-for="p in node.providers_report.filter((x) => x.available)"
-                      :key="p.provider_id"
-                      class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-900 text-zinc-200 border border-zinc-800"
-                    >
-                      <ProviderGlyph :provider-id="p.provider_id" class="w-3 h-3 shrink-0" />
-                      {{ p.display_name }}
-                    </span>
+                      class="w-2 h-2 rounded-full shrink-0"
+                      :class="
+                        node.status === 'online'
+                          ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.65)]'
+                          : 'bg-zinc-600'
+                      "
+                    />
+                    <span class="font-medium text-zinc-100 truncate">{{ node.name }}</span>
+                    <div class="flex items-center gap-1 flex-wrap">
+                      <span
+                        v-for="p in node.providers_report.filter((x) => x.available)"
+                        :key="p.provider_id"
+                        class="inline-flex items-center gap-1 text-[10.5px] font-mono px-1.5 py-0.5 rounded bg-zinc-950/90 text-zinc-200 border border-zinc-800 shrink-0"
+                      >
+                        <ProviderGlyph :provider-id="p.provider_id" class="w-3 h-3 shrink-0" />
+                        {{ p.display_name }}
+                      </span>
+                    </div>
+                  </div>
+                  <div
+                    v-if="node.allowed_roots?.length"
+                    class="flex items-center gap-1.5 text-[11px] font-mono text-zinc-400 min-w-0"
+                  >
+                    <Folder class="w-3 h-3 text-amber-400/75 shrink-0" />
+                    <span class="truncate">{{ node.allowed_roots.join(', ') }}</span>
                   </div>
                 </div>
-                <div v-if="node.allowed_roots?.length" class="text-[10px] font-mono text-zinc-500 truncate">
-                  {{ node.allowed_roots.join(', ') }}
-                </div>
-              </div>
 
-              <div class="flex items-center gap-1 shrink-0">
-                <button
-                  v-if="node.status === 'online'"
-                  type="button"
-                  :title="t('bridge.rescanAgents')"
-                  class="p-1.5 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 transition-colors"
-                  @click="refreshNodeProbe(node.id)"
-                >
-                  <RefreshCw class="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  :title="t('bridge.unbind')"
-                  class="p-1.5 rounded text-zinc-500 hover:text-red-400 hover:bg-red-950/30 transition-colors"
-                  @click="removeNode(node.id)"
-                >
-                  <Trash2 class="w-3.5 h-3.5" />
-                </button>
+                <div class="flex items-center gap-1 shrink-0">
+                  <Tooltip v-if="node.status === 'online'">
+                    <TooltipTrigger as-child>
+                      <button
+                        type="button"
+                        :aria-label="t('bridge.rescanAgents')"
+                        class="h-7 w-7 rounded-[4px] text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
+                        @click="refreshNodeProbe(node.id)"
+                      >
+                        <RefreshCw class="w-3.5 h-3.5" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      {{ t('bridge.rescanAgents') }}
+                    </TooltipContent>
+                  </Tooltip>
+
+                  <Tooltip>
+                    <TooltipTrigger as-child>
+                      <button
+                        type="button"
+                        :aria-label="t('bridge.unbind')"
+                        class="h-7 w-7 rounded-[4px] text-zinc-500 hover:text-red-400 hover:bg-red-950/30 inline-flex items-center justify-center transition-colors cursor-pointer focus:outline-none"
+                        @click="removeNode(node.id)"
+                      >
+                        <Trash2 class="w-3.5 h-3.5" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent side="top">
+                      {{ t('bridge.unbind') }}
+                    </TooltipContent>
+                  </Tooltip>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        </TooltipProvider>
       </DialogContent>
     </Dialog>
   </div>
