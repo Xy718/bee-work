@@ -555,6 +555,7 @@ async def list_messages(
                 "sender_name": m.sender_name,
                 "content": m.content,
                 "mentions": m.mentions or [],
+                "causation_id": m.causation_id,
                 "meta": m.meta or {},
                 "status": m.status,
                 "created_at": m.created_at.isoformat(),

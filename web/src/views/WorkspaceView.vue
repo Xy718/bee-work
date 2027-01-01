@@ -137,6 +137,7 @@ interface ChatMessage {
   sender_name: string
   content: string
   mentions?: string[]
+  causation_id?: string | null
   meta?: {
     card_type?: 'task_proposal'
     proposal?: TaskProposalPayload
@@ -522,7 +523,11 @@ const NOISE_ENTRY_NAMES = new Set([
 const browseDeviceId = ref('')
 const browseRootPath = ref('')
 const browsePath = ref('')
-const inspectorTab = ref<'files' | 'changes'>('files')
+const inspectorTab = ref<'activity' | 'files' | 'changes'>('activity')
+const drawerActivityScrollRef = ref<HTMLElement | null>(null)
+const directAgentInput = ref('')
+const sendingDirectAgent = ref(false)
+const directAgentError = ref('')
 const fileEntries = ref<FileEntry[]>([])
 const fileFilterQuery = ref('')
 const hideNoiseFiles = ref(true)
@@ -851,7 +856,7 @@ async function onOrderRowDrop(e: DragEvent, targetAgentId: string) {
 }
 
 const composerSkillWorker = computed<WorkspaceAgentItem | null>(() => {
-  return composerTargetedAgents.value[0] || selectedAgent.value || defaultObjectiveLeadWorker.value
+  return composerTargetedAgents.value[0] || defaultObjectiveLeadWorker.value
 })
 
 const activeWorkerSkills = computed<WorkerAvailableSkill[]>(() => {
@@ -1222,11 +1227,11 @@ async function removeActiveCorridor() {
 
 function onHexActionKeydown(e: KeyboardEvent) {
   if (
-    !activeHexAction.value ||
     addDialogOpen.value ||
     rebindDialogOpen.value ||
     skillDialogOpen.value ||
     blackboardDialogOpen.value ||
+    officeRulesDialogOpen.value ||
     scheduleDialogOpen.value
   ) {
     return
@@ -1236,8 +1241,16 @@ function onHexActionKeydown(e: KeyboardEvent) {
     return
   }
   if (e.key === 'Escape') {
-    activeHexAction.value = null
-    renamingCorridor.value = false
+    if (activeHexAction.value) {
+      activeHexAction.value = null
+      renamingCorridor.value = false
+    } else if (selectedAgentId.value) {
+      selectedAgentId.value = null
+      renamingSelected.value = false
+    }
+    return
+  }
+  if (!activeHexAction.value) {
     return
   }
   const k = e.key.toLowerCase()
@@ -1711,7 +1724,7 @@ function pickDiscoveredSession(item: DiscoveredSessionItem) {
   newAgent.value.session_title = item.title
   newAgent.value.working_dir = item.working_dir
   const base = dirBasename(item.working_dir) || item.provider_id
-  const chosenName = item.name || item.title || `${item.provider_id} (${base})`
+  const chosenName = item.name || item.title || `${item.provider_id} / ${base}`
   newAgentSlugManual.value = false
   newAgent.value.display_name = chosenName
   newAgentSlugBase.value = toDnsSlug(chosenName, 28) || toDnsSlug(item.provider_id, 28)
@@ -2224,31 +2237,85 @@ function syncWorkerFileContext(agent: WorkspaceAgentItem | null) {
   loadWorkerGitStatus(agent)
 }
 
-function toggleWorkerFiles(preferredTab?: 'files' | 'changes') {
-  if (fileDrawerOpen.value && (!preferredTab || inspectorTab.value === preferredTab)) {
-    fileDrawerOpen.value = false
-    return
+const selectedAgentMessages = computed<ChatMessage[]>(() => {
+  const ag = selectedAgent.value
+  if (!ag) return []
+  const slugL = (ag.slug || '').trim().toLowerCase()
+  const nameL = (ag.display_name || '').trim().toLowerCase()
+  const causedIds = new Set<string>()
+  for (const m of messages.value) {
+    if (m.sender_id === ag.id && m.causation_id) {
+      causedIds.add(m.causation_id)
+    }
   }
-  if (!selectedAgent.value?.device_id || !selectedAgent.value?.working_dir) return
-  if (preferredTab) {
-    inspectorTab.value = preferredTab
-  }
-  fileDrawerOpen.value = true
-  syncWorkerFileContext(selectedAgent.value)
+  return messages.value.filter((m) => {
+    if (m.sender_id === ag.id) return true
+    if (causedIds.has(m.id)) return true
+    const prop = m.meta?.card_type === 'task_proposal' ? m.meta.proposal : undefined
+    if (
+      prop &&
+      (prop.assignee_agent_id === ag.id ||
+        prop.proposer_agent_id === ag.id ||
+        prop.confirm_agent_id === ag.id)
+    ) {
+      return true
+    }
+    if (m.sender_type === 'human' || m.sender_type === 'user') {
+      const low = (m.content || '').toLowerCase()
+      const mentionHit = (m.mentions || []).some((s) => s.toLowerCase() === slugL)
+      const slugAtHit = Boolean(slugL && low.includes(`@${slugL}`))
+      const nameAtHit = Boolean(nameL && low.includes(`@${nameL}`))
+      if (mentionHit || slugAtHit || nameAtHit) return true
+    }
+    return false
+  })
+})
+
+const selectedAgentStreamBuf = computed<StreamingBufferEntry | null>(() => {
+  const ag = selectedAgent.value
+  if (!ag) return null
+  return streamingBuffers.value[ag.id] || null
+})
+
+function scrollDrawerActivityToBottom() {
+  nextTick(() => {
+    const el = drawerActivityScrollRef.value
+    if (el) {
+      el.scrollTop = el.scrollHeight
+    }
+  })
 }
 
-function switchInspectorTab(tab: 'files' | 'changes') {
+function toggleWorkerFiles(preferredTab: 'files' | 'changes' = 'files') {
+  switchInspectorTab(preferredTab)
+}
+
+function switchInspectorTab(tab: 'activity' | 'files' | 'changes') {
   inspectorTab.value = tab
+  const ag = selectedAgent.value
+  if (!ag) return
   if (tab === 'changes') {
-    loadWorkerGitStatus(selectedAgent.value)
+    loadWorkerGitStatus(ag)
+  } else if (tab === 'files') {
+    if (ag.device_id && ag.working_dir) {
+      if (browseRootPath.value !== ag.working_dir || browseDeviceId.value !== ag.device_id) {
+        syncWorkerFileContext(ag)
+      } else {
+        loadFiles()
+      }
+    }
+  } else {
+    scrollDrawerActivityToBottom()
   }
 }
 
 function refreshInspector() {
   if (inspectorTab.value === 'changes') {
     loadWorkerGitStatus(selectedAgent.value)
-  } else {
+  } else if (inspectorTab.value === 'files') {
     loadFiles()
+    loadWorkerGitStatus(selectedAgent.value)
+  } else {
     loadWorkerGitStatus(selectedAgent.value)
   }
 }
@@ -2260,18 +2327,77 @@ watch(
       fileDrawerOpen.value = false
       workerGitStatus.value = null
       gitDiffText.value = ''
+      directAgentInput.value = ''
+      directAgentError.value = ''
       return
     }
     if (newId !== oldId) {
       selectedDiffFile.value = ''
       gitDiffText.value = ''
+      directAgentError.value = ''
       loadWorkerGitStatus(selectedAgent.value)
-      if (fileDrawerOpen.value) {
+      if (inspectorTab.value === 'files' && selectedAgent.value?.device_id && selectedAgent.value?.working_dir) {
         syncWorkerFileContext(selectedAgent.value)
+      } else {
+        scrollDrawerActivityToBottom()
       }
     }
   },
 )
+
+watch(
+  [() => selectedAgentMessages.value.length, () => selectedAgentStreamBuf.value?.text.length || 0],
+  () => {
+    if (inspectorTab.value === 'activity') {
+      scrollDrawerActivityToBottom()
+    }
+  },
+)
+
+function mentionSelectedAgentInGroupChat() {
+  const ag = selectedAgent.value
+  if (!ag) return
+  const token = `@${ag.display_name || ag.slug}`
+  const cur = chatInput.value.trim()
+  if (!cur.includes(token)) {
+    chatInput.value = cur ? `${token} ${cur}` : `${token} `
+  }
+  nextTick(() => {
+    composerTextareaRef.value?.focus()
+  })
+}
+
+async function sendDirectToSelectedAgent() {
+  const ag = selectedAgent.value
+  const clean = directAgentInput.value.trim()
+  if (!ag || !clean || sendingDirectAgent.value) return
+  sendingDirectAgent.value = true
+  directAgentError.value = ''
+  const prev = directAgentInput.value
+  directAgentInput.value = ''
+
+  const leadAt = `@${ag.slug}`
+  const content = clean.toLowerCase().startsWith(leadAt.toLowerCase()) ? clean : `${leadAt} ${clean}`
+
+  startActiveRoundFromParticipants(
+    '',
+    [{ agent_id: ag.id, slug: ag.slug, display_name: ag.display_name, provider_id: ag.provider_id }],
+    true,
+  )
+  scrollDrawerActivityToBottom()
+  scrollChatToBottom()
+
+  try {
+    await api.post(`/workspaces/${workspaceId.value}/chat`, { content, mode: 'trunk' })
+  } catch (err: unknown) {
+    if (!directAgentInput.value) {
+      directAgentInput.value = prev
+    }
+    directAgentError.value = extractApiError(err, t('workspace.agentDirectSendFailed'))
+  } finally {
+    sendingDirectAgent.value = false
+  }
+}
 
 function insertFileRefIntoChat(entryPath: string, isDir = false) {
   const rel = relativeToWorkerRoot(entryPath)
@@ -2316,9 +2442,6 @@ const hasObjectiveSkillInDraft = computed(
 const activeComposerPermissionWorker = computed<WorkspaceAgentItem | null>(() => {
   if (composerTargetedAgents.value.length === 1) {
     return composerTargetedAgents.value[0] ?? null
-  }
-  if (composerTargetedAgents.value.length === 0 && selectedAgent.value) {
-    return selectedAgent.value
   }
   return null
 })
@@ -3159,7 +3282,7 @@ onUnmounted(() => {
         <button
           type="button"
           class="p-1.5 rounded-md text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors"
-          :title="t('workspace.backToHive')"
+          :aria-label="t('workspace.backToHive')"
           @click="router.push('/')"
         >
           <ArrowLeft class="w-4 h-4" />
@@ -3215,647 +3338,11 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <!-- Main Body: [Full-Stage 3D Hex Tactical Map] | [Right Collaboration Chat] -->
+    <!-- Main Body: [Left Group Chat] | [Center 3D Hex Tactical Map] | [Right Slide-In Agent Drawer] -->
     <div class="flex-1 flex min-h-0 overflow-hidden">
-      <!-- FULL-STAGE 3D HEXAGONAL WORKSPACE -->
-      <div class="flex-1 bg-[#0a0a0b] flex flex-col min-w-0 min-h-0 relative overflow-hidden">
-        <!-- Division-Style Frameless Translucent Top-Left Blackboard HUD -->
-        <button
-          type="button"
-          :title="t('workspace.editBlackboard')"
-          class="absolute top-3.5 left-3.5 z-10 max-w-[260px] sm:max-w-[330px] text-left px-3 py-2 rounded bg-zinc-950/65 hover:bg-zinc-950/90 border border-zinc-800/70 hover:border-amber-500/40 focus:outline-none focus-visible:outline-none backdrop-blur-sm transition-colors cursor-pointer group select-none"
-          @click="openBlackboardDialog"
-        >
-          <div class="flex items-center gap-1.5 text-xs">
-            <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
-            <span class="font-medium text-zinc-200 group-hover:text-amber-300 transition-colors">{{ t('workspace.blackboard') }}</span>
-            <span
-              v-if="totalBlockedCount > 0"
-              class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-amber-500/20 border border-amber-500/45 text-amber-200 animate-pulse"
-            >
-              {{ t('workspace.bbBlockedCountShort', { count: totalBlockedCount }) }}
-            </span>
-            <ChevronRight class="w-3.5 h-3.5 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
-          </div>
-
-          <div v-if="hudVisibleObjectives.length > 0" class="mt-1.5 space-y-1">
-            <div
-              v-for="row in hudVisibleObjectives"
-              :key="row.id"
-              class="flex items-center justify-between gap-2 text-[11px] leading-snug"
-            >
-              <div class="flex items-center gap-1.5 min-w-0">
-                <span
-                  class="w-1.5 h-1.5 rounded-full shrink-0"
-                  :class="
-                    row.blockedCount > 0
-                      ? 'bg-amber-400 animate-pulse'
-                      : row.activeCount > 0
-                        ? 'bg-amber-300'
-                        : row.totalCount > 0 && row.doneCount === row.totalCount
-                          ? 'bg-emerald-400'
-                          : 'bg-zinc-600'
-                  "
-                />
-                <span class="text-zinc-300 group-hover:text-zinc-100 truncate">{{ row.title }}</span>
-              </div>
-              <span
-                v-if="row.blockedCount > 0"
-                class="text-[10px] font-mono text-amber-300 shrink-0"
-              >
-                {{ t('workspace.statusBlocked') }}
-              </span>
-              <span
-                v-else-if="row.totalCount > 0"
-                class="text-[10px] font-mono shrink-0"
-                :class="row.doneCount === row.totalCount ? 'text-emerald-400' : 'text-zinc-500'"
-              >
-                {{ row.doneCount }}/{{ row.totalCount }}
-              </span>
-            </div>
-            <div
-              v-if="hudOverflowObjectiveCount > 0"
-              class="text-[10px] font-mono text-zinc-500 pl-3"
-            >
-              +{{ hudOverflowObjectiveCount }}
-            </div>
-          </div>
-          <div
-            v-else-if="completedObjectiveCount > 0"
-            class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400"
-          >
-            {{ t('workspace.bbAllObjectivesDone', { count: completedObjectiveCount }) }}
-          </div>
-          <div
-            v-else
-            class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400"
-          >
-            {{ t('workspace.bbHudEmptyHint') }}
-          </div>
-        </button>
-
-        <!-- Tactical HUD Arrival Banner -->
-        <Transition
-          enter-active-class="transition-all duration-300 ease-out"
-          enter-from-class="opacity-0 -translate-y-2 scale-95"
-          enter-to-class="opacity-100 translate-y-0 scale-100"
-          leave-active-class="transition-all duration-200 ease-in"
-          leave-from-class="opacity-100 translate-y-0 scale-100"
-          leave-to-class="opacity-0 -translate-y-1 scale-95"
-        >
-          <div
-            v-if="spawnBanner"
-            class="absolute top-4 left-1/2 -translate-x-1/2 z-20 w-max max-w-[calc(100%-24px)] whitespace-nowrap px-3.5 py-2 rounded bg-zinc-950/92 backdrop-blur-md border border-amber-500/40 shadow-[0_8px_28px_rgba(0,0,0,0.65)] flex items-center gap-3 cursor-pointer"
-            @click="spawnBanner = null"
-          >
-            <ProviderGlyph :provider-id="spawnBanner.providerId" class="w-4 h-4 shrink-0" />
-            <div class="min-w-0 text-xs">
-              <div class="flex items-center gap-2">
-                <span class="text-[10px] font-mono uppercase tracking-wider text-amber-400">{{ t('workspace.workerLanded') }}</span>
-                <span class="font-semibold text-zinc-100 truncate">{{ spawnBanner.name }}</span>
-                <span class="text-[10px] font-mono text-zinc-500">({{ spawnBanner.hexQ }}, {{ spawnBanner.hexR }})</span>
-              </div>
-              <div v-if="spawnBanner.workingDir" class="text-[11px] font-mono text-zinc-400 truncate max-w-xs">
-                {{ spawnBanner.workingDir }}
-              </div>
-            </div>
-          </div>
-        </Transition>
-
-        <HexWorkspace3D
-          ref="hex3dRef"
-          :agents="agents"
-          :corridors="corridors"
-          :delegations="activeDelegations"
-          :pulses="activeCorridorPulses"
-          :queued-trunk-counts="trunkQueueCounts"
-          :selected-agent-id="selectedAgent?.id || null"
-          :selected-slot="activeSlotCoord"
-          :selected-corridor-id="activeCorridorId"
-          @agent-click="
-            (a) => {
-              selectedAgentId = a.id;
-              activeHexAction = null;
-              renamingSelected = false
-            }
-          "
-          @empty-click="onEmptyHexClick"
-          @empty-dblclick="onEmptyHexDblClick"
-          @corridor-click="onCorridorHexClick"
-          @blackboard-click="
-            () => {
-              activeHexAction = null;
-              openBlackboardDialog()
-            }
-          "
-        />
-
-        <!-- Division-Style Bottom Tactical Hex Action Bar (Full Canvas Width, Zoom Controls Moved Top-Right) -->
-        <Transition
-          enter-active-class="transition-all duration-200 ease-out"
-          enter-from-class="opacity-0 translate-y-3"
-          enter-to-class="opacity-100 translate-y-0"
-          leave-active-class="transition-all duration-150 ease-in"
-          leave-from-class="opacity-100 translate-y-0"
-          leave-to-class="opacity-0 translate-y-2"
-        >
-          <div
-            v-if="activeHexAction"
-            class="absolute bottom-3.5 left-3 right-3 z-20 flex flex-col items-center gap-1.5 pointer-events-none"
-          >
-            <div
-              v-if="hexActionError"
-              class="pointer-events-auto px-2.5 py-1 rounded border border-red-500/35 bg-zinc-950/95 text-[11px] text-red-300 shadow-lg"
-            >
-              {{ hexActionError }}
-            </div>
-            <div
-              class="pointer-events-auto w-max max-w-full overflow-x-auto whitespace-nowrap px-3 py-1.5 rounded bg-zinc-950/92 backdrop-blur-md border border-zinc-800 shadow-[0_12px_32px_rgba(0,0,0,0.72)] flex items-center gap-2 text-xs"
-            >
-              <template v-if="activeHexAction.kind === 'empty'">
-                <div class="flex items-center gap-1.5 pr-2 border-r border-zinc-800 shrink-0">
-                  <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <span class="font-medium text-zinc-200 shrink-0">{{ t('workspace.emptySlot') }}</span>
-                  <span class="text-[11px] font-mono text-zinc-500 shrink-0">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
-                </div>
-
-                <Button
-                  size="sm"
-                  class="h-7 px-2.5 text-xs gap-1.5 shrink-0"
-                  @click="
-                    () => {
-                      const c = { q: activeHexAction!.q, r: activeHexAction!.r };
-                      activeHexAction = null;
-                      openCreateAt(c)
-                    }
-                  "
-                >
-                  <Plus class="w-3.5 h-3.5 shrink-0" />
-                  <span>{{ t('workspace.addWorker') }}</span>
-                  <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/40">A</kbd>
-                </Button>
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-7 px-2.5 text-xs gap-1.5 shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
-                  :disabled="placingCorridor"
-                  @click="placeCorridorAtActiveSlot"
-                >
-                  <Route class="w-3.5 h-3.5 shrink-0" />
-                  <span>{{ placingCorridor ? t('workspace.placingCorridor') : t('workspace.placeCorridor') }}</span>
-                  <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/60 text-amber-400">C</kbd>
-                </Button>
-              </template>
-
-              <template v-else>
-                <div class="flex items-center gap-1.5 pr-2 border-r border-zinc-800 shrink-0">
-                  <Route class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <template v-if="renamingCorridor">
-                    <Input
-                      v-model="corridorLabelDraft"
-                      :placeholder="t('workspace.corridorNamePlaceholder')"
-                      class="h-6 w-36 text-xs px-2 bg-zinc-900 border-amber-500/50 shrink-0"
-                      @keydown.enter.prevent="saveCorridorRename"
-                      @keydown.esc.prevent="renamingCorridor = false"
-                    />
-                    <button
-                      type="button"
-                      class="p-1 rounded text-emerald-400 hover:bg-zinc-800 shrink-0"
-                      :title="t('common.save')"
-                      @click="saveCorridorRename"
-                    >
-                      <Check class="w-3.5 h-3.5" />
-                    </button>
-                  </template>
-                  <template v-else>
-                    <span class="font-medium text-amber-300 max-w-36 truncate shrink-0">{{ activeHexAction.corridor.label || t('workspace.corridorNode') }}</span>
-                    <span class="text-[11px] font-mono text-zinc-500 shrink-0">({{ activeHexAction.q }}, {{ activeHexAction.r }})</span>
-                    <button
-                      type="button"
-                      :title="t('workspace.renameCorridorTitle')"
-                      class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors shrink-0"
-                      @click="startCorridorRename"
-                    >
-                      <Pencil class="w-3 h-3" />
-                    </button>
-                  </template>
-                </div>
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-7 px-2.5 text-xs gap-1 shrink-0"
-                  @click="
-                    () => {
-                      const c = { q: activeHexAction!.q, r: activeHexAction!.r };
-                      activeHexAction = null;
-                      openCreateAt(c)
-                    }
-                  "
-                >
-                  <Plus class="w-3 h-3 text-amber-400 shrink-0" />
-                  <span>{{ t('workspace.convertToWorker') }}</span>
-                </Button>
-
-                <Button
-                  variant="outline"
-                  size="sm"
-                  class="h-7 px-2 text-xs gap-1 shrink-0 text-red-400 border-zinc-800 hover:bg-red-950/30 hover:text-red-300"
-                  @click="removeActiveCorridor"
-                >
-                  <Trash2 class="w-3 h-3 shrink-0" />
-                  <span>{{ t('common.remove') }}</span>
-                </Button>
-              </template>
-
-              <button
-                type="button"
-                :title="`${t('common.close')} (Esc)`"
-                class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors shrink-0"
-                @click="
-                  activeHexAction = null;
-                  renamingCorridor = false;
-                  hexActionError = ''
-                "
-              >
-                <X class="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-        </Transition>
-      </div>
-
-      <!-- WORKER-BOUND FILE & GIT DIFF INSPECTOR COLUMN -->
-      <aside
-        v-if="fileDrawerOpen && selectedAgent"
-        class="w-72 lg:w-80 xl:w-[370px] h-full shrink-0 border-l border-zinc-800 bg-zinc-950 flex flex-col min-h-0 overflow-hidden text-xs"
-      >
-        <!-- Bound Worker & Device Header -->
-        <div class="px-3 py-2.5 border-b border-zinc-800/90 bg-zinc-950 space-y-2 shrink-0">
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <FolderOpen class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <span class="font-semibold text-zinc-100 truncate">
-                {{ selectedAgent.display_name || selectedAgent.slug }}
-              </span>
-              <span
-                v-if="selectedAgentDevice"
-                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 font-mono text-[10px] text-zinc-300 shrink-0"
-              >
-                <span
-                  class="w-1.5 h-1.5 rounded-full"
-                  :class="selectedAgentDevice.status === 'online' ? 'bg-emerald-500' : 'bg-zinc-600'"
-                />
-                <Monitor class="w-2.5 h-2.5 text-zinc-400" />
-                {{ selectedAgentDevice.name }}
-              </span>
-            </div>
-
-            <div class="flex items-center gap-1 shrink-0">
-              <button
-                type="button"
-                :title="t('workspace.copyFullPath')"
-                class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
-                @click="copyCurrentWorkerPath(browsePath)"
-              >
-                <Check v-if="copiedFilePath" class="w-3.5 h-3.5 text-emerald-400" />
-                <Copy v-else class="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                :title="t('workspace.refreshDir')"
-                class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-900 transition-colors"
-                @click="refreshInspector"
-              >
-                <RefreshCw
-                  class="w-3.5 h-3.5"
-                  :class="{ 'animate-spin': loadingFiles || loadingGitStatus || loadingGitDiff }"
-                />
-              </button>
-              <button
-                type="button"
-                :title="t('workspace.closeInspector')"
-                class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-900 transition-colors"
-                @click="fileDrawerOpen = false"
-              >
-                <X class="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <!-- Segmented Switch: Files | Changes (Git Diff) -->
-          <div class="grid grid-cols-2 gap-1 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
-            <button
-              type="button"
-              class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
-              :class="
-                inspectorTab === 'files'
-                  ? 'bg-zinc-800 text-amber-300'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              "
-              @click="switchInspectorTab('files')"
-            >
-              <Folder class="w-3 h-3" />
-              <span>{{ t('workspace.filesTab') }}</span>
-            </button>
-            <button
-              type="button"
-              class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors"
-              :class="
-                inspectorTab === 'changes'
-                  ? 'bg-zinc-800 text-amber-300'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              "
-              @click="switchInspectorTab('changes')"
-            >
-              <GitBranch class="w-3 h-3" />
-              <span>{{ t('workspace.changesTab') }}</span>
-              <span
-                v-if="workerGitStatus?.is_git && workerGitStatus.changed_count > 0"
-                class="px-1 rounded font-mono text-[10px] bg-amber-500/20 text-amber-300"
-              >
-                {{ workerGitStatus.changed_count }}
-              </span>
-            </button>
-          </div>
-
-          <template v-if="inspectorTab === 'files'">
-            <!-- Interactive Working-Directory Breadcrumbs -->
-            <div class="flex items-center gap-1 overflow-x-auto font-mono text-[11px] py-0.5">
-              <template v-for="(crumb, idx) in workerDirBreadcrumbs" :key="crumb.path">
-                <span v-if="idx > 0" class="text-zinc-600 select-none">/</span>
-                <button
-                  type="button"
-                  class="px-1.5 py-0.5 rounded transition-colors shrink-0"
-                  :class="
-                    idx === workerDirBreadcrumbs.length - 1
-                      ? 'bg-amber-500/15 text-amber-300 font-medium'
-                      : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
-                  "
-                  @click="
-                    previewPath = '';
-                    loadFiles(crumb.path)
-                  "
-                >
-                  {{ crumb.label }}
-                </button>
-              </template>
-            </div>
-
-            <!-- Filter & Cache Noise Toggle -->
-            <div class="flex items-center gap-1.5">
-              <Input
-                v-model="fileFilterQuery"
-                :placeholder="t('workspace.filterFilesPlaceholder')"
-                class="h-7 text-xs font-mono bg-zinc-900/80 border-zinc-800 flex-1"
-              />
-              <button
-                type="button"
-                class="h-7 px-2 rounded border text-[11px] transition-colors shrink-0 whitespace-nowrap"
-                :class="
-                  hideNoiseFiles
-                    ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
-                    : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
-                "
-                @click="hideNoiseFiles = !hideNoiseFiles"
-              >
-                {{
-                  hideNoiseFiles
-                    ? hiddenNoiseCount > 0
-                      ? t('workspace.filteredNoiseCount', { count: hiddenNoiseCount })
-                      : t('workspace.filterNoise')
-                    : t('workspace.showAllFiles')
-                }}
-              </button>
-            </div>
-          </template>
-
-          <div
-            v-else-if="workerGitStatus?.is_git"
-            class="flex items-center justify-between text-[11px] font-mono text-zinc-400 pt-0.5"
-          >
-            <span class="inline-flex items-center gap-1 text-emerald-400 truncate">
-              <GitBranch class="w-3 h-3 shrink-0" />
-              {{ workerGitStatus.branch }}
-            </span>
-            <span class="text-zinc-500 shrink-0">{{ formatCompactPath(workerGitStatus.repo_root, 2) }}</span>
-          </div>
-        </div>
-
-        <!-- TAB A: File List or File Content Preview -->
-        <div v-if="inspectorTab === 'files'" class="flex-1 overflow-y-auto min-h-0 flex flex-col">
-          <div v-if="fileError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
-            {{ fileError }}
-          </div>
-
-          <!-- Active File Preview -->
-          <div v-if="previewPath" class="flex-1 flex flex-col min-h-0">
-            <div class="px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/60 flex items-center justify-between gap-2 shrink-0">
-              <button
-                type="button"
-                class="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-amber-300 shrink-0"
-                @click="previewPath = ''"
-              >
-                <ArrowLeft class="w-3 h-3" />
-                {{ t('workspace.backToList') }}
-              </button>
-              <span class="font-mono text-[11px] text-amber-300 truncate">
-                {{ relativeToWorkerRoot(previewPath) }}
-              </span>
-              <button
-                type="button"
-                class="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[11px] shrink-0"
-                @click="insertFileRefIntoChat(previewPath, false)"
-              >
-                {{ t('workspace.quoteToChat') }}
-              </button>
-            </div>
-            <div
-              v-if="previewIsBinary"
-              class="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-zinc-950"
-            >
-              <FileCode2 class="w-7 h-7 text-zinc-600" />
-              <div class="text-xs text-zinc-400">
-                {{ t('workspace.binaryFileNotice', { size: formatFileSize(previewSize) || '0 B' }) }}
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                class="h-7 text-xs border-amber-500/40 text-amber-300"
-                @click="insertFileRefIntoChat(previewPath, false)"
-              >
-                {{ t('workspace.quoteToChat') }}
-              </Button>
-            </div>
-            <pre
-              v-else
-              class="flex-1 overflow-auto p-3 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words text-zinc-200 bg-zinc-950"
-            >{{ previewContent }}</pre>
-          </div>
-
-          <!-- Directory Entries -->
-          <template v-else>
-            <div v-if="loadingFiles || loadingPreview" class="p-6 text-center text-zinc-500">
-              {{ t('workspace.readingFiles') }}
-            </div>
-            <div
-              v-else-if="visibleFileEntries.length === 0"
-              class="p-6 text-center text-zinc-500 space-y-2"
-            >
-              <div>{{ fileFilterQuery.trim() ? t('workspace.noMatchingFiles') : t('workspace.emptyDirectory') }}</div>
-              <button
-                v-if="hideNoiseFiles && hiddenNoiseCount > 0"
-                type="button"
-                class="text-[11px] text-amber-400 hover:text-amber-300"
-                @click="hideNoiseFiles = false"
-              >
-                {{ t('workspace.showHiddenItems', { count: hiddenNoiseCount }) }}
-              </button>
-            </div>
-            <div v-else class="divide-y divide-zinc-800/50">
-              <button
-                v-if="parentBrowsePath"
-                type="button"
-                class="w-full text-left px-3 py-1.5 hover:bg-zinc-900/80 flex items-center gap-2 font-mono text-[11px] text-zinc-400"
-                @click="loadFiles(parentBrowsePath)"
-              >
-                <ArrowUp class="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                <span>{{ t('workspace.parentDirectory') }}</span>
-              </button>
-
-              <div
-                v-for="entry in visibleFileEntries"
-                :key="entry.path"
-                class="group px-3 py-1.5 hover:bg-zinc-900/75 flex items-center justify-between gap-2"
-              >
-                <button
-                  type="button"
-                  class="flex-1 min-w-0 text-left flex items-center gap-2 font-mono text-[11px]"
-                  @click="openEntry(entry)"
-                >
-                  <Folder v-if="entry.is_dir" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                  <FileText v-else class="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-                  <span
-                    class="truncate"
-                    :class="entry.is_dir ? 'text-zinc-100 font-medium' : 'text-zinc-300'"
-                  >
-                    {{ entry.is_dir ? `${entry.name}/` : entry.name }}
-                  </span>
-                </button>
-
-                <div class="flex items-center gap-1.5 shrink-0">
-                  <span v-if="!entry.is_dir" class="text-[10px] font-mono text-zinc-500">
-                    {{ formatFileSize(entry.size) }}
-                  </span>
-                  <button
-                    type="button"
-                    :title="t('workspace.quotePathTitle')"
-                    class="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-[10px] text-zinc-300 hover:text-amber-300 transition-all"
-                    @click.stop="insertFileRefIntoChat(entry.path, entry.is_dir)"
-                  >
-                    {{ t('workspace.quoteShort') }}
-                  </button>
-                </div>
-              </div>
-            </div>
-          </template>
-        </div>
-
-        <!-- TAB B: Worker Git Status & Unified Diff Inspector -->
-        <div v-else class="flex-1 overflow-y-auto min-h-0 flex flex-col">
-          <div v-if="gitError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
-            {{ gitError }}
-          </div>
-          <div v-else-if="loadingGitStatus && !workerGitStatus" class="p-6 text-center text-zinc-500">
-            {{ t('workspace.loadingDiff') }}
-          </div>
-          <div v-else-if="!workerGitStatus?.is_git" class="p-6 text-center text-zinc-500">
-            {{ t('workspace.notGitRepo') }}
-          </div>
-          <div v-else-if="workerGitStatus.changed_count === 0" class="p-6 text-center text-zinc-400 space-y-1.5">
-            <Check class="w-5 h-5 text-emerald-400 mx-auto" />
-            <div>{{ t('workspace.workingTreeClean') }}</div>
-          </div>
-          <template v-else>
-            <!-- Changed File Selector List -->
-            <div class="max-h-40 overflow-y-auto border-b border-zinc-800/80 divide-y divide-zinc-800/50 shrink-0 bg-zinc-900/35">
-              <button
-                type="button"
-                class="w-full text-left px-3 py-1.5 flex items-center justify-between text-[11px] font-mono transition-colors"
-                :class="
-                  selectedDiffFile === ''
-                    ? 'bg-amber-500/15 text-amber-300 font-medium'
-                    : 'text-zinc-400 hover:bg-zinc-900'
-                "
-                @click="loadWorkerGitDiff('')"
-              >
-                <span>{{ t('workspace.allChanges', { count: workerGitStatus.changed_count }) }}</span>
-              </button>
-              <div
-                v-for="gf in workerGitStatus.files"
-                :key="gf.path"
-                class="group px-3 py-1.5 flex items-center justify-between gap-2 transition-colors"
-                :class="selectedDiffFile === gf.path ? 'bg-amber-500/10' : 'hover:bg-zinc-900/80'"
-              >
-                <button
-                  type="button"
-                  class="flex-1 min-w-0 text-left flex items-center gap-2 font-mono text-[11px]"
-                  @click="loadWorkerGitDiff(gf.path)"
-                >
-                  <span
-                    class="w-4 h-4 rounded border text-[10px] font-bold inline-flex items-center justify-center shrink-0"
-                    :class="gitStatusBadgeClass(gf.status)"
-                  >
-                    {{ gf.status }}
-                  </span>
-                  <span
-                    class="truncate"
-                    :class="selectedDiffFile === gf.path ? 'text-amber-200 font-medium' : 'text-zinc-300'"
-                  >
-                    {{ gf.path }}
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  :title="t('workspace.quotePathTitle')"
-                  class="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-[10px] text-zinc-300 hover:text-amber-300 shrink-0"
-                  @click.stop="insertFileRefIntoChat(gf.path, false)"
-                >
-                  {{ t('workspace.quoteShort') }}
-                </button>
-              </div>
-            </div>
-
-            <!-- Syntax-Colored Unified Diff Output -->
-            <div class="flex-1 overflow-auto bg-zinc-950 p-2.5 font-mono text-[11px] leading-5">
-              <div v-if="loadingGitDiff" class="py-6 text-center text-zinc-500">
-                {{ t('workspace.loadingDiff') }}
-              </div>
-              <div v-else-if="!gitDiffText.trim()" class="py-6 text-center text-zinc-500">
-                {{ t('workspace.noDiffOutput') }}
-              </div>
-              <template v-else>
-                <div
-                  v-for="(line, lIdx) in gitDiffText.split('\n')"
-                  :key="lIdx"
-                  class="px-1.5 whitespace-pre"
-                  :class="diffLineStyle(line)"
-                >
-                  {{ line || ' ' }}
-                </div>
-                <div v-if="gitDiffTruncated" class="mt-2 px-2 py-1 rounded bg-amber-500/10 text-amber-300 text-[10px]">
-                  {{ t('workspace.diffTruncated') }}
-                </div>
-              </template>
-            </div>
-          </template>
-        </div>
-      </aside>
-
-      <!-- RIGHT DEDICATED GROUP CHAT PANEL -->
+      <!-- LEFT DEDICATED GROUP CHAT PANEL -->
       <section
-        class="w-80 md:w-[360px] lg:w-[420px] xl:w-[480px] h-full shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 overflow-hidden bg-zinc-950/85 relative"
+        class="w-80 md:w-[360px] lg:w-[410px] xl:w-[460px] h-full shrink-0 border-r border-zinc-800/80 flex flex-col min-h-0 overflow-hidden bg-zinc-950/85 relative"
       >
         <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-950 relative">
           <div class="flex items-center gap-2">
@@ -3972,274 +3459,14 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <!-- Selected Session Strip -->
-        <div
-          v-if="selectedAgent"
-          class="px-3.5 py-2.5 border-b space-y-1.5 text-xs shrink-0 transition-all duration-500"
-          :class="
-            recentlySpawnedId === selectedAgent.id
-              ? 'border-amber-500/60 bg-amber-500/10'
-              : 'border-zinc-800/80 bg-zinc-900/60'
-          "
-        >
-          <div class="flex items-center justify-between gap-2">
-            <div class="flex items-center gap-1.5 min-w-0">
-              <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              <div v-if="renamingSelected" class="inline-flex items-center gap-1 min-w-[140px]">
-                <Input
-                  v-model="renameSelectedDraft"
-                  class="h-6 text-xs px-2 bg-zinc-950 border-amber-500/50"
-                  :placeholder="t('sessions.workerName')"
-                  @keydown.enter.prevent="saveSelectedRename"
-                  @keydown.esc.prevent="renamingSelected = false"
-                />
-                <button
-                  type="button"
-                  class="p-0.5 rounded text-emerald-400 hover:bg-zinc-800"
-                  :disabled="savingSelectedRename"
-                  @click="saveSelectedRename"
-                >
-                  <Check class="w-3.5 h-3.5" />
-                </button>
-                <button
-                  type="button"
-                  class="p-0.5 rounded text-zinc-400 hover:bg-zinc-800"
-                  @click="renamingSelected = false"
-                >
-                  <X class="w-3.5 h-3.5" />
-                </button>
-              </div>
-              <template v-else>
-                <span class="font-semibold text-zinc-100 truncate">{{ selectedAgent.display_name || selectedAgent.slug }}</span>
-                <button
-                  type="button"
-                  :title="t('sessions.renameWorker')"
-                  class="p-0.5 rounded text-zinc-500 hover:text-amber-400 transition-colors shrink-0"
-                  @click="startRenameSelected"
-                >
-                  <Pencil class="w-3 h-3" />
-                </button>
-              </template>
-              <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-4.5 shrink-0">
-                {{ formatAgentRuntimeState(selectedAgent.runtime_state) }}
-              </Badge>
-              <span
-                class="text-[10px] font-mono px-1.5 py-0.5 rounded border shrink-0"
-                :class="
-                  selectedAgentInRoundtable
-                    ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
-                    : 'border-zinc-800 bg-zinc-950 text-zinc-400'
-                "
-              >
-                {{ selectedAgentInRoundtable ? t('workspace.connectedRoundtable') : t('workspace.isolatedFocus') }}
-              </span>
-              <span
-                v-if="selectedAgentPeerCount > 0"
-                class="text-[10px] font-mono px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 text-emerald-400/90 shrink-0"
-              >
-                {{ t('workspace.reachablePeersShort', { count: selectedAgentPeerCount }) }}
-              </span>
-              <span
-                v-if="selectedAgentQueueCount > 0"
-                class="text-[10px] font-mono px-1.5 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 text-amber-200 animate-pulse shrink-0"
-              >
-                {{ t('workspace.trunkQueuedShort', { count: selectedAgentQueueCount }) }}
-              </span>
-            </div>
-
-            <div class="flex items-center gap-1 shrink-0">
-              <button
-                v-if="selectedAgent.working_dir && selectedAgent.device_id"
-                type="button"
-                :title="t('workspace.viewFilesTitle')"
-                class="px-1.5 py-0.5 rounded border transition-colors flex items-center gap-1 text-[11px]"
-                :class="
-                  fileDrawerOpen
-                    ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
-                    : 'border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-zinc-300 hover:text-amber-300'
-                "
-                @click="toggleWorkerFiles('files')"
-              >
-                <FolderOpen class="w-3 h-3" />
-                {{ t('workspace.filesTab') }}
-              </button>
-              <button
-                type="button"
-                :title="t('workspace.rebindTitle')"
-                class="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-zinc-300 hover:text-amber-300 transition-colors flex items-center gap-1 text-[11px]"
-                @click="openRebindDialog"
-              >
-                <ArrowLeftRight class="w-3 h-3" />
-                {{ t('workspace.rebindShort') }}
-              </button>
-              <button
-                type="button"
-                :title="t('workspace.skillsTitle')"
-                class="px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-zinc-600 text-zinc-300 transition-colors flex items-center gap-1 text-[11px]"
-                @click="openAgentSkills"
-              >
-                <BookOpen class="w-3 h-3" />
-                {{ t('workspace.skillsShort') }}
-              </button>
-              <Button
-                v-if="selectedAgent.runtime_state === 'thinking' || selectedAgent.runtime_state === 'tool_running'"
-                variant="destructive"
-                size="sm"
-                class="h-6 px-2 text-[11px] gap-1"
-                @click="cancelTurn(selectedAgent.id)"
-              >
-                <Square class="w-2.5 h-2.5" /> {{ t('workspace.stopTurn') }}
-              </Button>
-              <button
-                type="button"
-                :title="t('workspace.removeSeatTitle')"
-                class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors"
-                @click="removeAgent(selectedAgent.id)"
-              >
-                <Trash2 class="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                :title="t('workspace.closeStripTitle')"
-                class="p-1 rounded text-zinc-500 hover:text-zinc-200 transition-colors"
-                @click="selectedAgentId = null"
-              >
-                <X class="w-3.5 h-3.5" />
-              </button>
-            </div>
-          </div>
-
-          <!-- Native Session Identity, Permission Tier, Git Branch/Dirty Pill, Working Dir & Copy Resume -->
-          <div class="flex items-center justify-between gap-1.5 flex-wrap text-[11px] font-mono text-zinc-400">
-            <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-              <span class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-zinc-300 shrink-0">
-                <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5 shrink-0" />
-                {{ selectedAgent.provider_id }}
-              </span>
-              <span v-if="selectedAgent.external_session_id" class="text-zinc-300 shrink-0">
-                #{{ shortSessionId(selectedAgent.external_session_id, 8) }}
-              </span>
-              <span v-else class="text-zinc-500 shrink-0">{{ t('workspace.pendingActivation') }}</span>
-
-              <!-- Inline Execution Permission Tier Selector -->
-              <label
-                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 hover:border-amber-500/40 text-zinc-300 shrink-0"
-                :title="t('permission.label')"
-              >
-                <Shield
-                  class="w-3 h-3 shrink-0"
-                  :class="
-                    selectedAgent.permission_mode === 'plan'
-                      ? 'text-emerald-400'
-                      : selectedAgent.permission_mode === 'bypassPermissions'
-                        ? 'text-amber-400'
-                        : 'text-amber-300/80'
-                  "
-                />
-                <select
-                  :value="selectedAgent.permission_mode || 'default'"
-                  class="bg-transparent text-[11px] font-sans text-zinc-200 focus:outline-none cursor-pointer"
-                  @change="updateSelectedPermissionMode(($event.target as HTMLSelectElement).value)"
-                >
-                  <option
-                    v-for="opt in permissionOptions"
-                    :key="opt.value"
-                    :value="opt.value"
-                    class="bg-zinc-950 text-zinc-200"
-                  >
-                    {{ opt.label }}
-                  </option>
-                </select>
-              </label>
-
-              <!-- Live Git Branch & Uncommitted Changes Pill -->
-              <button
-                v-if="workerGitStatus?.is_git"
-                type="button"
-                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border transition-colors shrink-0"
-                :class="
-                  workerGitStatus.changed_count > 0
-                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
-                    : 'border-zinc-800 bg-zinc-950 text-emerald-400/90 hover:border-zinc-700'
-                "
-                @click="toggleWorkerFiles('changes')"
-              >
-                <GitBranch class="w-3 h-3 shrink-0" />
-                <span>{{ workerGitStatus.branch }}</span>
-                <span
-                  v-if="workerGitStatus.changed_count > 0"
-                  class="px-1 rounded bg-amber-500/20 text-[10px] text-amber-200"
-                >
-                  +{{ workerGitStatus.changed_count }}
-                </span>
-              </button>
-
-              <button
-                v-if="selectedAgent.working_dir"
-                type="button"
-                :title="`${selectedAgentDevice ? selectedAgentDevice.name + ': ' : ''}${selectedAgent.working_dir}`"
-                class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800/90 bg-zinc-950/70 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors min-w-0 max-w-full"
-                @click="toggleWorkerFiles('files')"
-              >
-                <Folder class="w-3 h-3 text-amber-400/80 shrink-0" />
-                <span v-if="selectedAgentDevice" class="text-zinc-500 truncate max-w-20">{{ selectedAgentDevice.name }}:</span>
-                <span class="truncate text-zinc-300">{{ formatCompactPath(selectedAgent.working_dir, 2) }}</span>
-              </button>
-            </div>
-
-            <button
-              v-if="selectedAgent.external_session_id"
-              type="button"
-              :title="t('workspace.copyResumeTitle', { cmd: resolveResumeCommand(selectedAgent) })"
-              class="shrink-0 px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors flex items-center gap-1"
-              @click="copyResumeCommand"
-            >
-              <Check v-if="copiedResumeId" class="w-3 h-3 text-emerald-400" />
-              <Copy v-else class="w-3 h-3" />
-              <span>{{ copiedResumeId ? t('common.copied') : t('workspace.resumeCmdShort') }}</span>
-            </button>
-          </div>
-        </div>
-
-        <!-- Unified Room Chat Stream -->
+        <!-- Unified Room Chat Stream (Pure Group Chat, Zero Selected-Agent Clutter) -->
         <div ref="chatScrollRef" class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-2.5">
           <div
-            v-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0"
+            v-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0 && !showRoundProgressPanel"
             class="h-full flex items-center justify-center p-4"
           >
-            <div
-              v-if="selectedAgent"
-              class="w-full max-w-sm rounded-lg border border-zinc-800/90 bg-zinc-900/45 p-4 space-y-3"
-            >
-              <div class="flex items-center gap-2.5">
-                <div class="w-8 h-8 rounded-md bg-zinc-950 border border-zinc-800 flex items-center justify-center shrink-0">
-                  <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-4 h-4" />
-                </div>
-                <div class="min-w-0">
-                  <div class="text-xs font-semibold text-zinc-100 truncate">
-                    {{ t('workspace.workerReady', { name: selectedAgent.display_name || selectedAgent.slug }) }}
-                  </div>
-                  <div class="text-[11px] font-mono text-zinc-500 truncate">
-                    {{ selectedAgent.working_dir || selectedAgent.provider_id }}
-                  </div>
-                </div>
-              </div>
-
-              <div class="space-y-1.5">
-                <button
-                  v-for="qPrompt in quickStarterPrompts"
-                  :key="qPrompt"
-                  type="button"
-                  class="w-full text-left px-2.5 py-1.5 rounded border border-zinc-800 bg-zinc-950/70 hover:border-amber-500/45 hover:bg-amber-500/10 hover:text-amber-200 text-zinc-300 text-xs transition-colors flex items-center justify-between gap-2"
-                  @click="sendQuickPromptToAgent(selectedAgent, qPrompt)"
-                >
-                  <span class="truncate">{{ qPrompt }}</span>
-                  <Send class="w-3 h-3 text-amber-400 shrink-0" />
-                </button>
-              </div>
-            </div>
-            <span v-else class="text-xs text-zinc-500">
-              {{ t('workspace.selectHexHint') }}
+            <span class="text-xs text-zinc-500 text-center">
+              {{ t('workspace.emptyGroupChatHint') }}
             </span>
           </div>
 
@@ -4736,30 +3963,6 @@ onUnmounted(() => {
             </div>
 
             <ChatMarkdown v-if="buf.text" :content="buf.text" :streaming="true" />
-          </div>
-        </div>
-
-        <!-- Quick Launch Strip for Newly Stationed Unactivated Worker in Active Rooms -->
-        <div
-          v-if="messages.length > 0 && selectedAgent && !selectedAgent.external_session_id && selectedAgent.runtime_state === 'idle'"
-          class="border-t border-amber-500/25 bg-amber-500/5 px-3 py-2 space-y-1.5 shrink-0"
-        >
-          <div class="flex items-center justify-between text-[11px]">
-            <span class="font-medium text-amber-300 flex items-center gap-1.5">
-              <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5" />
-              {{ t('workspace.pendingFirstPrompt', { name: selectedAgent.display_name || selectedAgent.slug }) }}
-            </span>
-          </div>
-          <div class="flex flex-wrap gap-1.5">
-            <button
-              v-for="qPrompt in quickStarterPrompts"
-              :key="qPrompt"
-              type="button"
-              class="text-[11px] px-2 py-1 rounded border border-zinc-800 bg-zinc-950/90 hover:border-amber-500/50 hover:text-amber-200 text-zinc-300 transition-colors"
-              @click="sendQuickPromptToAgent(selectedAgent, qPrompt)"
-            >
-              {{ qPrompt }}
-            </button>
           </div>
         </div>
 
@@ -5268,6 +4471,1062 @@ onUnmounted(() => {
           </TooltipProvider>
         </div>
       </section>
+
+      <!-- CENTER FULL-STAGE 3D HEXAGONAL WORKSPACE -->
+      <div class="flex-1 bg-[#0a0a0b] flex flex-col min-w-0 min-h-0 relative overflow-hidden">
+        <!-- Division-Style Frameless Translucent Top-Left Blackboard HUD -->
+        <button
+          type="button"
+          :aria-label="t('workspace.editBlackboard')"
+          class="absolute top-3.5 left-3.5 z-10 max-w-[260px] sm:max-w-[330px] text-left px-3 py-2 rounded bg-zinc-950/65 hover:bg-zinc-950/90 border border-zinc-800/70 hover:border-amber-500/40 focus:outline-none focus-visible:outline-none backdrop-blur-sm transition-colors cursor-pointer group select-none"
+          @click="openBlackboardDialog"
+        >
+          <div class="flex items-center gap-1.5 text-xs">
+            <span class="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" />
+            <span class="font-medium text-zinc-200 group-hover:text-amber-300 transition-colors">{{ t('workspace.blackboard') }}</span>
+            <span
+              v-if="totalBlockedCount > 0"
+              class="px-1.5 py-0.5 rounded font-mono text-[10px] bg-amber-500/20 border border-amber-500/45 text-amber-200 animate-pulse"
+            >
+              {{ t('workspace.bbBlockedCountShort', { count: totalBlockedCount }) }}
+            </span>
+            <ChevronRight class="w-3.5 h-3.5 text-zinc-500 group-hover:text-amber-400 ml-auto transition-colors shrink-0" />
+          </div>
+
+          <div v-if="hudVisibleObjectives.length > 0" class="mt-1.5 space-y-1">
+            <div
+              v-for="row in hudVisibleObjectives"
+              :key="row.id"
+              class="flex items-center justify-between gap-2 text-[11px] leading-snug"
+            >
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span
+                  class="w-1.5 h-1.5 rounded-full shrink-0"
+                  :class="
+                    row.blockedCount > 0
+                      ? 'bg-amber-400 animate-pulse'
+                      : row.activeCount > 0
+                        ? 'bg-amber-300'
+                        : row.totalCount > 0 && row.doneCount === row.totalCount
+                          ? 'bg-emerald-400'
+                          : 'bg-zinc-600'
+                  "
+                />
+                <span class="text-zinc-300 group-hover:text-zinc-100 truncate">{{ row.title }}</span>
+              </div>
+              <span
+                v-if="row.blockedCount > 0"
+                class="text-[10px] font-mono text-amber-300 shrink-0"
+              >
+                {{ t('workspace.statusBlocked') }}
+              </span>
+              <span
+                v-else-if="row.totalCount > 0"
+                class="text-[10px] font-mono shrink-0"
+                :class="row.doneCount === row.totalCount ? 'text-emerald-400' : 'text-zinc-500'"
+              >
+                {{ row.doneCount }}/{{ row.totalCount }}
+              </span>
+            </div>
+            <div
+              v-if="hudOverflowObjectiveCount > 0"
+              class="text-[10px] font-mono text-zinc-500 pl-3"
+            >
+              +{{ hudOverflowObjectiveCount }}
+            </div>
+          </div>
+          <div
+            v-else-if="completedObjectiveCount > 0"
+            class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400"
+          >
+            {{ t('workspace.bbAllObjectivesDone', { count: completedObjectiveCount }) }}
+          </div>
+          <div
+            v-else
+            class="mt-1 text-[11px] text-zinc-500 group-hover:text-zinc-400"
+          >
+            {{ t('workspace.bbHudEmptyHint') }}
+          </div>
+        </button>
+
+        <!-- Tactical HUD Arrival Banner -->
+        <Transition
+          enter-active-class="transition-all duration-300 ease-out"
+          enter-from-class="opacity-0 -translate-y-2 scale-95"
+          enter-to-class="opacity-100 translate-y-0 scale-100"
+          leave-active-class="transition-all duration-200 ease-in"
+          leave-from-class="opacity-100 translate-y-0 scale-100"
+          leave-to-class="opacity-0 -translate-y-1 scale-95"
+        >
+          <div
+            v-if="spawnBanner"
+            class="absolute top-4 left-1/2 -translate-x-1/2 z-20 w-max max-w-[calc(100%-24px)] whitespace-nowrap px-3.5 py-2 rounded bg-zinc-950/92 backdrop-blur-md border border-amber-500/40 shadow-[0_8px_28px_rgba(0,0,0,0.65)] flex items-center gap-3 cursor-pointer"
+            @click="spawnBanner = null"
+          >
+            <ProviderGlyph :provider-id="spawnBanner.providerId" class="w-4 h-4 shrink-0" />
+            <div class="min-w-0 text-xs">
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] font-mono uppercase tracking-wider text-amber-400">{{ t('workspace.workerLanded') }}</span>
+                <span class="font-semibold text-zinc-100 truncate">{{ spawnBanner.name }}</span>
+                <span class="text-[10px] font-mono text-zinc-500">{{ spawnBanner.hexQ }}, {{ spawnBanner.hexR }}</span>
+              </div>
+              <div v-if="spawnBanner.workingDir" class="text-[11px] font-mono text-zinc-400 truncate max-w-xs">
+                {{ spawnBanner.workingDir }}
+              </div>
+            </div>
+          </div>
+        </Transition>
+
+        <HexWorkspace3D
+          ref="hex3dRef"
+          :agents="agents"
+          :corridors="corridors"
+          :delegations="activeDelegations"
+          :pulses="activeCorridorPulses"
+          :queued-trunk-counts="trunkQueueCounts"
+          :selected-agent-id="selectedAgent?.id || null"
+          :selected-slot="activeSlotCoord"
+          :selected-corridor-id="activeCorridorId"
+          @agent-click="
+            (a) => {
+              selectedAgentId = a.id;
+              activeHexAction = null;
+              renamingSelected = false
+            }
+          "
+          @empty-click="onEmptyHexClick"
+          @empty-dblclick="onEmptyHexDblClick"
+          @corridor-click="onCorridorHexClick"
+          @blackboard-click="
+            () => {
+              activeHexAction = null;
+              openBlackboardDialog()
+            }
+          "
+        />
+
+        <!-- Division-Style Bottom Tactical Hex Action Bar -->
+        <Transition
+          enter-active-class="transition-all duration-200 ease-out"
+          enter-from-class="opacity-0 translate-y-3"
+          enter-to-class="opacity-100 translate-y-0"
+          leave-active-class="transition-all duration-150 ease-in"
+          leave-from-class="opacity-100 translate-y-0"
+          leave-to-class="opacity-0 translate-y-2"
+        >
+          <div
+            v-if="activeHexAction"
+            class="absolute bottom-3.5 left-3 right-3 z-20 flex flex-col items-center gap-1.5 pointer-events-none"
+          >
+            <div
+              v-if="hexActionError"
+              class="pointer-events-auto px-2.5 py-1 rounded border border-red-500/35 bg-zinc-950/95 text-[11px] text-red-300 shadow-lg"
+            >
+              {{ hexActionError }}
+            </div>
+            <div
+              class="pointer-events-auto w-max max-w-full overflow-x-auto whitespace-nowrap px-3 py-1.5 rounded bg-zinc-950/92 backdrop-blur-md border border-zinc-800 shadow-[0_12px_32px_rgba(0,0,0,0.72)] flex items-center gap-2 text-xs"
+            >
+              <template v-if="activeHexAction.kind === 'empty'">
+                <div class="flex items-center gap-1.5 pr-2 border-r border-zinc-800 shrink-0">
+                  <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <span class="font-medium text-zinc-200 shrink-0">{{ t('workspace.emptySlot') }}</span>
+                  <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono text-zinc-400 shrink-0">
+                    {{ activeHexAction.q }}, {{ activeHexAction.r }}
+                  </span>
+                </div>
+
+                <Button
+                  size="sm"
+                  class="h-7 px-2.5 text-xs gap-1.5 shrink-0"
+                  @click="
+                    () => {
+                      const c = { q: activeHexAction!.q, r: activeHexAction!.r };
+                      activeHexAction = null;
+                      openCreateAt(c)
+                    }
+                  "
+                >
+                  <Plus class="w-3.5 h-3.5 shrink-0" />
+                  <span>{{ t('workspace.addWorker') }}</span>
+                  <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/40">A</kbd>
+                </Button>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2.5 text-xs gap-1.5 shrink-0 border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200"
+                  :disabled="placingCorridor"
+                  @click="placeCorridorAtActiveSlot"
+                >
+                  <Route class="w-3.5 h-3.5 shrink-0" />
+                  <span>{{ placingCorridor ? t('workspace.placingCorridor') : t('workspace.placeCorridor') }}</span>
+                  <kbd class="text-[10px] font-mono px-1 rounded bg-zinc-950/60 text-amber-400">C</kbd>
+                </Button>
+              </template>
+
+              <template v-else>
+                <div class="flex items-center gap-1.5 pr-2 border-r border-zinc-800 shrink-0">
+                  <Route class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                  <template v-if="renamingCorridor">
+                    <Input
+                      v-model="corridorLabelDraft"
+                      :placeholder="t('workspace.corridorNamePlaceholder')"
+                      class="h-6 w-36 text-xs px-2 bg-zinc-900 border-amber-500/50 shrink-0"
+                      @keydown.enter.prevent="saveCorridorRename"
+                      @keydown.esc.prevent="renamingCorridor = false"
+                    />
+                    <button
+                      type="button"
+                      :aria-label="t('common.save')"
+                      class="p-1 rounded text-emerald-400 hover:bg-zinc-800 shrink-0 cursor-pointer"
+                      @click="saveCorridorRename"
+                    >
+                      <Check class="w-3.5 h-3.5" />
+                    </button>
+                  </template>
+                  <template v-else>
+                    <span class="font-medium text-amber-300 max-w-36 truncate shrink-0">{{ activeHexAction.corridor.label || t('workspace.corridorNode') }}</span>
+                    <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] font-mono text-zinc-400 shrink-0">
+                      {{ activeHexAction.q }}, {{ activeHexAction.r }}
+                    </span>
+                    <button
+                      type="button"
+                      :aria-label="t('workspace.renameCorridorTitle')"
+                      class="p-1 rounded text-zinc-400 hover:text-amber-300 hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                      @click="startCorridorRename"
+                    >
+                      <Pencil class="w-3 h-3" />
+                    </button>
+                  </template>
+                </div>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2.5 text-xs gap-1 shrink-0"
+                  @click="
+                    () => {
+                      const c = { q: activeHexAction!.q, r: activeHexAction!.r };
+                      activeHexAction = null;
+                      openCreateAt(c)
+                    }
+                  "
+                >
+                  <Plus class="w-3 h-3 text-amber-400 shrink-0" />
+                  <span>{{ t('workspace.convertToWorker') }}</span>
+                </Button>
+
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-7 px-2 text-xs gap-1 shrink-0 text-red-400 border-zinc-800 hover:bg-red-950/30 hover:text-red-300"
+                  @click="removeActiveCorridor"
+                >
+                  <Trash2 class="w-3 h-3 shrink-0" />
+                  <span>{{ t('common.remove') }}</span>
+                </Button>
+              </template>
+
+              <button
+                type="button"
+                :aria-label="t('common.close')"
+                class="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-800 transition-colors shrink-0 cursor-pointer"
+                @click="
+                  activeHexAction = null;
+                  renamingCorridor = false;
+                  hexActionError = ''
+                "
+              >
+                <X class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          </div>
+        </Transition>
+      </div>
+
+      <!-- RIGHT SLIDE-IN SELECTED AGENT DRAWER -->
+      <Transition
+        enter-active-class="transition-all duration-200 ease-out"
+        enter-from-class="opacity-0 translate-x-6"
+        enter-to-class="opacity-100 translate-x-0"
+        leave-active-class="transition-all duration-150 ease-in"
+        leave-from-class="opacity-100 translate-x-0"
+        leave-to-class="opacity-0 translate-x-6"
+      >
+        <aside
+          v-if="selectedAgent"
+          class="w-80 md:w-[360px] lg:w-[400px] xl:w-[430px] h-full shrink-0 border-l border-zinc-800/85 bg-zinc-950 flex flex-col min-h-0 overflow-hidden text-xs z-20"
+        >
+          <!-- Drawer Header: Spacious Worker Identity, Status, Controls & 3-Tab Switcher -->
+          <div
+            class="px-3.5 pt-2.5 pb-2.5 border-b space-y-2 shrink-0 transition-colors"
+            :class="
+              recentlySpawnedId === selectedAgent.id
+                ? 'border-amber-500/60 bg-amber-500/10'
+                : 'border-zinc-800/85 bg-zinc-950'
+            "
+          >
+            <!-- Row 1: Full Name + Inline Rename + Runtime State | Stop / Delete / Close -->
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 min-w-0">
+                <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-4 h-4 shrink-0" />
+                <div v-if="renamingSelected" class="inline-flex items-center gap-1 min-w-0 flex-1">
+                  <Input
+                    v-model="renameSelectedDraft"
+                    class="h-6 text-xs px-2 bg-zinc-900 border-amber-500/50"
+                    :placeholder="t('sessions.workerName')"
+                    @keydown.enter.prevent="saveSelectedRename"
+                    @keydown.esc.prevent="renamingSelected = false"
+                  />
+                  <button
+                    type="button"
+                    :aria-label="t('common.save')"
+                    class="p-1 rounded text-emerald-400 hover:bg-zinc-800 cursor-pointer shrink-0"
+                    :disabled="savingSelectedRename"
+                    @click="saveSelectedRename"
+                  >
+                    <Check class="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    :aria-label="t('common.cancel')"
+                    class="p-1 rounded text-zinc-400 hover:bg-zinc-800 cursor-pointer shrink-0"
+                    @click="renamingSelected = false"
+                  >
+                    <X class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <template v-else>
+                  <span class="font-semibold text-sm text-zinc-100 truncate">
+                    {{ selectedAgent.display_name || selectedAgent.slug }}
+                  </span>
+                  <button
+                    type="button"
+                    :aria-label="t('sessions.renameWorker')"
+                    class="p-1 rounded text-zinc-500 hover:text-amber-400 hover:bg-zinc-900 transition-colors shrink-0 cursor-pointer"
+                    @click="startRenameSelected"
+                  >
+                    <Pencil class="w-3 h-3" />
+                  </button>
+                </template>
+                <Badge :variant="selectedAgent.device_online ? 'default' : 'outline'" class="text-[10px] h-4.5 shrink-0">
+                  {{ formatAgentRuntimeState(selectedAgent.runtime_state) }}
+                </Badge>
+              </div>
+
+              <div class="flex items-center gap-1 shrink-0">
+                <Button
+                  v-if="selectedAgent.runtime_state === 'thinking' || selectedAgent.runtime_state === 'tool_running'"
+                  variant="destructive"
+                  size="sm"
+                  class="h-6 px-2 text-[11px] gap-1"
+                  @click="cancelTurn(selectedAgent.id)"
+                >
+                  <Square class="w-2.5 h-2.5" /> {{ t('workspace.stopTurn') }}
+                </Button>
+                <button
+                  type="button"
+                  :aria-label="t('workspace.removeSeatTitle')"
+                  class="p-1 rounded text-zinc-500 hover:text-red-400 hover:bg-zinc-900 transition-colors cursor-pointer"
+                  @click="removeAgent(selectedAgent.id)"
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  :aria-label="t('common.close')"
+                  class="p-1 rounded text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900 transition-colors cursor-pointer"
+                  @click="
+                    selectedAgentId = null;
+                    renamingSelected = false
+                  "
+                >
+                  <X class="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+
+            <!-- Row 2: Handle, Topology Badges, Session ID & Copy Resume Command -->
+            <div class="flex items-center justify-between gap-1.5 flex-wrap text-[11px] font-mono text-zinc-400">
+              <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                <span class="text-zinc-400 shrink-0">@{{ selectedAgent.slug }}</span>
+                <span
+                  class="text-[10px] font-sans px-1.5 py-0.5 rounded border shrink-0"
+                  :class="
+                    selectedAgentInRoundtable
+                      ? 'border-amber-500/35 bg-amber-500/10 text-amber-300'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                  "
+                >
+                  {{ selectedAgentInRoundtable ? t('workspace.connectedRoundtable') : t('workspace.isolatedFocus') }}
+                </span>
+                <span
+                  v-if="selectedAgentPeerCount > 0"
+                  class="text-[10px] px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-900 text-emerald-400/90 shrink-0"
+                >
+                  {{ t('workspace.reachablePeersShort', { count: selectedAgentPeerCount }) }}
+                </span>
+                <span
+                  v-if="selectedAgentQueueCount > 0"
+                  class="text-[10px] px-1.5 py-0.5 rounded border border-amber-500/45 bg-amber-500/15 text-amber-200 animate-pulse shrink-0"
+                >
+                  {{ t('workspace.trunkQueuedShort', { count: selectedAgentQueueCount }) }}
+                </span>
+                <span class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-zinc-300 shrink-0">
+                  {{ selectedAgent.provider_id }}
+                </span>
+                <span v-if="selectedAgent.external_session_id" class="text-zinc-400 shrink-0">
+                  #{{ shortSessionId(selectedAgent.external_session_id, 6) }}
+                </span>
+                <span v-else class="font-sans text-[10.5px] text-zinc-500 shrink-0">
+                  {{ t('workspace.pendingActivation') }}
+                </span>
+              </div>
+
+              <button
+                v-if="selectedAgent.external_session_id"
+                type="button"
+                class="shrink-0 px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 hover:border-amber-500/40 text-zinc-400 hover:text-amber-300 transition-colors inline-flex items-center gap-1 font-sans text-[11px] cursor-pointer"
+                @click="copyResumeCommand"
+              >
+                <Check v-if="copiedResumeId" class="w-3 h-3 text-emerald-400" />
+                <Copy v-else class="w-3 h-3" />
+                <span>{{ copiedResumeId ? t('common.copied') : t('workspace.resumeCmdShort') }}</span>
+              </button>
+            </div>
+
+            <!-- Row 3: Permission Policy, Device/Working Dir, Git Branch & Station Actions -->
+            <div class="flex items-center justify-between gap-1.5 flex-wrap">
+              <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                <label class="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900/90 hover:border-amber-500/40 text-zinc-300 shrink-0 cursor-pointer">
+                  <Shield
+                    class="w-3 h-3 shrink-0"
+                    :class="
+                      selectedAgent.permission_mode === 'plan'
+                        ? 'text-emerald-400'
+                        : selectedAgent.permission_mode === 'bypassPermissions'
+                          ? 'text-amber-400'
+                          : 'text-amber-300/80'
+                    "
+                  />
+                  <select
+                    :value="selectedAgent.permission_mode || 'default'"
+                    class="bg-transparent text-[11px] text-zinc-200 focus:outline-none cursor-pointer"
+                    @change="updateSelectedPermissionMode(($event.target as HTMLSelectElement).value)"
+                  >
+                    <option
+                      v-for="opt in permissionOptions"
+                      :key="opt.value"
+                      :value="opt.value"
+                      class="bg-zinc-950 text-zinc-200"
+                    >
+                      {{ opt.label }}
+                    </option>
+                  </select>
+                </label>
+
+                <button
+                  v-if="workerGitStatus?.is_git"
+                  type="button"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono text-[11px] transition-colors shrink-0 cursor-pointer"
+                  :class="
+                    workerGitStatus.changed_count > 0
+                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
+                      : 'border-zinc-800 bg-zinc-900 text-emerald-400/90 hover:border-zinc-700'
+                  "
+                  @click="switchInspectorTab('changes')"
+                >
+                  <GitBranch class="w-3 h-3 shrink-0" />
+                  <span>{{ workerGitStatus.branch }}</span>
+                  <span
+                    v-if="workerGitStatus.changed_count > 0"
+                    class="px-1 rounded bg-amber-500/20 text-[10px] text-amber-200 tabular-nums"
+                  >
+                    +{{ workerGitStatus.changed_count }}
+                  </span>
+                </button>
+              </div>
+
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900 hover:border-amber-500/45 text-zinc-300 hover:text-amber-300 transition-colors inline-flex items-center gap-1 text-[11px] cursor-pointer"
+                  @click="mentionSelectedAgentInGroupChat"
+                >
+                  <AtSign class="w-3 h-3 text-amber-400/90" />
+                  <span>{{ t('workspace.agentMentionInGroup') }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900 hover:border-amber-500/45 text-zinc-300 hover:text-amber-300 transition-colors inline-flex items-center gap-1 text-[11px] cursor-pointer"
+                  @click="openRebindDialog"
+                >
+                  <ArrowLeftRight class="w-3 h-3" />
+                  <span>{{ t('workspace.rebindShort') }}</span>
+                </button>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded border border-zinc-800 bg-zinc-900 hover:border-zinc-700 text-zinc-300 transition-colors inline-flex items-center gap-1 text-[11px] cursor-pointer"
+                  @click="openAgentSkills"
+                >
+                  <BookOpen class="w-3 h-3" />
+                  <span>{{ t('workspace.skillsShort') }}</span>
+                </button>
+              </div>
+            </div>
+
+            <!-- Working Directory Strip -->
+            <div
+              v-if="selectedAgent.working_dir"
+              class="flex items-center justify-between gap-1.5 px-2 py-1 rounded border border-zinc-800/90 bg-zinc-900/50 font-mono text-[11px]"
+            >
+              <button
+                type="button"
+                class="flex items-center gap-1.5 min-w-0 text-left text-zinc-300 hover:text-amber-300 transition-colors cursor-pointer"
+                @click="switchInspectorTab('files')"
+              >
+                <Folder class="w-3 h-3 text-amber-400/85 shrink-0" />
+                <span v-if="selectedAgentDevice" class="text-zinc-500 shrink-0">{{ selectedAgentDevice.name }}:</span>
+                <span class="truncate">{{ formatCompactPath(selectedAgent.working_dir, 2) }}</span>
+              </button>
+              <div class="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  :aria-label="t('workspace.copyFullPath')"
+                  class="p-0.5 rounded text-zinc-400 hover:text-amber-300 cursor-pointer"
+                  @click="copyCurrentWorkerPath(inspectorTab === 'files' && browsePath ? browsePath : selectedAgent.working_dir)"
+                >
+                  <Check v-if="copiedFilePath" class="w-3 h-3 text-emerald-400" />
+                  <Copy v-else class="w-3 h-3" />
+                </button>
+                <button
+                  v-if="inspectorTab !== 'activity'"
+                  type="button"
+                  :aria-label="t('workspace.refreshDir')"
+                  class="p-0.5 rounded text-zinc-400 hover:text-amber-300 cursor-pointer"
+                  @click="refreshInspector"
+                >
+                  <RefreshCw
+                    class="w-3 h-3"
+                    :class="{ 'animate-spin': loadingFiles || loadingGitStatus || loadingGitDiff }"
+                  />
+                </button>
+              </div>
+            </div>
+
+            <!-- 3-Segment Sub-View Switcher: Activity | Files | Changes -->
+            <div class="grid grid-cols-3 gap-1 p-0.5 rounded-md bg-zinc-900 border border-zinc-800">
+              <button
+                type="button"
+                class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                :class="
+                  inspectorTab === 'activity'
+                    ? 'bg-zinc-800 text-amber-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                "
+                @click="switchInspectorTab('activity')"
+              >
+                <MessageSquare class="w-3 h-3 shrink-0" />
+                <span>{{ t('workspace.agentDrawerActivityTab') }}</span>
+                <span
+                  v-if="selectedAgentMessages.length > 0"
+                  class="px-1 rounded font-mono text-[10px] bg-zinc-950/80 text-zinc-300 tabular-nums"
+                >
+                  {{ selectedAgentMessages.length }}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                :disabled="!selectedAgent.working_dir || !selectedAgent.device_id"
+                class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="
+                  inspectorTab === 'files'
+                    ? 'bg-zinc-800 text-amber-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                "
+                @click="switchInspectorTab('files')"
+              >
+                <Folder class="w-3 h-3 shrink-0" />
+                <span>{{ t('workspace.filesTab') }}</span>
+              </button>
+
+              <button
+                type="button"
+                :disabled="!selectedAgent.working_dir || !selectedAgent.device_id"
+                class="py-1 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="
+                  inspectorTab === 'changes'
+                    ? 'bg-zinc-800 text-amber-300'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                "
+                @click="switchInspectorTab('changes')"
+              >
+                <GitBranch class="w-3 h-3 shrink-0" />
+                <span>{{ t('workspace.changesTab') }}</span>
+                <span
+                  v-if="workerGitStatus?.is_git && workerGitStatus.changed_count > 0"
+                  class="px-1 rounded font-mono text-[10px] bg-amber-500/20 text-amber-300 tabular-nums"
+                >
+                  {{ workerGitStatus.changed_count }}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW 1: Selected Worker Conversation & Live Execution Activity -->
+          <div v-if="inspectorTab === 'activity'" class="flex-1 flex flex-col min-h-0">
+            <div
+              ref="drawerActivityScrollRef"
+              class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3 space-y-2.5"
+            >
+              <!-- Starter Prompts for Unactivated Station -->
+              <div
+                v-if="!selectedAgent.external_session_id && selectedAgent.runtime_state === 'idle'"
+                class="rounded-lg border border-amber-500/25 bg-amber-500/5 p-3 space-y-2"
+              >
+                <div class="text-[11px] font-medium text-amber-300 flex items-center gap-1.5">
+                  <ProviderGlyph :provider-id="selectedAgent.provider_id" class="w-3.5 h-3.5 shrink-0" />
+                  <span class="truncate">
+                    {{ t('workspace.pendingFirstPrompt', { name: selectedAgent.display_name || selectedAgent.slug }) }}
+                  </span>
+                </div>
+                <div class="space-y-1.5">
+                  <button
+                    v-for="qPrompt in quickStarterPrompts"
+                    :key="qPrompt"
+                    type="button"
+                    class="w-full text-left px-2.5 py-1.5 rounded border border-zinc-800 bg-zinc-950/85 hover:border-amber-500/45 hover:text-amber-200 text-zinc-300 text-xs transition-colors flex items-center justify-between gap-2 cursor-pointer"
+                    @click="sendQuickPromptToAgent(selectedAgent, qPrompt)"
+                  >
+                    <span class="truncate">{{ qPrompt }}</span>
+                    <Send class="w-3 h-3 text-amber-400 shrink-0" />
+                  </button>
+                </div>
+              </div>
+
+              <div
+                v-if="selectedAgentMessages.length === 0 && !selectedAgentStreamBuf && selectedAgent.external_session_id"
+                class="py-10 text-center text-xs text-zinc-500"
+              >
+                {{ t('workspace.agentDrawerNoActivity') }}
+              </div>
+
+              <template v-for="m in selectedAgentMessages" :key="`drawer-${m.id}`">
+                <div
+                  v-if="m.meta?.card_type === 'task_proposal' && m.meta.proposal"
+                  class="rounded-lg border border-amber-500/35 bg-zinc-900/65 p-2.5 space-y-1.5 text-xs"
+                >
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="inline-flex items-center gap-1.5 font-semibold text-zinc-100">
+                      <Target class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                      <span>{{ m.meta.proposal.title }}</span>
+                    </span>
+                    <span class="px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-950 font-mono text-[10px] text-amber-300 shrink-0">
+                      {{ m.meta.proposal.state }}
+                    </span>
+                  </div>
+                  <div v-if="m.meta.proposal.summary" class="text-zinc-400 whitespace-pre-wrap leading-relaxed">
+                    {{ m.meta.proposal.summary }}
+                  </div>
+                </div>
+
+                <div
+                  v-else
+                  class="rounded-md border p-2.5 text-sm space-y-2"
+                  :class="
+                    m.sender_type === 'human' || m.sender_type === 'user'
+                      ? 'border-amber-500/25 bg-amber-500/5'
+                      : 'border-zinc-800/90 bg-zinc-900/65'
+                  "
+                >
+                  <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
+                    <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                      <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
+                      <span
+                        v-if="m.meta?.source === 'terminal_sync'"
+                        class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0"
+                      >
+                        <Terminal class="w-2.5 h-2.5" />
+                        {{ t('workspace.terminalSync') }}
+                      </span>
+                      <span
+                        v-if="(m.meta?.usage?.cached_tokens || 0) > 0"
+                        class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0"
+                      >
+                        {{ t('workspace.badgeCacheHit') }}
+                      </span>
+                    </div>
+                    <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1 font-mono text-[11px] shrink-0">
+                      <ProviderGlyph :provider-id="m.meta.provider_id" class="w-3.5 h-3.5 shrink-0" />
+                      {{ m.meta.provider_id }}
+                    </span>
+                  </div>
+
+                  <div v-if="m.meta?.tool_calls?.length" class="flex flex-wrap gap-1">
+                    <span
+                      v-for="(tc, tIdx) in m.meta.tool_calls.slice(0, 12)"
+                      :key="tIdx"
+                      class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950/90 border border-zinc-800 text-[10.5px] font-mono text-zinc-300 max-w-full"
+                    >
+                      <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                      <span class="text-amber-300/95 shrink-0">{{ summarizeToolCall(tc).name }}</span>
+                      <span v-if="summarizeToolCall(tc).detail" class="text-zinc-500 truncate">
+                        {{ summarizeToolCall(tc).detail }}
+                      </span>
+                    </span>
+                  </div>
+
+                  <details
+                    v-if="m.meta?.thoughts"
+                    class="text-xs text-zinc-400 bg-zinc-950/70 rounded p-2 border border-zinc-800/70"
+                  >
+                    <summary class="cursor-pointer select-none">{{ t('workspace.thoughtProcess') }}</summary>
+                    <pre class="whitespace-pre-wrap mt-1.5 font-mono text-[11px]">{{ m.meta.thoughts }}</pre>
+                  </details>
+
+                  <ChatMarkdown :content="m.content" />
+                </div>
+              </template>
+
+              <!-- Selected Agent Live Streaming Output -->
+              <div
+                v-if="selectedAgentStreamBuf"
+                class="rounded-md border border-amber-500/35 p-2.5 text-sm space-y-2 bg-zinc-900/75"
+              >
+                <div class="flex items-center justify-between gap-2 text-xs text-zinc-400">
+                  <div class="flex items-center gap-1.5 min-w-0">
+                    <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                    <span class="font-medium text-zinc-100 truncate">
+                      {{ selectedAgent.display_name || selectedAgent.slug }}
+                    </span>
+                    <span class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-300 shrink-0">
+                      {{ selectedAgentStreamBuf.text ? t('workspace.streamingReplyBadge') : t('workspace.roundStageThinking') }}
+                    </span>
+                  </div>
+                </div>
+
+                <div v-if="selectedAgentStreamBuf.tools?.length" class="flex flex-wrap gap-1">
+                  <span
+                    v-for="(tc, tIdx) in selectedAgentStreamBuf.tools"
+                    :key="tIdx"
+                    class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-[10.5px] font-mono text-amber-200 max-w-full"
+                  >
+                    <Wrench class="w-2.5 h-2.5 text-amber-400 shrink-0" />
+                    <span class="shrink-0">{{ tc.name }}</span>
+                    <span v-if="tc.detail" class="text-zinc-400 truncate">{{ tc.detail }}</span>
+                  </span>
+                </div>
+
+                <div
+                  v-if="selectedAgentStreamBuf.thoughts && !selectedAgentStreamBuf.text"
+                  class="whitespace-pre-wrap text-xs text-zinc-400 font-mono bg-zinc-950/70 rounded p-2 border border-zinc-800/70 max-h-28 overflow-y-auto"
+                >
+                  {{ selectedAgentStreamBuf.thoughts }}
+                </div>
+
+                <ChatMarkdown
+                  v-if="selectedAgentStreamBuf.text"
+                  :content="selectedAgentStreamBuf.text"
+                  :streaming="true"
+                />
+              </div>
+            </div>
+
+            <!-- Sticky Direct 1-on-1 Command Input for Selected Worker -->
+            <div class="px-3 pb-3 pt-2 border-t border-zinc-800/80 bg-zinc-950 shrink-0 space-y-1.5">
+              <div
+                v-if="directAgentError"
+                class="rounded border border-red-500/35 bg-red-950/30 px-2 py-1 text-[11px] text-red-300 flex items-center justify-between gap-2"
+              >
+                <span class="truncate">{{ directAgentError }}</span>
+                <button type="button" class="text-red-300/80 hover:text-red-200 cursor-pointer" @click="directAgentError = ''">
+                  <X class="w-3 h-3" />
+                </button>
+              </div>
+              <form
+                class="rounded-xl border border-zinc-800/95 bg-[#0b0b0e] focus-within:border-amber-500/45 transition-colors flex items-center gap-1.5 px-2.5 py-1.5"
+                @submit.prevent="sendDirectToSelectedAgent"
+              >
+                <input
+                  v-model="directAgentInput"
+                  type="text"
+                  :placeholder="t('workspace.agentDirectPlaceholder', { name: selectedAgent.display_name || selectedAgent.slug })"
+                  class="flex-1 bg-transparent text-xs text-zinc-100 placeholder:text-zinc-500 focus:outline-none min-w-0"
+                />
+                <button
+                  type="submit"
+                  :aria-label="t('workspace.send')"
+                  :disabled="!directAgentInput.trim() || sendingDirectAgent"
+                  class="w-6 h-6 rounded-full flex items-center justify-center shrink-0 transition-all"
+                  :class="
+                    directAgentInput.trim() && !sendingDirectAgent
+                      ? 'bg-amber-400 text-zinc-950 hover:bg-amber-300 cursor-pointer'
+                      : 'bg-zinc-800/85 text-zinc-500 cursor-not-allowed'
+                  "
+                >
+                  <ArrowUp class="w-3.5 h-3.5 stroke-[2.3]" />
+                </button>
+              </form>
+            </div>
+          </div>
+
+          <!-- SUB-VIEW 2: Working Directory File Browser & Code Preview -->
+          <div v-else-if="inspectorTab === 'files'" class="flex-1 overflow-y-auto min-h-0 flex flex-col">
+            <div class="px-3 py-2 border-b border-zinc-800/80 bg-zinc-950 space-y-1.5 shrink-0">
+              <div class="flex items-center gap-1 overflow-x-auto font-mono text-[11px] py-0.5">
+                <template v-for="(crumb, idx) in workerDirBreadcrumbs" :key="crumb.path">
+                  <span v-if="idx > 0" class="text-zinc-600 select-none">/</span>
+                  <button
+                    type="button"
+                    class="px-1.5 py-0.5 rounded transition-colors shrink-0 cursor-pointer"
+                    :class="
+                      idx === workerDirBreadcrumbs.length - 1
+                        ? 'bg-amber-500/15 text-amber-300 font-medium'
+                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-900'
+                    "
+                    @click="
+                      previewPath = '';
+                      loadFiles(crumb.path)
+                    "
+                  >
+                    {{ crumb.label }}
+                  </button>
+                </template>
+              </div>
+
+              <div class="flex items-center gap-1.5">
+                <Input
+                  v-model="fileFilterQuery"
+                  :placeholder="t('workspace.filterFilesPlaceholder')"
+                  class="h-7 text-xs font-mono bg-zinc-900/80 border-zinc-800 flex-1"
+                />
+                <button
+                  type="button"
+                  class="h-7 px-2 rounded border text-[11px] transition-colors shrink-0 whitespace-nowrap cursor-pointer"
+                  :class="
+                    hideNoiseFiles
+                      ? 'border-zinc-800 bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-300'
+                  "
+                  @click="hideNoiseFiles = !hideNoiseFiles"
+                >
+                  {{
+                    hideNoiseFiles
+                      ? hiddenNoiseCount > 0
+                        ? t('workspace.filteredNoiseCount', { count: hiddenNoiseCount })
+                        : t('workspace.filterNoise')
+                      : t('workspace.showAllFiles')
+                  }}
+                </button>
+              </div>
+            </div>
+
+            <div v-if="fileError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
+              {{ fileError }}
+            </div>
+
+            <div v-if="previewPath" class="flex-1 flex flex-col min-h-0">
+              <div class="px-3 py-2 border-b border-zinc-800/80 bg-zinc-900/60 flex items-center justify-between gap-2 shrink-0">
+                <button
+                  type="button"
+                  class="inline-flex items-center gap-1 text-[11px] text-zinc-400 hover:text-amber-300 shrink-0 cursor-pointer"
+                  @click="previewPath = ''"
+                >
+                  <ArrowLeft class="w-3 h-3" />
+                  {{ t('workspace.backToList') }}
+                </button>
+                <span class="font-mono text-[11px] text-amber-300 truncate">
+                  {{ relativeToWorkerRoot(previewPath) }}
+                </span>
+                <button
+                  type="button"
+                  class="px-2 py-0.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 text-[11px] shrink-0 cursor-pointer"
+                  @click="insertFileRefIntoChat(previewPath, false)"
+                >
+                  {{ t('workspace.quoteToChat') }}
+                </button>
+              </div>
+              <div
+                v-if="previewIsBinary"
+                class="flex-1 flex flex-col items-center justify-center p-6 text-center space-y-3 bg-zinc-950"
+              >
+                <FileCode2 class="w-7 h-7 text-zinc-600" />
+                <div class="text-xs text-zinc-400">
+                  {{ t('workspace.binaryFileNotice', { size: formatFileSize(previewSize) || '0 B' }) }}
+                </div>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  class="h-7 text-xs border-amber-500/40 text-amber-300"
+                  @click="insertFileRefIntoChat(previewPath, false)"
+                >
+                  {{ t('workspace.quoteToChat') }}
+                </Button>
+              </div>
+              <pre
+                v-else
+                class="flex-1 overflow-auto p-3 text-[11px] leading-relaxed font-mono whitespace-pre-wrap break-words text-zinc-200 bg-zinc-950"
+              >{{ previewContent }}</pre>
+            </div>
+
+            <template v-else>
+              <div v-if="loadingFiles || loadingPreview" class="p-6 text-center text-zinc-500">
+                {{ t('workspace.readingFiles') }}
+              </div>
+              <div
+                v-else-if="visibleFileEntries.length === 0"
+                class="p-6 text-center text-zinc-500 space-y-2"
+              >
+                <div>{{ fileFilterQuery.trim() ? t('workspace.noMatchingFiles') : t('workspace.emptyDirectory') }}</div>
+                <button
+                  v-if="hideNoiseFiles && hiddenNoiseCount > 0"
+                  type="button"
+                  class="text-[11px] text-amber-400 hover:text-amber-300 cursor-pointer"
+                  @click="hideNoiseFiles = false"
+                >
+                  {{ t('workspace.showHiddenItems', { count: hiddenNoiseCount }) }}
+                </button>
+              </div>
+              <div v-else class="divide-y divide-zinc-800/50">
+                <button
+                  v-if="parentBrowsePath"
+                  type="button"
+                  class="w-full text-left px-3 py-1.5 hover:bg-zinc-900/80 flex items-center gap-2 font-mono text-[11px] text-zinc-400 cursor-pointer"
+                  @click="loadFiles(parentBrowsePath)"
+                >
+                  <ArrowUp class="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                  <span>{{ t('workspace.parentDirectory') }}</span>
+                </button>
+
+                <div
+                  v-for="entry in visibleFileEntries"
+                  :key="entry.path"
+                  class="group px-3 py-1.5 hover:bg-zinc-900/75 flex items-center justify-between gap-2"
+                >
+                  <button
+                    type="button"
+                    class="flex-1 min-w-0 text-left flex items-center gap-2 font-mono text-[11px] cursor-pointer"
+                    @click="openEntry(entry)"
+                  >
+                    <Folder v-if="entry.is_dir" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                    <FileText v-else class="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                    <span
+                      class="truncate"
+                      :class="entry.is_dir ? 'text-zinc-100 font-medium' : 'text-zinc-300'"
+                    >
+                      {{ entry.is_dir ? `${entry.name}/` : entry.name }}
+                    </span>
+                  </button>
+
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <span v-if="!entry.is_dir" class="text-[10px] font-mono text-zinc-500">
+                      {{ formatFileSize(entry.size) }}
+                    </span>
+                    <button
+                      type="button"
+                      :aria-label="t('workspace.quotePathTitle')"
+                      class="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-[10px] text-zinc-300 hover:text-amber-300 transition-all cursor-pointer"
+                      @click.stop="insertFileRefIntoChat(entry.path, entry.is_dir)"
+                    >
+                      {{ t('workspace.quoteShort') }}
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+          </div>
+
+          <!-- SUB-VIEW 3: Worker Git Status & Unified Diff Inspector -->
+          <div v-else class="flex-1 overflow-y-auto min-h-0 flex flex-col">
+            <div v-if="gitError" class="m-3 p-2.5 rounded border border-red-500/30 bg-red-950/20 text-red-300 text-[11px]">
+              {{ gitError }}
+            </div>
+            <div v-else-if="loadingGitStatus && !workerGitStatus" class="p-6 text-center text-zinc-500">
+              {{ t('workspace.loadingDiff') }}
+            </div>
+            <div v-else-if="!workerGitStatus?.is_git" class="p-6 text-center text-zinc-500">
+              {{ t('workspace.notGitRepo') }}
+            </div>
+            <div v-else-if="workerGitStatus.changed_count === 0" class="p-6 text-center text-zinc-400 space-y-1.5">
+              <Check class="w-5 h-5 text-emerald-400 mx-auto" />
+              <div>{{ t('workspace.workingTreeClean') }}</div>
+            </div>
+            <template v-else>
+              <div class="max-h-40 overflow-y-auto border-b border-zinc-800/80 divide-y divide-zinc-800/50 shrink-0 bg-zinc-900/35">
+                <button
+                  type="button"
+                  class="w-full text-left px-3 py-1.5 flex items-center justify-between text-[11px] font-mono transition-colors cursor-pointer"
+                  :class="
+                    selectedDiffFile === ''
+                      ? 'bg-amber-500/15 text-amber-300 font-medium'
+                      : 'text-zinc-400 hover:bg-zinc-900'
+                  "
+                  @click="loadWorkerGitDiff('')"
+                >
+                  <span>{{ t('workspace.allChanges', { count: workerGitStatus.changed_count }) }}</span>
+                </button>
+                <div
+                  v-for="gf in workerGitStatus.files"
+                  :key="gf.path"
+                  class="group px-3 py-1.5 flex items-center justify-between gap-2 transition-colors"
+                  :class="selectedDiffFile === gf.path ? 'bg-amber-500/10' : 'hover:bg-zinc-900/80'"
+                >
+                  <button
+                    type="button"
+                    class="flex-1 min-w-0 text-left flex items-center gap-2 font-mono text-[11px] cursor-pointer"
+                    @click="loadWorkerGitDiff(gf.path)"
+                  >
+                    <span
+                      class="w-4 h-4 rounded border text-[10px] font-bold inline-flex items-center justify-center shrink-0"
+                      :class="gitStatusBadgeClass(gf.status)"
+                    >
+                      {{ gf.status }}
+                    </span>
+                    <span
+                      class="truncate"
+                      :class="selectedDiffFile === gf.path ? 'text-amber-200 font-medium' : 'text-zinc-300'"
+                    >
+                      {{ gf.path }}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    :aria-label="t('workspace.quotePathTitle')"
+                    class="opacity-0 group-hover:opacity-100 focus:opacity-100 px-1.5 py-0.5 rounded border border-zinc-700 bg-zinc-900 hover:border-amber-500/50 text-[10px] text-zinc-300 hover:text-amber-300 shrink-0 cursor-pointer"
+                    @click.stop="insertFileRefIntoChat(gf.path, false)"
+                  >
+                    {{ t('workspace.quoteShort') }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="flex-1 overflow-auto bg-zinc-950 p-2.5 font-mono text-[11px] leading-5">
+                <div v-if="loadingGitDiff" class="py-6 text-center text-zinc-500">
+                  {{ t('workspace.loadingDiff') }}
+                </div>
+                <div v-else-if="!gitDiffText.trim()" class="py-6 text-center text-zinc-500">
+                  {{ t('workspace.noDiffOutput') }}
+                </div>
+                <template v-else>
+                  <div
+                    v-for="(line, lIdx) in gitDiffText.split('\n')"
+                    :key="lIdx"
+                    class="px-1.5 whitespace-pre"
+                    :class="diffLineStyle(line)"
+                  >
+                    {{ line || ' ' }}
+                  </div>
+                  <div v-if="gitDiffTruncated" class="mt-2 px-2 py-1 rounded bg-amber-500/10 text-amber-300 text-[10px]">
+                    {{ t('workspace.diffTruncated') }}
+                  </div>
+                </template>
+              </div>
+            </template>
+          </div>
+        </aside>
+      </Transition>
     </div>
 
     <!-- Mount Session Dialog (Zero Device Selection) -->
@@ -5504,7 +5763,6 @@ onUnmounted(() => {
                             ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
                             : 'bg-zinc-600'
                         "
-                        :title="selectedNewDevice.status === 'online' ? t('common.online') : t('common.offline')"
                       />
                       <Monitor class="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                       <span class="truncate font-mono text-zinc-100">{{ selectedNewDevice.name }}</span>
@@ -5548,7 +5806,6 @@ onUnmounted(() => {
                             ? 'bg-emerald-500 shadow-[0_0_6px_rgba(16,185,129,0.7)]'
                             : 'bg-zinc-600'
                         "
-                        :title="selectedNewProvider.available ? t('common.ready') : t('common.standby')"
                       />
                       <ProviderGlyph
                         :provider-id="selectedNewProvider.provider_id"
@@ -5655,7 +5912,7 @@ onUnmounted(() => {
                     variant="outline"
                     size="sm"
                     class="h-8 px-2 text-xs shrink-0"
-                    :title="t('sessions.manualNewDir')"
+                    :aria-label="t('sessions.manualNewDir')"
                     @click="newAgentFolderOpen = !newAgentFolderOpen"
                   >
                     <FolderPlus class="w-3.5 h-3.5" />
@@ -5746,7 +6003,7 @@ onUnmounted(() => {
                 v-for="opt in createPermissionOptions"
                 :key="opt.value"
                 type="button"
-                :title="opt.desc"
+                :aria-label="opt.desc"
                 class="px-2 py-1.5 rounded border text-left transition-colors"
                 :class="
                   newAgent.permission_mode === opt.value
@@ -5896,9 +6153,9 @@ onUnmounted(() => {
           >
             <div class="min-w-0">
               <div class="font-medium text-zinc-100 truncate">{{ sk.name }}</div>
-              <div class="text-[11px] text-zinc-500 font-mono truncate">
-                {{ sk.slug }}
-                <span v-if="sk.device_name" class="text-zinc-600 ml-1">({{ sk.device_name }})</span>
+              <div class="text-[11px] text-zinc-500 font-mono truncate flex items-center gap-1.5">
+                <span class="truncate">{{ sk.slug }}</span>
+                <span v-if="sk.device_name" class="px-1.5 py-0.5 rounded bg-zinc-950 border border-zinc-800 text-[10px] text-zinc-400 shrink-0">{{ sk.device_name }}</span>
               </div>
             </div>
             <Button
@@ -6038,7 +6295,7 @@ onUnmounted(() => {
             </div>
             <button
               type="button"
-              :title="t('workspace.deleteScheduleTitle')"
+              :aria-label="t('workspace.deleteScheduleTitle')"
               class="p-1 rounded text-zinc-500 hover:text-red-400 transition-colors shrink-0"
               @click="removeSchedule(s.id)"
             >
