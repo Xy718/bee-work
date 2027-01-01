@@ -141,11 +141,34 @@ async def test_session_seat_rebind_and_terminal_sync_projection(client: AsyncCli
             "content": "终端里直接检查一下路由表",
         },
     )
+    await orchestrator.handle_external_session_turn(
+        device_id,
+        {
+            "workspace_id": ws_id,
+            "agent_profile_id": seat_id,
+            "provider_id": "claude",
+            "external_session_id": "sess-alpha-001",
+            "record_id": "rec-2",
+            "role": "agent",
+            "content": "路由表已检查完毕，一切正常。",
+            "model": "claude-sonnet-4-6",
+        },
+    )
+    # Later model switch on the seat must NOT overwrite historical message output model
+    patch_resp = await client.patch(
+        f"/api/v1/agents/{seat_id}",
+        json={"model": "claude-opus-4-6"},
+        headers={"Host": "127.0.0.1:4510"},
+    )
+    assert patch_resp.status_code == 200
+
     msgs_resp = await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers={"Host": "127.0.0.1:4510"})
     items = msgs_resp.json()["items"]
-    assert len(items) == 1
+    assert len(items) == 2
     assert items[0]["meta"]["source"] == "terminal_sync"
     assert items[0]["content"] == "终端里直接检查一下路由表"
+    assert items[1]["meta"]["provider_id"] == "claude"
+    assert items[1]["meta"]["model"] == "claude-sonnet-4-6"
 
     # Rebind seat to a different native session
     bind_resp = await client.post(

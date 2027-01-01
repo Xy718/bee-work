@@ -90,6 +90,7 @@ class ExternalSessionRecord:
     role: str  # "human" | "agent"
     content: str
     timestamp: str = ""
+    model: str = ""
 
 
 class SessionStoreAdapter(Protocol):
@@ -286,6 +287,7 @@ class ClaudeJsonlSessionAdapter:
             elif ev_type == "assistant":
                 msg = ev.get("message") or {}
                 msg_id = str(msg.get("id") or ev.get("uuid") or "")
+                msg_model = str(msg.get("model") or "").strip() if isinstance(msg, dict) else ""
                 blocks = msg.get("content") or []
                 if not isinstance(blocks, list):
                     continue
@@ -300,7 +302,15 @@ class ClaudeJsonlSessionAdapter:
                     if rec_id in seen_ids:
                         continue
                     seen_ids.add(rec_id)
-                    records.append(ExternalSessionRecord(record_id=rec_id, role="agent", content=txt, timestamp=ts))
+                    records.append(
+                        ExternalSessionRecord(
+                            record_id=rec_id,
+                            role="agent",
+                            content=txt,
+                            timestamp=ts,
+                            model=msg_model,
+                        )
+                    )
         return records
 
 
@@ -446,6 +456,7 @@ class CodexJsonlSessionAdapter:
         seen_ids: set[str],
     ) -> list[ExternalSessionRecord]:
         records: list[ExternalSessionRecord] = []
+        active_model = ""
         for raw in lines:
             raw = raw.strip()
             if not raw:
@@ -453,6 +464,12 @@ class CodexJsonlSessionAdapter:
             try:
                 ev = json.loads(raw)
             except json.JSONDecodeError:
+                continue
+
+            if ev.get("type") == "turn_context":
+                tc = ev.get("payload") or {}
+                if isinstance(tc, dict) and tc.get("model"):
+                    active_model = str(tc["model"]).strip()
                 continue
 
             if ev.get("type") != "response_item":
@@ -484,6 +501,7 @@ class CodexJsonlSessionAdapter:
                     role="human" if role == "user" else "agent",
                     content=txt,
                     timestamp=str(ev.get("timestamp") or ""),
+                    model=active_model if role == "assistant" else "",
                 )
             )
         return records

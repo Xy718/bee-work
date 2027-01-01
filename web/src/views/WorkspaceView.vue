@@ -154,6 +154,7 @@ interface ChatMessage {
     tool_calls?: ToolCallEntry[]
     provider_id?: string
     driver_id?: string
+    model?: string
     external_session_id?: string
     usage?: {
       prompt_tokens?: number
@@ -286,6 +287,7 @@ interface StreamingBufferEntry {
   targetText: string
   thoughts: string
   tools: Array<{ name: string; detail: string }>
+  model?: string
   executionMode?: string
   streamDone?: boolean
   pendingFinalMessage?: ChatMessage | null
@@ -1825,6 +1827,7 @@ async function connectSse() {
           targetText: item.content,
           thoughts: String(item.meta?.thoughts || ''),
           tools: [],
+          model: String(item.meta?.model || ''),
           executionMode: String(item.meta?.execution_mode || 'trunk'),
           streamDone: true,
           pendingFinalMessage: item,
@@ -1832,6 +1835,9 @@ async function connectSse() {
         streamingBuffers.value[aid] = buf
       } else {
         buf.targetText = item.content
+        if (item.meta?.model) {
+          buf.model = String(item.meta.model)
+        }
         buf.streamDone = true
         buf.pendingFinalMessage = item
       }
@@ -1914,8 +1920,11 @@ async function connectSse() {
           targetText: '',
           thoughts: '',
           tools: [],
+          model: String(d.model || target.model || ''),
           executionMode: 'trunk',
         }
+      } else if (d.model && streamingBuffers.value[d.agent_id]) {
+        streamingBuffers.value[d.agent_id].model = String(d.model)
       }
       scrollChatToBottom(true)
     } else if (d.state === 'tool_running') {
@@ -1964,6 +1973,16 @@ async function connectSse() {
   eventSource.addEventListener('agent.stream', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
     const d = parsed.data
+    const streamAgent = agents.value.find((a) => a.id === d.agent_id)
+    const streamModel = String(d.model || streamAgent?.model || '')
+
+    if (d.kind === 'model') {
+      if (streamingBuffers.value[d.agent_id] && d.model) {
+        streamingBuffers.value[d.agent_id].model = String(d.model)
+      }
+      return
+    }
+
     if (d.kind === 'thought') {
       const part = ensureRoundParticipant(d.agent_id, 'thinking')
       const existingBuf = streamingBuffers.value[d.agent_id]
@@ -1973,6 +1992,7 @@ async function connectSse() {
       }
       if (existingBuf) {
         existingBuf.thoughts = nextThoughts
+        if (streamModel) existingBuf.model = streamModel
         scrollChatToBottom(true)
       } else if (!d.holding_pass_check) {
         streamingBuffers.value[d.agent_id] = {
@@ -1980,6 +2000,7 @@ async function connectSse() {
           targetText: '',
           thoughts: String(d.delta || ''),
           tools: [],
+          model: streamModel,
           executionMode: d.execution_mode || 'trunk',
         }
         scrollChatToBottom(true)
@@ -1998,10 +2019,16 @@ async function connectSse() {
         targetText: '',
         thoughts: '',
         tools: [],
+        model: streamModel,
         executionMode: d.execution_mode || 'trunk',
       }
-    } else if (d.execution_mode) {
-      streamingBuffers.value[d.agent_id].executionMode = d.execution_mode
+    } else {
+      if (d.execution_mode) {
+        streamingBuffers.value[d.agent_id].executionMode = d.execution_mode
+      }
+      if (streamModel) {
+        streamingBuffers.value[d.agent_id].model = streamModel
+      }
     }
     const buf = streamingBuffers.value[d.agent_id]
     if (d.kind === 'text') {
@@ -3712,9 +3739,21 @@ onUnmounted(() => {
                     {{ t('workspace.badgeCacheHit') }}
                   </span>
                 </div>
-                <span v-if="m.meta?.provider_id" class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0">
-                  <ProviderGlyph :provider-id="m.meta.provider_id" class="w-3.5 h-3.5 shrink-0" />
-                  {{ m.meta.provider_id }}
+                <span
+                  v-if="m.meta?.provider_id || m.meta?.model"
+                  class="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400 shrink-0 max-w-[60%]"
+                >
+                  <ProviderGlyph
+                    v-if="m.meta?.provider_id"
+                    :provider-id="m.meta.provider_id"
+                    class="w-3.5 h-3.5 shrink-0"
+                  />
+                  <span v-if="m.meta?.provider_id" class="shrink-0">{{ m.meta.provider_id }}</span>
+                  <span
+                    v-if="m.meta?.provider_id && m.meta?.model"
+                    class="text-zinc-700 select-none shrink-0"
+                  >/</span>
+                  <span v-if="m.meta?.model" class="text-zinc-300 truncate">{{ m.meta.model }}</span>
                 </span>
               </div>
 
@@ -3937,14 +3976,30 @@ onUnmounted(() => {
               </div>
 
               <span
-                v-if="agents.find((a) => a.id === aid)?.provider_id"
-                class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0"
+                v-if="agents.find((a) => a.id === aid)?.provider_id || buf.model"
+                class="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400 shrink-0 max-w-[60%]"
               >
                 <ProviderGlyph
+                  v-if="agents.find((a) => a.id === aid)?.provider_id"
                   :provider-id="agents.find((a) => a.id === aid)?.provider_id || ''"
                   class="w-3.5 h-3.5 shrink-0"
                 />
-                {{ agents.find((a) => a.id === aid)?.provider_id }}
+                <span v-if="agents.find((a) => a.id === aid)?.provider_id" class="shrink-0">
+                  {{ agents.find((a) => a.id === aid)?.provider_id }}
+                </span>
+                <span
+                  v-if="
+                    agents.find((a) => a.id === aid)?.provider_id &&
+                    (buf.model || agents.find((a) => a.id === aid)?.model)
+                  "
+                  class="text-zinc-700 select-none shrink-0"
+                >/</span>
+                <span
+                  v-if="buf.model || agents.find((a) => a.id === aid)?.model"
+                  class="text-zinc-300 truncate"
+                >
+                  {{ buf.model || agents.find((a) => a.id === aid)?.model }}
+                </span>
               </span>
             </div>
 

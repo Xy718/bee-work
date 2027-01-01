@@ -229,6 +229,7 @@ class SessionWatchManager:
                         "role": rec.role,
                         "content": rec.content,
                         "timestamp": rec.timestamp,
+                        "model": rec.model,
                     }
                 )
 

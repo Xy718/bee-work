@@ -70,6 +70,11 @@ def parse_agy_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
         state["session_emitted"] = True
         events.append(TurnStreamEvent(type="session_ref", content=str(top_cid)))
 
+    top_model = str(ev.get("model") or "").strip()
+    if top_model and state.get("model") != top_model:
+        state["model"] = top_model
+        events.append(TurnStreamEvent(type="state", data={"state": "model_resolved", "model": top_model}))
+
     if ev_type == "step_update":
         su = ev.get("step_update") or {}
         if not isinstance(su, dict):
@@ -129,18 +134,20 @@ def parse_agy_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
             events.append(TurnStreamEvent(type="text_delta", content=str(res["response"])))
 
         usage = res.get("usage") or {}
-        if isinstance(usage, dict):
-            events.append(
-                TurnStreamEvent(
-                    type="usage",
-                    data={
-                        "prompt_tokens": int(usage.get("input_tokens") or 0),
-                        "completion_tokens": int(usage.get("output_tokens") or 0),
-                        "cached_tokens": int(usage.get("cache_read_tokens") or 0),
-                        "latency_ms": int(float(res.get("duration_seconds") or 0.0) * 1000),
-                    },
-                )
-            )
+        res_model = str(res.get("model") or state.get("model") or "").strip()
+        if res_model:
+            state["model"] = res_model
+        if isinstance(usage, dict) or res_model:
+            u_dict = usage if isinstance(usage, dict) else {}
+            u_payload: dict = {
+                "prompt_tokens": int(u_dict.get("input_tokens") or 0),
+                "completion_tokens": int(u_dict.get("output_tokens") or 0),
+                "cached_tokens": int(u_dict.get("cache_read_tokens") or 0),
+                "latency_ms": int(float(res.get("duration_seconds") or 0.0) * 1000),
+            }
+            if res_model:
+                u_payload["model"] = res_model
+            events.append(TurnStreamEvent(type="usage", data=u_payload))
         state["reported_done"] = True
         events.append(TurnStreamEvent(type="done"))
     return events

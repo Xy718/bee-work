@@ -120,6 +120,11 @@ def parse_codex_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
     events: list[TurnStreamEvent] = []
     ev_type = str(ev.get("type") or "")
 
+    raw_model = str(ev.get("model") or "").strip()
+    if raw_model and state.get("model") != raw_model:
+        state["model"] = raw_model
+        events.append(TurnStreamEvent(type="state", data={"state": "model_resolved", "model": raw_model}))
+
     if ev_type == "thread.started" and ev.get("thread_id"):
         events.append(TurnStreamEvent(type="session_ref", content=str(ev["thread_id"])))
         return events
@@ -149,17 +154,16 @@ def parse_codex_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
 
     if ev_type == "turn.completed":
         usage = ev.get("usage") or {}
-        if isinstance(usage, dict):
-            events.append(
-                TurnStreamEvent(
-                    type="usage",
-                    data={
-                        "prompt_tokens": int(usage.get("input_tokens") or 0),
-                        "completion_tokens": int(usage.get("output_tokens") or 0),
-                        "cached_tokens": int(usage.get("cached_input_tokens") or 0),
-                    },
-                )
-            )
+        if isinstance(usage, dict) or state.get("model"):
+            u_dict = usage if isinstance(usage, dict) else {}
+            u_payload: dict = {
+                "prompt_tokens": int(u_dict.get("input_tokens") or 0),
+                "completion_tokens": int(u_dict.get("output_tokens") or 0),
+                "cached_tokens": int(u_dict.get("cached_input_tokens") or 0),
+            }
+            if state.get("model"):
+                u_payload["model"] = str(state["model"])
+            events.append(TurnStreamEvent(type="usage", data=u_payload))
         state["reported_done"] = True
         events.append(TurnStreamEvent(type="done"))
         return events
@@ -348,6 +352,7 @@ class CodexAppServerDriver:
             await _send_rpc({"jsonrpc": "2.0", "id": 2, "method": thread_method, "params": thread_params})
 
             thread_id: str | None = None
+            resolved_model: str = (req.model or "").strip()
             while thread_id is None:
                 if cancel_event.is_set():
                     await _kill_group()
@@ -370,6 +375,13 @@ class CodexAppServerDriver:
                     res = msg.get("result") or {}
                     t_obj = res.get("thread") if isinstance(res, dict) else None
                     thread_id = str((t_obj or {}).get("id") or res.get("threadId") or "")
+                    rep_model = str(
+                        (res.get("model") if isinstance(res, dict) else "")
+                        or ((t_obj or {}).get("model") if isinstance(t_obj, dict) else "")
+                        or ""
+                    ).strip()
+                    if rep_model:
+                        resolved_model = rep_model
                     if not thread_id:
                         await _kill_group()
                         await proc.wait()
@@ -378,6 +390,8 @@ class CodexAppServerDriver:
                         return
 
             yield TurnStreamEvent(type="session_ref", content=thread_id)
+            if resolved_model:
+                yield TurnStreamEvent(type="state", data={"state": "model_resolved", "model": resolved_model})
 
             # 3. 发起 Turn 并实时消费逐 Token 增量事件
             turn_params: dict = {
@@ -501,8 +515,11 @@ class CodexAppServerDriver:
                         err_msg = t_err.get("message") if isinstance(t_err, dict) else str(t_err)
                         yield TurnStreamEvent(type="error", content=str(err_msg or "Codex turn failed"))
                         return
-                    if latest_usage:
-                        yield TurnStreamEvent(type="usage", data=latest_usage)
+                    if latest_usage or resolved_model:
+                        u_out: dict = dict(latest_usage)
+                        if resolved_model:
+                            u_out["model"] = resolved_model
+                        yield TurnStreamEvent(type="usage", data=u_out)
                     yield TurnStreamEvent(type="done")
                     return
         finally:

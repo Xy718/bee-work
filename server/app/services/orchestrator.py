@@ -742,6 +742,10 @@ class Orchestrator:
                 "external_session_id": ext_sid,
                 "external_record_id": record_id,
             }
+            if not is_human:
+                resolved_sync_model = str(payload.get("model") or agent.model or "").strip()
+                if resolved_sync_model:
+                    meta["model"] = resolved_sync_model
 
             msg = WorkspaceMessage(
                 workspace_id=workspace.id,
@@ -3360,6 +3364,7 @@ class Orchestrator:
                         "round_id": round_id or "",
                         "execution_mode": execution_mode,
                         "allow_pass": allow_pass,
+                        "model": (agent.model or "").strip(),
                     },
                     workspace_id=workspace_id,
                 )
@@ -3415,6 +3420,7 @@ class Orchestrator:
             tool_calls: list[dict[str, Any]] = []
             usage_data: dict[str, Any] = {}
             used_driver = agent.driver_id or ""
+            used_model = (agent.model or "").strip()
             final_state = "idle"
             error_msg = ""
             newly_bound_sid = False
@@ -3456,6 +3462,22 @@ class Orchestrator:
                                 },
                                 workspace_id=workspace_id,
                             )
+                    elif ev_type == "state":
+                        rep_model = str(ev_data.get("model") or "").strip()
+                        if rep_model and rep_model != used_model:
+                            used_model = rep_model
+                            await event_bus.publish(
+                                "agent.stream",
+                                {
+                                    "agent_id": agent.id,
+                                    "turn_id": turn_id,
+                                    "round_id": round_id or "",
+                                    "kind": "model",
+                                    "model": used_model,
+                                    "execution_mode": execution_mode,
+                                },
+                                workspace_id=workspace_id,
+                            )
                     elif ev_type == "thought_delta":
                         thoughts.append(ev_content)
                         await event_bus.publish(
@@ -3468,6 +3490,7 @@ class Orchestrator:
                                 "delta": ev_content,
                                 "holding_pass_check": holding_for_pass_check,
                                 "execution_mode": execution_mode,
+                                "model": used_model,
                             },
                             workspace_id=workspace_id,
                         )
@@ -3486,6 +3509,7 @@ class Orchestrator:
                                         "kind": "text",
                                         "delta": buffered,
                                         "execution_mode": execution_mode,
+                                        "model": used_model,
                                     },
                                     workspace_id=workspace_id,
                                 )
@@ -3501,6 +3525,7 @@ class Orchestrator:
                                     "state": "tool_running",
                                     "round_id": round_id or "",
                                     "execution_mode": execution_mode,
+                                    "model": used_model,
                                 },
                                 workspace_id=workspace_id,
                             )
@@ -3514,6 +3539,7 @@ class Orchestrator:
                                 "name": ev_content,
                                 "data": ev_data,
                                 "execution_mode": execution_mode,
+                                "model": used_model,
                             },
                             workspace_id=workspace_id,
                         )
@@ -3534,6 +3560,7 @@ class Orchestrator:
                                         "kind": "text",
                                         "delta": candidate,
                                         "execution_mode": execution_mode,
+                                        "model": used_model,
                                     },
                                     workspace_id=workspace_id,
                                 )
@@ -3547,11 +3574,15 @@ class Orchestrator:
                                     "kind": "text",
                                     "delta": ev_content,
                                     "execution_mode": execution_mode,
+                                    "model": used_model,
                                 },
                                 workspace_id=workspace_id,
                             )
                     elif ev_type == "usage":
                         usage_data = dict(ev_data)
+                        rep_u_model = str(usage_data.get("model") or "").strip()
+                        if rep_u_model:
+                            used_model = rep_u_model
                     elif ev_type == "error":
                         error_msg = ev_content or "Execution error"
                         final_state = "error"
@@ -3595,7 +3626,7 @@ class Orchestrator:
                         device_id=agent.device_id,
                         provider_id=agent.provider_id,
                         driver_id=used_driver,
-                        model=agent.model,
+                        model=used_model,
                         prompt_tokens=int(usage_data.get("prompt_tokens") or 0),
                         completion_tokens=int(usage_data.get("completion_tokens") or 0),
                         cached_tokens=int(usage_data.get("cached_tokens") or 0),
@@ -3677,6 +3708,7 @@ class Orchestrator:
             reply_meta: dict[str, Any] = {
                 "provider_id": agent.provider_id,
                 "driver_id": used_driver,
+                "model": used_model,
                 "external_session_id": agent.external_session_id,
                 "execution_mode": execution_mode,
                 "fork_tier": fork_tier if is_shadow else "trunk",
@@ -3711,7 +3743,7 @@ class Orchestrator:
                     device_id=agent.device_id,
                     provider_id=agent.provider_id,
                     driver_id=used_driver,
-                    model=agent.model,
+                    model=used_model,
                     prompt_tokens=int(usage_data.get("prompt_tokens") or 0),
                     completion_tokens=int(usage_data.get("completion_tokens") or 0),
                     cached_tokens=int(usage_data.get("cached_tokens") or 0),

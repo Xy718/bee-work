@@ -72,6 +72,11 @@ def parse_claude_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
         state["session_emitted"] = True
         events.append(TurnStreamEvent(type="session_ref", content=str(session_id)))
 
+    top_model = str(ev.get("model") or "").strip()
+    if top_model and state.get("model") != top_model:
+        state["model"] = top_model
+        events.append(TurnStreamEvent(type="state", data={"state": "model_resolved", "model": top_model}))
+
     if ev_type == "stream_event":
         inner = ev.get("event") or {}
         inner_type = str(inner.get("type") or "")
@@ -97,6 +102,10 @@ def parse_claude_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
 
     if ev_type == "assistant":
         msg = ev.get("message") or {}
+        msg_model = str(msg.get("model") or "").strip() if isinstance(msg, dict) else ""
+        if msg_model and state.get("model") != msg_model:
+            state["model"] = msg_model
+            events.append(TurnStreamEvent(type="state", data={"state": "model_resolved", "model": msg_model}))
         for block in msg.get("content") or []:
             if not isinstance(block, dict):
                 continue
@@ -125,20 +134,28 @@ def parse_claude_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
             events.append(TurnStreamEvent(type="text_delta", content=str(ev["result"])))
 
         usage = ev.get("usage") or {}
+        model_usage = ev.get("modelUsage") if isinstance(ev.get("modelUsage"), dict) else {}
+        if not state.get("model") and model_usage:
+            first_model = str(next(iter(model_usage.keys()), "")).strip()
+            if first_model:
+                state["model"] = first_model
         prompt_tokens = int(usage.get("input_tokens") or 0) + int(usage.get("cache_creation_input_tokens") or 0)
         completion_tokens = int(usage.get("output_tokens") or 0)
         cached_tokens = int(usage.get("cache_read_input_tokens") or 0)
         cost = float(ev.get("total_cost_usd") or 0.0)
+        u_payload: dict = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "cached_tokens": cached_tokens,
+            "estimated_cost_usd": cost,
+            "latency_ms": int(ev.get("duration_ms") or 0),
+        }
+        if state.get("model"):
+            u_payload["model"] = str(state["model"])
         events.append(
             TurnStreamEvent(
                 type="usage",
-                data={
-                    "prompt_tokens": prompt_tokens,
-                    "completion_tokens": completion_tokens,
-                    "cached_tokens": cached_tokens,
-                    "estimated_cost_usd": cost,
-                    "latency_ms": int(ev.get("duration_ms") or 0),
-                },
+                data=u_payload,
             )
         )
         state["reported_done"] = True
