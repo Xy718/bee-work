@@ -1,10 +1,15 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import signal
+from collections.abc import AsyncIterator
 from pathlib import Path
 
-from bee_bridge.config import BridgeConfig
-from bee_bridge.drivers.base import CapabilityDescriptor, TurnRequest, TurnStreamEvent
+from bee_bridge import __version__
+from bee_bridge.config import BridgeConfig, build_enhanced_env, resolve_executable
+from bee_bridge.drivers.base import CapabilityDescriptor, DriverProbeResult, TurnRequest, TurnStreamEvent
 from bee_bridge.drivers.cli_stream import CliDriverSpec, CliStreamDriver
 from bee_bridge.providers.base import ProviderProfile
 from bee_bridge.session_store import CodexJsonlSessionAdapter
@@ -176,8 +181,340 @@ def parse_codex_stream_line(line: str, state: dict) -> list[TurnStreamEvent]:
     return events
 
 
+class CodexAppServerDriver:
+    """基于 codex app-server --stdio 的原生逐 Token 流式驱动，异常时自动回退至 codex exec --json。"""
+
+    driver_kind = "cli_stream"
+
+    def __init__(self, fallback_driver: CliStreamDriver, config: BridgeConfig) -> None:
+        self.driver_id = fallback_driver.driver_id
+        self._fallback = fallback_driver
+        self._config = config
+
+    async def probe(self) -> DriverProbeResult:
+        return await self._fallback.probe()
+
+    @staticmethod
+    def _resolve_sandbox_mode(req: TurnRequest) -> str:
+        if req.execution_mode == "shadow_fork" or req.permission_mode == "plan":
+            return "read-only"
+        if req.permission_mode == "bypassPermissions":
+            return "danger-full-access"
+        return "workspace-write"
+
+    async def run_turn(self, req: TurnRequest, cancel_event: asyncio.Event) -> AsyncIterator[TurnStreamEvent]:
+        exe = resolve_executable("codex", self._config.extra_paths)
+        if not exe:
+            yield TurnStreamEvent(type="error", content="Executable 'codex' is not installed on this device")
+            return
+
+        cwd = Path(req.working_dir).expanduser().resolve() if req.working_dir else Path.cwd()
+        if not cwd.exists():
+            yield TurnStreamEvent(type="error", content=f"Working directory does not exist: {cwd}")
+            return
+
+        mcp_args = ["-c", req.codex_mcp_override] if req.codex_mcp_override else []
+        cmd = [exe, "app-server", "--stdio", *mcp_args]
+
+        yield TurnStreamEvent(type="state", data={"state": "starting", "cmd": cmd[0]})
+
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                cwd=str(cwd),
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+                env=build_enhanced_env(self._config.extra_paths),
+                start_new_session=True,
+                limit=8 * 1024 * 1024,
+            )
+        except Exception:
+            async for fb_ev in self._fallback.run_turn(req, cancel_event):
+                yield fb_ev
+            return
+
+        async def _kill_group() -> None:
+            if proc.returncode is not None:
+                return
+            try:
+                os.killpg(proc.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            except Exception:
+                proc.kill()
+
+        async def _send_rpc(payload: dict) -> None:
+            assert proc.stdin is not None
+            proc.stdin.write((json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8"))
+            await proc.stdin.drain()
+
+        async def _read_json_line(timeout_s: float = 15.0) -> dict | None:
+            assert proc.stdout is not None
+            while True:
+                raw = await asyncio.wait_for(proc.stdout.readline(), timeout=timeout_s)
+                if not raw:
+                    return None
+                txt = raw.decode("utf-8", errors="replace").strip()
+                if not txt:
+                    continue
+                try:
+                    parsed = json.loads(txt)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    continue
+
+        sandbox_mode = self._resolve_sandbox_mode(req)
+        prompt_text = req.prompt
+        if req.system_prompt and not req.external_session_id:
+            prompt_text = f"[System Instructions]\n{req.system_prompt}\n\n[User Request]\n{req.prompt}"
+
+        try:
+            # 1. JSON-RPC initialize 握手；若旧版 CLI 不支持 app-server 则无感回退至 codex exec
+            try:
+                await _send_rpc(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "clientInfo": {
+                                "name": "bee-bridge",
+                                "title": "bee-bridge",
+                                "version": __version__,
+                            },
+                            "capabilities": None,
+                        },
+                    }
+                )
+                init_resp = await _read_json_line(timeout_s=8.0)
+                if not init_resp or "error" in init_resp or init_resp.get("id") != 1:
+                    await _kill_group()
+                    await proc.wait()
+                    async for fb_ev in self._fallback.run_turn(req, cancel_event):
+                        yield fb_ev
+                    return
+                await _send_rpc({"jsonrpc": "2.0", "method": "initialized"})
+            except Exception:
+                await _kill_group()
+                await proc.wait()
+                async for fb_ev in self._fallback.run_turn(req, cancel_event):
+                    yield fb_ev
+                return
+
+            yield TurnStreamEvent(type="state", data={"state": "thinking"})
+
+            # 2. 启动 / 续接 / 分叉 Thread
+            if req.execution_mode == "shadow_fork":
+                if req.external_session_id:
+                    thread_method = "thread/fork"
+                    thread_params: dict = {
+                        "threadId": req.external_session_id,
+                        "ephemeral": True,
+                        "cwd": str(cwd),
+                        "approvalPolicy": "never",
+                        "sandbox": "read-only",
+                        "excludeTurns": True,
+                    }
+                else:
+                    thread_method = "thread/start"
+                    thread_params = {
+                        "ephemeral": True,
+                        "cwd": str(cwd),
+                        "approvalPolicy": "never",
+                        "sandbox": "read-only",
+                    }
+            elif req.external_session_id:
+                thread_method = "thread/resume"
+                thread_params = {
+                    "threadId": req.external_session_id,
+                    "cwd": str(cwd),
+                    "approvalPolicy": "never",
+                    "sandbox": sandbox_mode,
+                    "excludeTurns": True,
+                }
+            else:
+                thread_method = "thread/start"
+                thread_params = {
+                    "ephemeral": False,
+                    "cwd": str(cwd),
+                    "approvalPolicy": "never",
+                    "sandbox": sandbox_mode,
+                }
+            if req.model:
+                thread_params["model"] = req.model
+
+            await _send_rpc({"jsonrpc": "2.0", "id": 2, "method": thread_method, "params": thread_params})
+
+            thread_id: str | None = None
+            while thread_id is None:
+                if cancel_event.is_set():
+                    await _kill_group()
+                    yield TurnStreamEvent(type="error", content="Turn cancelled by user")
+                    return
+                msg = await _read_json_line(timeout_s=20.0)
+                if msg is None:
+                    await _kill_group()
+                    await proc.wait()
+                    async for fb_ev in self._fallback.run_turn(req, cancel_event):
+                        yield fb_ev
+                    return
+                if msg.get("id") == 2:
+                    if "error" in msg:
+                        await _kill_group()
+                        await proc.wait()
+                        async for fb_ev in self._fallback.run_turn(req, cancel_event):
+                            yield fb_ev
+                        return
+                    res = msg.get("result") or {}
+                    t_obj = res.get("thread") if isinstance(res, dict) else None
+                    thread_id = str((t_obj or {}).get("id") or res.get("threadId") or "")
+                    if not thread_id:
+                        await _kill_group()
+                        await proc.wait()
+                        async for fb_ev in self._fallback.run_turn(req, cancel_event):
+                            yield fb_ev
+                        return
+
+            yield TurnStreamEvent(type="session_ref", content=thread_id)
+
+            # 3. 发起 Turn 并实时消费逐 Token 增量事件
+            turn_params: dict = {
+                "threadId": thread_id,
+                "cwd": str(cwd),
+                "approvalPolicy": "never",
+                "input": [{"type": "text", "text": prompt_text, "text_elements": []}],
+            }
+            if req.model:
+                turn_params["model"] = req.model
+
+            await _send_rpc({"jsonrpc": "2.0", "id": 3, "method": "turn/start", "params": turn_params})
+
+            streamed_item_ids: set[str] = set()
+            streamed_thought_ids: set[str] = set()
+            emitted_tool_ids: set[str] = set()
+            latest_usage: dict[str, int] = {}
+
+            while True:
+                if cancel_event.is_set():
+                    await _send_rpc(
+                        {"jsonrpc": "2.0", "id": 99, "method": "turn/interrupt", "params": {"threadId": thread_id}}
+                    )
+                    await _kill_group()
+                    yield TurnStreamEvent(type="error", content="Turn cancelled by user")
+                    return
+
+                assert proc.stdout is not None
+                try:
+                    raw = await asyncio.wait_for(proc.stdout.readline(), timeout=1.0)
+                except TimeoutError:
+                    if proc.returncode is not None:
+                        break
+                    continue
+
+                if not raw:
+                    break
+                txt = raw.decode("utf-8", errors="replace").strip()
+                if not txt:
+                    continue
+                try:
+                    msg = json.loads(txt)
+                except json.JSONDecodeError:
+                    continue
+                if not isinstance(msg, dict):
+                    continue
+
+                # 自动响应审批请求，防止 stdio 挂起
+                if "id" in msg and "method" in msg:
+                    req_method = str(msg.get("method") or "")
+                    decision = "decline" if sandbox_mode == "read-only" else "accept"
+                    if "Approval" in req_method or "requestApproval" in req_method:
+                        await _send_rpc({"jsonrpc": "2.0", "id": msg["id"], "result": {"decision": decision}})
+                    else:
+                        await _send_rpc({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
+                    continue
+
+                if msg.get("id") == 3 and "error" in msg:
+                    err_obj = msg.get("error") or {}
+                    err_txt = err_obj.get("message") if isinstance(err_obj, dict) else str(err_obj)
+                    yield TurnStreamEvent(type="error", content=str(err_txt or "Codex turn failed"))
+                    return
+
+                method = str(msg.get("method") or "")
+                params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+
+                if method == "item/agentMessage/delta":
+                    delta = str(params.get("delta") or "")
+                    item_id = str(params.get("itemId") or "")
+                    if delta:
+                        if item_id:
+                            streamed_item_ids.add(item_id)
+                        yield TurnStreamEvent(type="text_delta", content=delta)
+
+                elif method in ("item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
+                    delta = str(params.get("delta") or "")
+                    item_id = str(params.get("itemId") or "")
+                    if delta:
+                        if item_id:
+                            streamed_thought_ids.add(item_id)
+                        yield TurnStreamEvent(type="thought_delta", content=delta)
+
+                elif method in ("item/started", "item/completed"):
+                    item = params.get("item") if isinstance(params.get("item"), dict) else {}
+                    i_type = str(item.get("type") or "")
+                    i_id = str(item.get("id") or "")
+                    if i_type in ("commandExecution", "mcpToolCall", "fileChange", "dynamicToolCall"):
+                        if not i_id or i_id not in emitted_tool_ids:
+                            if i_id:
+                                emitted_tool_ids.add(i_id)
+                            label = str(item.get("command") or item.get("tool") or i_type)
+                            yield TurnStreamEvent(type="tool_call", content=label, data=item)
+                    elif method == "item/completed" and i_type == "agentMessage":
+                        full_txt = str(item.get("text") or "")
+                        if full_txt and i_id not in streamed_item_ids:
+                            streamed_item_ids.add(i_id)
+                            yield TurnStreamEvent(type="text_delta", content=full_txt)
+                    elif method == "item/completed" and i_type == "reasoning":
+                        if i_id not in streamed_thought_ids:
+                            summary_arr = item.get("summary") or []
+                            joined = "\n".join(str(s) for s in summary_arr if s).strip()
+                            if joined:
+                                streamed_thought_ids.add(i_id)
+                                yield TurnStreamEvent(type="thought_delta", content=joined)
+
+                elif method == "thread/tokenUsage/updated":
+                    tu = params.get("tokenUsage") if isinstance(params.get("tokenUsage"), dict) else {}
+                    bucket = tu.get("last") if isinstance(tu.get("last"), dict) else (tu.get("total") or {})
+                    if isinstance(bucket, dict):
+                        latest_usage = {
+                            "prompt_tokens": int(bucket.get("inputTokens") or 0),
+                            "completion_tokens": int(bucket.get("outputTokens") or 0),
+                            "cached_tokens": int(bucket.get("cachedInputTokens") or 0),
+                        }
+
+                elif method == "turn/completed":
+                    turn_obj = params.get("turn") if isinstance(params.get("turn"), dict) else {}
+                    t_status = str(turn_obj.get("status") or "")
+                    if t_status == "failed":
+                        t_err = turn_obj.get("error") or {}
+                        err_msg = t_err.get("message") if isinstance(t_err, dict) else str(t_err)
+                        yield TurnStreamEvent(type="error", content=str(err_msg or "Codex turn failed"))
+                        return
+                    if latest_usage:
+                        yield TurnStreamEvent(type="usage", data=latest_usage)
+                    yield TurnStreamEvent(type="done")
+                    return
+        finally:
+            await _kill_group()
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=3.0)
+            except Exception:
+                pass
+
+
 def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
-    cli_driver = CliStreamDriver(
+    fallback_cli_driver = CliStreamDriver(
         CliDriverSpec(
             driver_id="codex.cli",
             executable="codex",
@@ -201,6 +538,7 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         config,
     )
+    app_server_driver = CodexAppServerDriver(fallback_cli_driver, config)
     return ProviderProfile(
         provider_id="codex",
         display_name="Codex",
@@ -228,5 +566,5 @@ def build_codex_provider(config: BridgeConfig) -> ProviderProfile:
         ),
         cli_auth_cmd="codex",
         session_adapter=CodexJsonlSessionAdapter(),
-        drivers=[cli_driver],
+        drivers=[app_server_driver],
     )

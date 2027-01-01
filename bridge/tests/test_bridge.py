@@ -730,3 +730,77 @@ async def test_bee_work_task_cli_via_local_ipc(tmp_path):
         await srv.stop()
 
 
+async def test_codex_app_server_driver_streams_token_deltas_and_thoughts(tmp_path: Path, monkeypatch):
+    import asyncio
+    import stat
+
+    from bee_bridge.providers.codex import build_codex_provider
+
+    fake_bin = tmp_path / "fake_bin"
+    fake_bin.mkdir()
+    fake_codex = fake_bin / "codex"
+    fake_codex.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "if '--version' in sys.argv:\n"
+        "    print('codex 0.178.0')\n"
+        "    sys.exit(0)\n"
+        "for raw in sys.stdin:\n"
+        "    msg = json.loads(raw)\n"
+        "    mid = msg.get('id')\n"
+        "    method = msg.get('method')\n"
+        "    if method == 'initialize':\n"
+        "        print(json.dumps({'id': mid, 'result': {'userAgent': 'fake'}}), flush=True)\n"
+        "    elif method in ('thread/start', 'thread/resume', 'thread/fork'):\n"
+        "        print(json.dumps({'id': mid, 'result': {'thread': {'id': 'thread-live-001'}}}), flush=True)\n"
+        "    elif method == 'turn/start':\n"
+        "        print(json.dumps({'id': mid, 'result': {}}), flush=True)\n"
+        "        print(json.dumps({'method': 'item/reasoning/summaryTextDelta', 'params': {'itemId': 'r1', 'delta': 'Checking inquiry...'}}), flush=True)\n"
+        "        print(json.dumps({'method': 'item/started', 'params': {'item': {'id': 't1', 'type': 'commandExecution', 'command': 'ls -la'}}}), flush=True)\n"
+        "        print(json.dumps({'method': 'item/agentMessage/delta', 'params': {'itemId': 'm1', 'delta': '你好，'}}), flush=True)\n"
+        "        print(json.dumps({'method': 'item/agentMessage/delta', 'params': {'itemId': 'm1', 'delta': '随时待命。'}}), flush=True)\n"
+        "        print(json.dumps({'method': 'item/completed', 'params': {'item': {'id': 'm1', 'type': 'agentMessage', 'text': '你好，随时待命。'}}}), flush=True)\n"
+        "        print(json.dumps({'method': 'thread/tokenUsage/updated', 'params': {'tokenUsage': {'last': {'inputTokens': 1200, 'outputTokens': 18, 'cachedInputTokens': 900}}}}), flush=True)\n"
+        "        print(json.dumps({'method': 'turn/completed', 'params': {'turn': {'id': 'turn-1', 'status': 'completed'}}}), flush=True)\n"
+        "        sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    fake_codex.chmod(fake_codex.stat().st_mode | stat.S_IEXEC)
+
+    # Use bridge virtualenv python in fake script shebang so it never hits system /usr/bin/python3 stub
+    fake_codex.write_text(
+        fake_codex.read_text(encoding="utf-8").replace(
+            "#!/usr/bin/env python3",
+            f"#!{Path(__file__).resolve().parents[1] / '.venv' / 'bin' / 'python'}",
+        ),
+        encoding="utf-8",
+    )
+
+    monkeypatch.setenv("PATH", f"{fake_bin}:/usr/bin:/bin")
+    cfg = BridgeConfig(allowed_roots=[str(tmp_path)], extra_paths=[str(fake_bin)])
+    prov = build_codex_provider(cfg)
+    drv = prov.drivers[0]
+
+    req = TurnRequest(
+        turn_id="t-stream-1",
+        agent_profile_id="ag-1",
+        provider_id="codex",
+        driver_id="codex.cli",
+        model="",
+        working_dir=str(tmp_path),
+        prompt="你们好呀",
+    )
+    events = [ev async for ev in drv.run_turn(req, asyncio.Event())]
+    types = [e.type for e in events]
+    assert "session_ref" in types
+    assert "thought_delta" in types
+    assert "tool_call" in types
+    text_deltas = [e.content for e in events if e.type == "text_delta"]
+    # Must emit the 2 streaming deltas without duplicating on item/completed!
+    assert text_deltas == ["你好，", "随时待命。"]
+    usage_ev = next(e for e in events if e.type == "usage")
+    assert usage_ev.data["cached_tokens"] == 900
+    assert events[-1].type == "done"
+
+
+

@@ -496,6 +496,18 @@ class Orchestrator:
             )
 
     @staticmethod
+    def _serialize_round_participants(targets: list[AgentProfile]) -> list[dict[str, Any]]:
+        return [
+            {
+                "agent_id": t.id,
+                "slug": t.slug,
+                "display_name": t.display_name,
+                "provider_id": t.provider_id,
+            }
+            for t in targets
+        ]
+
+    @staticmethod
     def _find_explicitly_excluded_agent_ids(
         agents: list[AgentProfile],
         human_content: str,
@@ -874,10 +886,9 @@ class Orchestrator:
         await db.refresh(msg)
 
         msg_meta = dict(msg.meta or {})
-        if routing_mode == "roundtable":
-            msg_meta["round_id"] = msg.id
-            msg.meta = msg_meta
-            await db.commit()
+        msg_meta["round_id"] = msg.id
+        msg.meta = msg_meta
+        await db.commit()
 
         await event_bus.publish(
             "message.created",
@@ -909,28 +920,40 @@ class Orchestrator:
                 seated = [a for a in agents if a.id in bb_ids]
                 targets = seated[:1] if seated else agents[:1]
 
-            for target in targets:
-                if target.slug.lower() in visited:
-                    continue
+            active_direct_targets = [t for t in targets if t.slug.lower() not in visited]
+            if not active_direct_targets:
+                return msg
+
+            await event_bus.publish(
+                "roundtable.status",
+                {
+                    "round_id": msg.id,
+                    "phase": "active",
+                    "mode": "trunk",
+                    "count": len(active_direct_targets),
+                    "participants": self._serialize_round_participants(active_direct_targets),
+                },
+                workspace_id=workspace.id,
+            )
+
+            for target in active_direct_targets:
                 path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
                 await event_bus.publish(
                     "corridor.pulse",
                     {"kind": "trunk_dispatch", "from_slug": "blackboard", "to_slug": target.slug, "path": path_coords},
                     workspace_id=workspace.id,
                 )
-                asyncio.create_task(
-                    self._run_agent_turn(
-                        workspace_id=workspace.id,
-                        agent_id=target.id,
-                        prompt=content,
-                        causation_id=msg.id,
-                        collaboration_depth=collaboration_depth,
-                        visited_slugs=visited | {target.slug.lower()},
-                        allow_pass=False,
-                        execution_mode="trunk",
-                        turn_source="direct",
-                    )
+
+            asyncio.create_task(
+                self._execute_direct_round(
+                    workspace_id=workspace.id,
+                    msg_id=msg.id,
+                    prompt=content,
+                    collaboration_depth=collaboration_depth,
+                    visited=visited,
+                    targets=active_direct_targets,
                 )
+            )
             return msg
 
         # Roundtable / Multi-Party Mode: Blackboard-seated workers + any explicitly @mentioned non-excluded stations
@@ -1005,27 +1028,40 @@ class Orchestrator:
             )
             prepared_turns.append((target, roundtable_prompt))
 
+        round_participants = self._serialize_round_participants([t for t, _ in prepared_turns])
+
         if not allow_pass:
-            for target, roundtable_prompt in prepared_turns:
-                asyncio.create_task(
-                    self._run_agent_turn(
-                        workspace_id=workspace.id,
-                        agent_id=target.id,
-                        prompt=roundtable_prompt,
-                        causation_id=msg.id,
-                        collaboration_depth=collaboration_depth,
-                        visited_slugs=visited | {target.slug.lower()},
-                        allow_pass=False,
-                        execution_mode="trunk",
-                        turn_source="roundtable",
-                        round_id=msg.id,
-                    )
+            await event_bus.publish(
+                "roundtable.status",
+                {
+                    "round_id": msg.id,
+                    "phase": "active",
+                    "mode": "roundtable",
+                    "count": len(prepared_turns),
+                    "participants": round_participants,
+                },
+                workspace_id=workspace.id,
+            )
+            asyncio.create_task(
+                self._execute_prepared_no_pass_round(
+                    workspace_id=workspace.id,
+                    msg_id=msg.id,
+                    collaboration_depth=collaboration_depth,
+                    visited=visited,
+                    prepared_turns=prepared_turns,
                 )
+            )
             return msg
 
         await event_bus.publish(
             "roundtable.status",
-            {"round_id": msg.id, "phase": "evaluating", "count": len(prepared_turns)},
+            {
+                "round_id": msg.id,
+                "phase": "evaluating",
+                "mode": "roundtable",
+                "count": len(prepared_turns),
+                "participants": round_participants,
+            },
             workspace_id=workspace.id,
         )
         asyncio.create_task(
@@ -1040,6 +1076,73 @@ class Orchestrator:
             )
         )
         return msg
+
+    async def _execute_direct_round(
+        self,
+        *,
+        workspace_id: str,
+        msg_id: str,
+        prompt: str,
+        collaboration_depth: int,
+        visited: set[str],
+        targets: list[AgentProfile],
+    ) -> None:
+        try:
+            coros = [
+                self._run_agent_turn(
+                    workspace_id=workspace_id,
+                    agent_id=target.id,
+                    prompt=prompt,
+                    causation_id=msg_id,
+                    collaboration_depth=collaboration_depth,
+                    visited_slugs=visited | {target.slug.lower()},
+                    allow_pass=False,
+                    execution_mode="trunk",
+                    turn_source="direct",
+                    round_id=msg_id,
+                )
+                for target in targets
+            ]
+            await asyncio.gather(*coros, return_exceptions=True)
+        finally:
+            await event_bus.publish(
+                "roundtable.status",
+                {"round_id": msg_id, "phase": "done"},
+                workspace_id=workspace_id,
+            )
+
+    async def _execute_prepared_no_pass_round(
+        self,
+        *,
+        workspace_id: str,
+        msg_id: str,
+        collaboration_depth: int,
+        visited: set[str],
+        prepared_turns: list[tuple[AgentProfile, str]],
+    ) -> None:
+        try:
+            coros = [
+                self._run_agent_turn(
+                    workspace_id=workspace_id,
+                    agent_id=target.id,
+                    prompt=roundtable_prompt,
+                    causation_id=msg_id,
+                    collaboration_depth=collaboration_depth,
+                    visited_slugs=visited | {target.slug.lower()},
+                    allow_pass=False,
+                    execution_mode="trunk",
+                    turn_source="roundtable",
+                    round_id=msg_id,
+                )
+                for target, roundtable_prompt in prepared_turns
+            ]
+            await asyncio.gather(*coros, return_exceptions=True)
+        finally:
+            await event_bus.publish(
+                "roundtable.status",
+                {"round_id": msg_id, "phase": "done"},
+                workspace_id=workspace_id,
+            )
 
     async def _execute_roundtable_round(
         self,
@@ -1159,6 +1262,8 @@ class Orchestrator:
                     "phase": "fallback",
                     "agent_id": fallback_seat.id,
                     "slug": fallback_seat.slug,
+                    "display_name": fallback_seat.display_name,
+                    "provider_id": fallback_seat.provider_id,
                 },
                 workspace_id=workspace_id,
             )
@@ -3251,6 +3356,7 @@ class Orchestrator:
                         "slug": agent.slug,
                         "state": "thinking",
                         "turn_id": turn_id,
+                        "round_id": round_id or "",
                         "execution_mode": execution_mode,
                         "allow_pass": allow_pass,
                     },
@@ -3351,18 +3457,19 @@ class Orchestrator:
                             )
                     elif ev_type == "thought_delta":
                         thoughts.append(ev_content)
-                        if not holding_for_pass_check:
-                            await event_bus.publish(
-                                "agent.stream",
-                                {
-                                    "agent_id": agent.id,
-                                    "turn_id": turn_id,
-                                    "kind": "thought",
-                                    "delta": ev_content,
-                                    "execution_mode": execution_mode,
-                                },
-                                workspace_id=workspace_id,
-                            )
+                        await event_bus.publish(
+                            "agent.stream",
+                            {
+                                "agent_id": agent.id,
+                                "turn_id": turn_id,
+                                "round_id": round_id or "",
+                                "kind": "thought",
+                                "delta": ev_content,
+                                "holding_pass_check": holding_for_pass_check,
+                                "execution_mode": execution_mode,
+                            },
+                            workspace_id=workspace_id,
+                        )
                     elif ev_type == "tool_call":
                         if holding_for_pass_check:
                             holding_for_pass_check = False
@@ -3374,6 +3481,7 @@ class Orchestrator:
                                     {
                                         "agent_id": agent.id,
                                         "turn_id": turn_id,
+                                        "round_id": round_id or "",
                                         "kind": "text",
                                         "delta": buffered,
                                         "execution_mode": execution_mode,
@@ -3390,6 +3498,7 @@ class Orchestrator:
                                     "agent_id": agent.id,
                                     "slug": agent.slug,
                                     "state": "tool_running",
+                                    "round_id": round_id or "",
                                     "execution_mode": execution_mode,
                                 },
                                 workspace_id=workspace_id,
@@ -3399,6 +3508,7 @@ class Orchestrator:
                             {
                                 "agent_id": agent.id,
                                 "turn_id": turn_id,
+                                "round_id": round_id or "",
                                 "kind": "tool_call",
                                 "name": ev_content,
                                 "data": ev_data,
@@ -3414,23 +3524,12 @@ class Orchestrator:
                             if not might_be_pass_prefix(candidate):
                                 holding_for_pass_check = False
                                 hold_buffer.clear()
-                                if thoughts:
-                                    await event_bus.publish(
-                                        "agent.stream",
-                                        {
-                                            "agent_id": agent.id,
-                                            "turn_id": turn_id,
-                                            "kind": "thought",
-                                            "delta": "".join(thoughts),
-                                            "execution_mode": execution_mode,
-                                        },
-                                        workspace_id=workspace_id,
-                                    )
                                 await event_bus.publish(
                                     "agent.stream",
                                     {
                                         "agent_id": agent.id,
                                         "turn_id": turn_id,
+                                        "round_id": round_id or "",
                                         "kind": "text",
                                         "delta": candidate,
                                         "execution_mode": execution_mode,
@@ -3443,6 +3542,7 @@ class Orchestrator:
                                 {
                                     "agent_id": agent.id,
                                     "turn_id": turn_id,
+                                    "round_id": round_id or "",
                                     "kind": "text",
                                     "delta": ev_content,
                                     "execution_mode": execution_mode,
@@ -3513,6 +3613,7 @@ class Orchestrator:
                             "state": "idle",
                             "passed": True,
                             "error": "",
+                            "round_id": round_id or "",
                             "execution_mode": execution_mode,
                         },
                         workspace_id=workspace_id,
@@ -3528,6 +3629,7 @@ class Orchestrator:
                         "slug": agent.slug,
                         "state": final_state,
                         "error": error_msg,
+                        "round_id": round_id or "",
                         "execution_mode": execution_mode,
                     },
                     workspace_id=workspace_id,

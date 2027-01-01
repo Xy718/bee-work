@@ -3,6 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useI18n } from 'vue-i18n'
 import {
+  AlertCircle,
   ArrowDown,
   ArrowLeft,
   ArrowLeftRight,
@@ -23,12 +24,15 @@ import {
   GitBranch,
   GripVertical,
   Hexagon,
+  Loader2,
   MessageSquare,
+  Minus,
   Monitor,
   Paperclip,
   Pencil,
   Play,
   Plus,
+  Radio,
   RefreshCw,
   RotateCcw,
   Route,
@@ -276,18 +280,30 @@ const attachmentInputRef = ref<HTMLInputElement | null>(null)
 const pendingAttachments = ref<PendingAttachment[]>([])
 const uploadingAttachment = ref(false)
 const composerError = ref('')
+interface StreamingBufferEntry {
+  text: string
+  targetText: string
+  thoughts: string
+  tools: Array<{ name: string; detail: string }>
+  executionMode?: string
+  streamDone?: boolean
+  pendingFinalMessage?: ChatMessage | null
+}
+
+type RoundParticipantStage = 'queued' | 'thinking' | 'replying' | 'replied' | 'passed' | 'error'
+
+interface RoundParticipantState {
+  agentId: string
+  slug: string
+  displayName: string
+  providerId: string
+  stage: RoundParticipantStage
+  thoughtPreview: string
+  toolPreview: string
+}
+
 const chatScrollRef = ref<HTMLElement | null>(null)
-const streamingBuffers = ref<
-  Record<
-    string,
-    {
-      text: string
-      thoughts: string
-      tools: Array<{ name: string; detail: string }>
-      executionMode?: string
-    }
-  >
->({})
+const streamingBuffers = ref<Record<string, StreamingBufferEntry>>({})
 const copiedResumeId = ref(false)
 const trunkQueueCounts = ref<Record<string, number>>({})
 const activeCorridorPulses = ref<Array<WorkspaceCorridorPulse & { expiresAt: number }>>([])
@@ -673,6 +689,43 @@ const roundtableStatus = ref<{
   count: 0,
   fallbackAgentId: '',
 })
+
+const activeRound = ref<{
+  roundId: string
+  phase: 'idle' | 'active' | 'fallback' | 'completed'
+  serverDone: boolean
+  optimistic: boolean
+  participants: RoundParticipantState[]
+}>({
+  roundId: '',
+  phase: 'idle',
+  serverDone: false,
+  optimistic: false,
+  participants: [],
+})
+
+let streamPacerTimer: ReturnType<typeof setTimeout> | null = null
+let roundCompleteTimer: ReturnType<typeof setTimeout> | null = null
+
+const roundCounts = computed(() => {
+  const counts = {
+    total: activeRound.value.participants.length,
+    queued: 0,
+    thinking: 0,
+    replying: 0,
+    replied: 0,
+    passed: 0,
+    error: 0,
+  }
+  for (const p of activeRound.value.participants) {
+    counts[p.stage] += 1
+  }
+  return counts
+})
+
+const showRoundProgressPanel = computed(
+  () => activeRound.value.phase !== 'idle' && activeRound.value.participants.length > 0,
+)
 
 const orderedWorkspaceAgents = computed<WorkspaceAgentItem[]>(() => {
   if (agents.value.length <= 1) return agents.value
@@ -1294,13 +1347,219 @@ const parentBrowsePath = computed(() => {
 let eventSource: EventSource | null = null
 const passTimers: Record<string, ReturnType<typeof setTimeout>> = {}
 
-function scrollChatToBottom() {
+function scrollChatToBottom(onlyIfNearBottom = false) {
   nextTick(() => {
     const el = chatScrollRef.value
-    if (el) {
-      el.scrollTop = el.scrollHeight
+    if (!el) return
+    if (onlyIfNearBottom) {
+      const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
+      if (distFromBottom > 160) return
     }
+    el.scrollTop = el.scrollHeight
   })
+}
+
+function summarizeThoughtPreview(raw: string): string {
+  const lines = raw
+    .split(/\r?\n/)
+    .map((ln) => ln.replace(/^[\s#*>-]+/, '').trim())
+    .filter(Boolean)
+  const latest = lines[lines.length - 1] || ''
+  return latest.length > 64 ? `${latest.slice(0, 64)}...` : latest
+}
+
+function ensureRoundParticipant(
+  agentId: string,
+  initialStage: RoundParticipantStage = 'thinking',
+): RoundParticipantState | null {
+  if (!agentId) return null
+  if (roundCompleteTimer && activeRound.value.phase === 'completed') {
+    clearTimeout(roundCompleteTimer)
+    roundCompleteTimer = null
+    activeRound.value = {
+      roundId: '',
+      phase: 'idle',
+      serverDone: false,
+      optimistic: false,
+      participants: [],
+    }
+  }
+  if (activeRound.value.phase === 'idle') {
+    activeRound.value.phase = 'active'
+    activeRound.value.serverDone = false
+    activeRound.value.optimistic = false
+  }
+  let found = activeRound.value.participants.find((p) => p.agentId === agentId)
+  if (!found) {
+    const ag = agents.value.find((a) => a.id === agentId)
+    found = {
+      agentId,
+      slug: ag?.slug || '',
+      displayName: ag?.display_name || ag?.slug || t('sessions.title'),
+      providerId: ag?.provider_id || '',
+      stage: initialStage,
+      thoughtPreview: '',
+      toolPreview: '',
+    }
+    activeRound.value.participants.push(found)
+  }
+  return found
+}
+
+function startActiveRoundFromParticipants(
+  roundId: string,
+  rawList: Array<{ agent_id?: string; id?: string; slug?: string; display_name?: string; provider_id?: string }>,
+  isOptimistic = false,
+) {
+  if (roundCompleteTimer) {
+    clearTimeout(roundCompleteTimer)
+    roundCompleteTimer = null
+  }
+  flushPendingStreamedMessages()
+
+  const prevById = new Map(activeRound.value.participants.map((p) => [p.agentId, p]))
+  const preserveExisting = Boolean(roundId && activeRound.value.roundId === roundId && !activeRound.value.optimistic)
+
+  const nextParticipants: RoundParticipantState[] = []
+  for (const item of rawList) {
+    const aid = String(item.agent_id || item.id || '')
+    if (!aid || nextParticipants.some((p) => p.agentId === aid)) continue
+    const ag = agents.value.find((a) => a.id === aid)
+    const prev = preserveExisting ? prevById.get(aid) : undefined
+    const queued = (trunkQueueCounts.value[aid] || 0) > 0
+    nextParticipants.push({
+      agentId: aid,
+      slug: String(item.slug || ag?.slug || ''),
+      displayName: String(item.display_name || ag?.display_name || item.slug || ag?.slug || t('sessions.title')),
+      providerId: String(item.provider_id || ag?.provider_id || ''),
+      stage: prev?.stage || (queued ? 'queued' : 'thinking'),
+      thoughtPreview: prev?.thoughtPreview || '',
+      toolPreview: prev?.toolPreview || '',
+    })
+  }
+
+  activeRound.value = {
+    roundId,
+    phase: nextParticipants.length > 0 ? 'active' : 'idle',
+    serverDone: false,
+    optimistic: isOptimistic,
+    participants: nextParticipants,
+  }
+}
+
+function maybeCompleteActiveRound() {
+  if (activeRound.value.phase === 'idle' || activeRound.value.phase === 'completed') return
+  if (Object.keys(streamingBuffers.value).length > 0) return
+
+  const list = activeRound.value.participants
+  if (list.length === 0) return
+
+  const allTerminal = list.every((p) => p.stage === 'replied' || p.stage === 'passed' || p.stage === 'error')
+  if (!allTerminal && !activeRound.value.serverDone) return
+
+  if (activeRound.value.serverDone && !allTerminal) {
+    for (const p of list) {
+      if (p.stage === 'thinking' || p.stage === 'queued') {
+        p.stage = 'passed'
+      } else if (p.stage === 'replying') {
+        p.stage = 'replied'
+      }
+    }
+  }
+
+  activeRound.value.phase = 'completed'
+  roundtableStatus.value = { phase: 'idle', count: 0, fallbackAgentId: '' }
+  if (roundCompleteTimer) clearTimeout(roundCompleteTimer)
+  roundCompleteTimer = setTimeout(() => {
+    if (activeRound.value.phase === 'completed' && Object.keys(streamingBuffers.value).length === 0) {
+      activeRound.value = {
+        roundId: '',
+        phase: 'idle',
+        serverDone: false,
+        optimistic: false,
+        participants: [],
+      }
+    }
+    roundCompleteTimer = null
+  }, 2200)
+}
+
+function recordAgentReplyPeerHighlights(item: ChatMessage) {
+  if (item.sender_type === 'agent' && item.sender_id && item.content) {
+    for (const peer of agents.value) {
+      if (peer.id === item.sender_id) continue
+      const hitSlug = peer.slug && item.content.toLowerCase().includes(`@${peer.slug.toLowerCase()}`)
+      const hitName = peer.display_name && item.content.includes(`@${peer.display_name}`)
+      if (hitSlug || hitName) {
+        recordPeerCommunication(item.sender_id, peer.id, 6500)
+      }
+    }
+  }
+}
+
+function finalizeStreamedMessage(agentId: string, item: ChatMessage) {
+  if (!messages.value.some((m) => m.id === item.id)) {
+    messages.value.push(item)
+  }
+  delete streamingBuffers.value[agentId]
+  const part = activeRound.value.participants.find((p) => p.agentId === agentId)
+  if (part) {
+    part.stage = 'replied'
+    part.toolPreview = ''
+  }
+  recordAgentReplyPeerHighlights(item)
+  maybeCompleteActiveRound()
+  scrollChatToBottom(true)
+}
+
+function flushPendingStreamedMessages() {
+  for (const [aid, buf] of Object.entries(streamingBuffers.value)) {
+    if (buf.pendingFinalMessage) {
+      finalizeStreamedMessage(aid, buf.pendingFinalMessage)
+    }
+  }
+}
+
+function runStreamPacerTick() {
+  streamPacerTimer = null
+  let hasActive = false
+  let advancedAny = false
+
+  for (const [aid, buf] of Object.entries(streamingBuffers.value)) {
+    const remaining = buf.targetText.length - buf.text.length
+    if (remaining > 0) {
+      const ratio = buf.streamDone ? 0.16 : 0.28
+      const minStep = buf.streamDone ? 3 : 2
+      let nextLen = Math.min(buf.targetText.length, buf.text.length + Math.max(minStep, Math.ceil(remaining * ratio)))
+      if (nextLen < buf.targetText.length) {
+        const code = buf.targetText.charCodeAt(nextLen - 1)
+        if (code >= 0xd800 && code <= 0xdbff) {
+          nextLen += 1
+        }
+      }
+      buf.text = buf.targetText.slice(0, nextLen)
+      advancedAny = true
+      if (buf.text.length < buf.targetText.length) {
+        hasActive = true
+      } else if (buf.pendingFinalMessage) {
+        finalizeStreamedMessage(aid, buf.pendingFinalMessage)
+      }
+    } else if (buf.pendingFinalMessage) {
+      finalizeStreamedMessage(aid, buf.pendingFinalMessage)
+    }
+  }
+
+  if (advancedAny) {
+    scrollChatToBottom(true)
+  }
+  if (hasActive) {
+    streamPacerTimer = setTimeout(runStreamPacerTick, 20)
+  }
+}
+
+function ensureStreamPacer() {
+  if (streamPacerTimer !== null) return
+  streamPacerTimer = setTimeout(runStreamPacerTick, 16)
 }
 
 function dirBasename(pathStr: string): string {
@@ -1536,25 +1795,64 @@ async function connectSse() {
   eventSource.addEventListener('message.created', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
     const item = parsed.data as ChatMessage
-    if (!messages.value.some((m) => m.id === item.id)) {
-      messages.value.push(item)
+    if (messages.value.some((m) => m.id === item.id)) {
+      return
     }
+
+    const isStreamableAgentReply =
+      item.sender_type === 'agent' &&
+      Boolean(item.sender_id) &&
+      item.meta?.card_type !== 'task_proposal' &&
+      item.meta?.source !== 'terminal_sync' &&
+      Boolean((item.content || '').trim())
+
+    if (isStreamableAgentReply && item.sender_id) {
+      const aid = item.sender_id
+      const part = ensureRoundParticipant(aid, 'replying')
+      if (part) {
+        part.stage = 'replying'
+      }
+      let buf = streamingBuffers.value[aid]
+      if (!buf) {
+        buf = {
+          text: '',
+          targetText: item.content,
+          thoughts: String(item.meta?.thoughts || ''),
+          tools: [],
+          executionMode: String(item.meta?.execution_mode || 'trunk'),
+          streamDone: true,
+          pendingFinalMessage: item,
+        }
+        streamingBuffers.value[aid] = buf
+      } else {
+        buf.targetText = item.content
+        buf.streamDone = true
+        buf.pendingFinalMessage = item
+      }
+      if (buf.text.length >= buf.targetText.length) {
+        finalizeStreamedMessage(aid, item)
+      } else {
+        ensureStreamPacer()
+        scrollChatToBottom(true)
+      }
+      return
+    }
+
+    if (item.sender_type === 'human' || item.sender_type === 'user') {
+      flushPendingStreamedMessages()
+    }
+    messages.value.push(item)
     if (item.sender_id && streamingBuffers.value[item.sender_id] && item.meta?.card_type !== 'task_proposal') {
       delete streamingBuffers.value[item.sender_id]
     }
-    if (item.sender_type === 'agent') {
-      roundtableStatus.value = { phase: 'idle', count: 0, fallbackAgentId: '' }
-    }
-    if (item.sender_type === 'agent' && item.sender_id && item.content) {
-      for (const peer of agents.value) {
-        if (peer.id === item.sender_id) continue
-        const hitSlug = peer.slug && item.content.toLowerCase().includes(`@${peer.slug.toLowerCase()}`)
-        const hitName = peer.display_name && item.content.includes(`@${peer.display_name}`)
-        if (hitSlug || hitName) {
-          recordPeerCommunication(item.sender_id, peer.id, 6500)
-        }
+    if (item.sender_type === 'system' && item.sender_id) {
+      const part = activeRound.value.participants.find((p) => p.agentId === item.sender_id)
+      if (part && part.stage !== 'replied') {
+        part.stage = 'error'
       }
+      maybeCompleteActiveRound()
     }
+    recordAgentReplyPeerHighlights(item)
     scrollChatToBottom()
   })
   eventSource.addEventListener('message.updated', (ev) => {
@@ -1575,7 +1873,16 @@ async function connectSse() {
     if (!target) return
 
     if (d.passed) {
-      delete streamingBuffers.value[d.agent_id]
+      const buf = streamingBuffers.value[d.agent_id]
+      if (!buf?.pendingFinalMessage) {
+        delete streamingBuffers.value[d.agent_id]
+      }
+      const part = activeRound.value.participants.find((p) => p.agentId === d.agent_id)
+      if (part && part.stage !== 'replied') {
+        part.stage = 'passed'
+        part.thoughtPreview = ''
+        part.toolPreview = ''
+      }
       target.runtime_state = 'passed'
       target.last_error = ''
       if (passTimers[target.id]) clearTimeout(passTimers[target.id])
@@ -1584,21 +1891,47 @@ async function connectSse() {
           target.runtime_state = 'idle'
         }
       }, 1800)
+      maybeCompleteActiveRound()
       return
     }
 
     target.runtime_state = d.state
     target.last_error = d.error || ''
-    if (d.state === 'thinking' && d.execution_mode === 'trunk' && !d.allow_pass && !streamingBuffers.value[d.agent_id]) {
-      streamingBuffers.value[d.agent_id] = {
-        text: '',
-        thoughts: '',
-        tools: [],
-        executionMode: 'trunk',
+    if (d.state === 'thinking') {
+      const part = ensureRoundParticipant(d.agent_id, 'thinking')
+      if (part && part.stage !== 'replying' && part.stage !== 'replied') {
+        part.stage = 'thinking'
       }
-      scrollChatToBottom()
-    } else if (d.state === 'idle' || d.state === 'error') {
-      delete streamingBuffers.value[d.agent_id]
+      if (d.execution_mode === 'trunk' && !d.allow_pass && !streamingBuffers.value[d.agent_id]) {
+        streamingBuffers.value[d.agent_id] = {
+          text: '',
+          targetText: '',
+          thoughts: '',
+          tools: [],
+          executionMode: 'trunk',
+        }
+      }
+      scrollChatToBottom(true)
+    } else if (d.state === 'tool_running') {
+      const part = ensureRoundParticipant(d.agent_id, 'replying')
+      if (part && part.stage !== 'replied') {
+        part.stage = 'replying'
+      }
+    } else if (d.state === 'error') {
+      const buf = streamingBuffers.value[d.agent_id]
+      if (!buf?.pendingFinalMessage) {
+        delete streamingBuffers.value[d.agent_id]
+      }
+      const part = activeRound.value.participants.find((p) => p.agentId === d.agent_id)
+      if (part && part.stage !== 'replied') {
+        part.stage = 'error'
+      }
+      maybeCompleteActiveRound()
+    } else if (d.state === 'idle') {
+      const buf = streamingBuffers.value[d.agent_id]
+      if (buf && !buf.pendingFinalMessage && buf.targetText.length === 0) {
+        delete streamingBuffers.value[d.agent_id]
+      }
       scheduleDelegationSweep()
       if (selectedAgent.value?.id === d.agent_id) {
         loadWorkerGitStatus(selectedAgent.value)
@@ -1625,9 +1958,38 @@ async function connectSse() {
   eventSource.addEventListener('agent.stream', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
     const d = parsed.data
+    if (d.kind === 'thought') {
+      const part = ensureRoundParticipant(d.agent_id, 'thinking')
+      const existingBuf = streamingBuffers.value[d.agent_id]
+      const nextThoughts = `${existingBuf?.thoughts || ''}${d.delta || ''}`
+      if (part) {
+        part.thoughtPreview = summarizeThoughtPreview(nextThoughts || String(d.delta || ''))
+      }
+      if (existingBuf) {
+        existingBuf.thoughts = nextThoughts
+        scrollChatToBottom(true)
+      } else if (!d.holding_pass_check) {
+        streamingBuffers.value[d.agent_id] = {
+          text: '',
+          targetText: '',
+          thoughts: String(d.delta || ''),
+          tools: [],
+          executionMode: d.execution_mode || 'trunk',
+        }
+        scrollChatToBottom(true)
+      }
+      return
+    }
+
+    const part = ensureRoundParticipant(d.agent_id, 'replying')
+    if (part && part.stage !== 'replied') {
+      part.stage = 'replying'
+    }
+
     if (!streamingBuffers.value[d.agent_id]) {
       streamingBuffers.value[d.agent_id] = {
         text: '',
+        targetText: '',
         thoughts: '',
         tools: [],
         executionMode: d.execution_mode || 'trunk',
@@ -1637,17 +1999,19 @@ async function connectSse() {
     }
     const buf = streamingBuffers.value[d.agent_id]
     if (d.kind === 'text') {
-      buf.text += d.delta || ''
-    } else if (d.kind === 'thought') {
-      buf.thoughts += d.delta || ''
+      buf.targetText += d.delta || ''
+      ensureStreamPacer()
     } else if (d.kind === 'tool_call') {
       const summary = summarizeToolCall(d)
+      if (part) {
+        part.toolPreview = summary.name
+      }
       const prev = buf.tools[buf.tools.length - 1]
       if (!prev || prev.name !== summary.name || prev.detail !== summary.detail) {
         buf.tools.push(summary)
       }
+      scrollChatToBottom(true)
     }
-    scrollChatToBottom()
   })
   eventSource.addEventListener('agent.queue', (ev) => {
     const parsed = JSON.parse((ev as MessageEvent).data)
@@ -1657,8 +2021,16 @@ async function connectSse() {
     const count = Number(d.queued_count || 0)
     if (count > 0) {
       next[d.agent_id] = count
+      const part = activeRound.value.participants.find((p) => p.agentId === d.agent_id)
+      if (part && part.stage === 'thinking') {
+        part.stage = 'queued'
+      }
     } else {
       delete next[d.agent_id]
+      const part = activeRound.value.participants.find((p) => p.agentId === d.agent_id)
+      if (part && part.stage === 'queued') {
+        part.stage = 'thinking'
+      }
     }
     trunkQueueCounts.value = next
   })
@@ -1693,12 +2065,24 @@ async function connectSse() {
     const parsed = JSON.parse((ev as MessageEvent).data)
     const d = parsed.data || {}
     const phase = String(d.phase || 'idle')
-    if (phase === 'evaluating') {
+    const rid = String(d.round_id || '')
+    if (phase === 'evaluating' || phase === 'active') {
       roundtableStatus.value = {
         phase: 'evaluating',
         count: Number(d.count || 0),
         fallbackAgentId: '',
       }
+      const rawParticipants = Array.isArray(d.participants) && d.participants.length > 0
+        ? d.participants
+        : seatedRoundtableAgents.value
+            .filter((a) => a.device_online !== false && a.runtime_state !== 'offline')
+            .map((a) => ({
+              agent_id: a.id,
+              slug: a.slug,
+              display_name: a.display_name,
+              provider_id: a.provider_id,
+            }))
+      startActiveRoundFromParticipants(rid, rawParticipants, false)
       scrollChatToBottom()
     } else if (phase === 'fallback') {
       const fbId = String(d.agent_id || '')
@@ -1707,15 +2091,29 @@ async function connectSse() {
         count: 1,
         fallbackAgentId: fbId,
       }
-      if (fbId && !streamingBuffers.value[fbId]) {
-        streamingBuffers.value[fbId] = {
-          text: '',
-          thoughts: '',
-          tools: [],
-          executionMode: 'trunk',
+      activeRound.value.phase = 'fallback'
+      if (fbId) {
+        const part = ensureRoundParticipant(fbId, 'replying')
+        if (part) {
+          part.stage = 'replying'
+        }
+        if (!streamingBuffers.value[fbId]) {
+          streamingBuffers.value[fbId] = {
+            text: '',
+            targetText: '',
+            thoughts: '',
+            tools: [],
+            executionMode: 'trunk',
+          }
         }
       }
-      scrollChatToBottom()
+      scrollChatToBottom(true)
+    } else if (phase === 'done') {
+      roundtableStatus.value = { phase: 'idle', count: 0, fallbackAgentId: '' }
+      if (!rid || !activeRound.value.roundId || activeRound.value.roundId === rid) {
+        activeRound.value.serverDone = true
+        maybeCompleteActiveRound()
+      }
     } else {
       roundtableStatus.value = { phase: 'idle', count: 0, fallbackAgentId: '' }
     }
@@ -2386,9 +2784,29 @@ async function sendMessage() {
       : `${t('workspace.attachedFilePrompt')}\n${attLines}`
   }
 
+  const targetedSnapshot = [...composerTargetedAgents.value]
   const sentAttachments = [...pendingAttachments.value]
   chatInput.value = ''
   pendingAttachments.value = []
+  syncComposerTextareaHeight()
+
+  const optimisticTargets =
+    targetedSnapshot.length > 0
+      ? targetedSnapshot
+      : seatedRoundtableAgents.value.filter((a) => a.device_online !== false && a.runtime_state !== 'offline')
+  if (optimisticTargets.length > 0) {
+    startActiveRoundFromParticipants(
+      '',
+      optimisticTargets.map((a) => ({
+        agent_id: a.id,
+        slug: a.slug,
+        display_name: a.display_name,
+        provider_id: a.provider_id,
+      })),
+      true,
+    )
+    scrollChatToBottom()
+  }
 
   try {
     await api.post(`/workspaces/${workspaceId.value}/chat`, { content: finalContent })
@@ -2396,8 +2814,18 @@ async function sendMessage() {
       if (a.previewUrl) URL.revokeObjectURL(a.previewUrl)
     }
   } catch (err: unknown) {
+    if (activeRound.value.optimistic) {
+      activeRound.value = {
+        roundId: '',
+        phase: 'idle',
+        serverDone: false,
+        optimistic: false,
+        participants: [],
+      }
+    }
     if (!chatInput.value) {
       chatInput.value = rawInput
+      syncComposerTextareaHeight()
     }
     if (pendingAttachments.value.length === 0 && sentAttachments.length > 0) {
       pendingAttachments.value = sentAttachments
@@ -2714,6 +3142,8 @@ onUnmounted(() => {
   if (spawnHighlightTimer) clearTimeout(spawnHighlightTimer)
   if (delegationSweepTimer) clearTimeout(delegationSweepTimer)
   if (corridorPulseSweepTimer) clearTimeout(corridorPulseSweepTimer)
+  if (streamPacerTimer) clearTimeout(streamPacerTimer)
+  if (roundCompleteTimer) clearTimeout(roundCompleteTimer)
   for (const a of pendingAttachments.value) {
     if (a.previewUrl) URL.revokeObjectURL(a.previewUrl)
   }
@@ -4074,29 +4504,210 @@ onUnmounted(() => {
             </div>
           </template>
 
+          <!-- Live Multi-Agent Turn Progress Tracker (Thinking / Replying / Replied / Skipped) -->
+          <div
+            v-if="showRoundProgressPanel"
+            class="rounded-lg border overflow-hidden text-xs transition-colors"
+            :class="
+              activeRound.phase === 'completed'
+                ? roundCounts.error > 0 && roundCounts.replied === 0
+                  ? 'border-red-500/30 bg-zinc-900/45'
+                  : 'border-emerald-500/25 bg-zinc-900/40'
+                : 'border-zinc-800/95 bg-zinc-900/65'
+            "
+          >
+            <div class="px-3 py-2 border-b border-zinc-800/75 bg-zinc-950/65 flex items-center justify-between gap-2 flex-wrap">
+              <div class="inline-flex items-center gap-1.5 min-w-0">
+                <AlertCircle
+                  v-if="activeRound.phase === 'completed' && roundCounts.error > 0 && roundCounts.replied === 0"
+                  class="w-3.5 h-3.5 text-red-400 shrink-0"
+                />
+                <Check
+                  v-else-if="activeRound.phase === 'completed'"
+                  class="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                />
+                <Loader2
+                  v-else
+                  class="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0"
+                />
+                <span class="font-medium text-zinc-200">
+                  {{
+                    activeRound.phase === 'completed'
+                      ? t('workspace.roundCompleted')
+                      : t('workspace.roundLiveProgress')
+                  }}
+                </span>
+              </div>
+
+              <div class="flex items-center gap-1.5 flex-wrap">
+                <span
+                  v-if="roundCounts.queued > 0"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800 bg-zinc-900 text-[10.5px] text-zinc-400"
+                >
+                  <span>{{ t('workspace.roundStageQueued') }}</span>
+                  <span class="font-mono text-zinc-300 tabular-nums">{{ roundCounts.queued }}</span>
+                </span>
+
+                <span
+                  v-if="roundCounts.thinking > 0"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-500/30 bg-amber-500/10 text-[10.5px] text-amber-200"
+                >
+                  <span>{{ t('workspace.roundStageThinking') }}</span>
+                  <span class="font-mono text-amber-300 font-semibold tabular-nums">{{ roundCounts.thinking }}</span>
+                </span>
+
+                <span
+                  v-if="roundCounts.replying > 0"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-amber-400/50 bg-amber-500/18 text-[10.5px] text-amber-100"
+                >
+                  <span>{{ t('workspace.roundStageReplying') }}</span>
+                  <span class="font-mono text-amber-200 font-semibold tabular-nums">{{ roundCounts.replying }}</span>
+                </span>
+
+                <span
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10.5px]"
+                  :class="
+                    roundCounts.replied > 0
+                      ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                      : 'border-zinc-800 bg-zinc-900 text-zinc-400'
+                  "
+                >
+                  <span>{{ t('workspace.roundStageReplied') }}</span>
+                  <span class="font-mono font-semibold tabular-nums">{{ roundCounts.replied }}</span>
+                </span>
+
+                <span
+                  v-if="roundCounts.passed > 0"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-zinc-800/90 bg-zinc-950/80 text-[10.5px] text-zinc-500"
+                >
+                  <span>{{ t('workspace.roundStagePassed') }}</span>
+                  <span class="font-mono tabular-nums">{{ roundCounts.passed }}</span>
+                </span>
+
+                <span
+                  v-if="roundCounts.error > 0"
+                  class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-red-500/35 bg-red-500/10 text-[10.5px] text-red-300"
+                >
+                  <span>{{ t('workspace.roundStageError') }}</span>
+                  <span class="font-mono font-semibold tabular-nums">{{ roundCounts.error }}</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="px-2.5 py-2 flex flex-wrap gap-1.5">
+              <div
+                v-for="p in activeRound.participants"
+                :key="p.agentId"
+                class="inline-flex items-center gap-1.5 px-2 py-1 rounded-md border text-[11px] max-w-full transition-colors"
+                :class="
+                  p.stage === 'replying'
+                    ? 'border-amber-500/50 bg-amber-500/12 text-amber-100'
+                    : p.stage === 'thinking'
+                      ? 'border-amber-500/25 bg-amber-500/5 text-zinc-200'
+                      : p.stage === 'replied'
+                        ? 'border-emerald-500/30 bg-emerald-500/8 text-zinc-200'
+                        : p.stage === 'error'
+                          ? 'border-red-500/35 bg-red-500/10 text-red-200'
+                          : 'border-zinc-800/80 bg-zinc-950/65 text-zinc-500'
+                "
+              >
+                <Radio
+                  v-if="p.stage === 'replying'"
+                  class="w-3 h-3 text-amber-400 animate-pulse shrink-0"
+                />
+                <Loader2
+                  v-else-if="p.stage === 'thinking'"
+                  class="w-3 h-3 text-amber-400/85 animate-spin shrink-0"
+                />
+                <Clock
+                  v-else-if="p.stage === 'queued'"
+                  class="w-3 h-3 text-zinc-500 shrink-0"
+                />
+                <Check
+                  v-else-if="p.stage === 'replied'"
+                  class="w-3 h-3 text-emerald-400 shrink-0"
+                />
+                <AlertCircle
+                  v-else-if="p.stage === 'error'"
+                  class="w-3 h-3 text-red-400 shrink-0"
+                />
+                <Minus
+                  v-else
+                  class="w-3 h-3 text-zinc-600 shrink-0"
+                />
+
+                <span class="font-medium truncate max-w-36">{{ p.displayName }}</span>
+
+                <span
+                  v-if="p.stage === 'replying'"
+                  class="text-[10px] font-mono text-amber-300 truncate max-w-28"
+                >
+                  {{ p.toolPreview || t('workspace.roundStageReplying') }}
+                </span>
+                <span
+                  v-else-if="p.stage === 'thinking'"
+                  class="text-[10px] text-amber-300/75 truncate max-w-36"
+                >
+                  {{ p.thoughtPreview || t('workspace.roundStageThinking') }}
+                </span>
+                <span v-else-if="p.stage === 'queued'" class="text-[10px] text-zinc-500">
+                  {{ t('workspace.roundStageQueued') }}
+                </span>
+                <span v-else-if="p.stage === 'replied'" class="text-[10px] text-emerald-400/90">
+                  {{ t('workspace.roundStageReplied') }}
+                </span>
+                <span v-else-if="p.stage === 'error'" class="text-[10px] text-red-300">
+                  {{ t('workspace.roundStageError') }}
+                </span>
+                <span v-else class="text-[10px] text-zinc-500">
+                  {{ t('workspace.roundStagePassed') }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Active Streaming Reply Bubbles -->
           <div
             v-for="(buf, aid) in streamingBuffers"
             :key="aid"
-            class="rounded-md border border-amber-500/40 p-3 text-sm space-y-2 bg-amber-500/5"
+            class="rounded-md border border-amber-500/35 p-3 text-sm space-y-2 bg-zinc-900/75"
           >
-            <div class="text-xs text-amber-400 font-medium flex items-center justify-between gap-1.5">
+            <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
               <div class="flex items-center gap-1.5 min-w-0">
                 <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-                <span class="truncate">
+                <span class="font-medium text-zinc-100 truncate">
                   {{
                     agents.find((a) => a.id === aid)?.display_name ||
                     agents.find((a) => a.id === aid)?.slug ||
                     t('sessions.title')
                   }}
                 </span>
+                <span
+                  v-if="buf.executionMode === 'shadow_fork'"
+                  class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 shrink-0"
+                >
+                  {{ t('workspace.badgeCorridorConsult') }}
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-300 shrink-0"
+                >
+                  {{ buf.text ? t('workspace.streamingReplyBadge') : t('workspace.roundStageThinking') }}
+                </span>
               </div>
+
               <span
-                v-if="buf.executionMode === 'shadow_fork'"
-                class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-emerald-500/30 text-emerald-300 shrink-0"
+                v-if="agents.find((a) => a.id === aid)?.provider_id"
+                class="inline-flex items-center gap-1.5 font-mono text-[11px] shrink-0"
               >
-                {{ t('workspace.badgeCorridorConsult') }}
+                <ProviderGlyph
+                  :provider-id="agents.find((a) => a.id === aid)?.provider_id || ''"
+                  class="w-3.5 h-3.5 shrink-0"
+                />
+                {{ agents.find((a) => a.id === aid)?.provider_id }}
               </span>
             </div>
+
             <div v-if="buf.tools?.length" class="flex flex-wrap gap-1">
               <span
                 v-for="(tc, tIdx) in buf.tools"
@@ -4108,33 +4719,23 @@ onUnmounted(() => {
                 <span v-if="tc.detail" class="text-zinc-400 truncate">{{ tc.detail }}</span>
               </span>
             </div>
+
             <div
               v-if="!buf.text && !buf.thoughts && !buf.tools?.length"
-              class="text-xs text-zinc-400 animate-pulse"
+              class="text-xs text-zinc-400 animate-pulse flex items-center gap-1.5"
             >
-              {{ t('workspace.stateThinking') }}...
+              <span>{{ t('workspace.stateThinking') }}</span>
+              <span class="inline-block w-1.5 h-3.5 rounded-[1px] bg-amber-400/80 animate-pulse" />
             </div>
-            <div v-if="buf.thoughts" class="whitespace-pre-wrap text-xs text-zinc-400 font-mono">
+
+            <div
+              v-if="buf.thoughts && !buf.text"
+              class="whitespace-pre-wrap text-xs text-zinc-400 font-mono bg-zinc-950/70 rounded p-2 border border-zinc-800/70 max-h-28 overflow-y-auto"
+            >
               {{ buf.thoughts }}
             </div>
-            <ChatMarkdown v-if="buf.text" :content="buf.text" />
-          </div>
 
-          <!--圆桌阶段 1 并发自筛评估微提示（有吐字流或整轮结束即自动消失）-->
-          <div
-            v-if="roundtableStatus.phase === 'evaluating' && Object.keys(streamingBuffers).length === 0"
-            class="rounded-md border border-zinc-800/90 bg-zinc-900/50 px-3 py-2 text-xs text-zinc-400 flex items-center justify-between gap-2"
-          >
-            <span class="inline-flex items-center gap-2">
-              <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-              <span>{{ t('workspace.roundtableEvaluating') }}</span>
-            </span>
-            <span
-              v-if="roundtableStatus.count > 0"
-              class="px-1.5 py-0.5 rounded-[3px] border border-zinc-800 bg-zinc-950 font-mono text-[10px] text-amber-300 tabular-nums"
-            >
-              {{ roundtableStatus.count }}
-            </span>
+            <ChatMarkdown v-if="buf.text" :content="buf.text" :streaming="true" />
           </div>
         </div>
 

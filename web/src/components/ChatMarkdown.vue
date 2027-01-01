@@ -7,6 +7,7 @@ import { parseMarkdownSegments } from '@/lib/markdown'
 const props = defineProps<{
   content: string
   interactiveCheckboxes?: boolean
+  streaming?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -68,6 +69,7 @@ function diffLineClass(line: string): string {
       <div
         v-if="seg.kind === 'html'"
         class="bee-prose space-y-1.5"
+        :class="{ 'bee-prose-streaming': streaming && idx === segments.length - 1 }"
         @click="onProseClick"
         v-html="seg.html"
       />
@@ -106,7 +108,7 @@ function diffLineClass(line: string): string {
         <pre
           v-else
           class="p-2.5 overflow-x-auto font-mono text-[11.5px] leading-5 text-zinc-200 whitespace-pre"
-        ><code>{{ seg.code }}</code></pre>
+        ><code>{{ seg.code }}<span v-if="streaming && idx === segments.length - 1" class="bee-stream-caret" /></code></pre>
       </div>
     </template>
   </div>
@@ -203,5 +205,28 @@ function diffLineClass(line: string): string {
 }
 .bee-prose :deep(tr:nth-child(even) td) {
   background-color: rgba(24, 24, 27, 0.45);
+}
+@keyframes beeCaretBlink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.2;
+  }
+}
+.bee-stream-caret,
+.bee-prose-streaming :deep(> :not(ul):not(ol):last-child::after),
+.bee-prose-streaming :deep(> ul:last-child > li:last-child::after),
+.bee-prose-streaming :deep(> ol:last-child > li:last-child::after) {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 13px;
+  margin-left: 2px;
+  border-radius: 1px;
+  background-color: #fbbf24;
+  vertical-align: -2px;
+  animation: beeCaretBlink 1s ease-in-out infinite;
 }
 </style>
