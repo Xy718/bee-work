@@ -4339,16 +4339,13 @@ onUnmounted(() => {
                         class="w-3.5 h-3.5 shrink-0"
                       />
                       <span class="truncate font-medium">
-                        {{ composerTargetedAgents[0].display_name || composerTargetedAgents[0].slug }}
+                        @{{ composerTargetedAgents[0].display_name || composerTargetedAgents[0].slug }}
                       </span>
                       <span
                         v-if="composerTargetedAgents.length > 1"
                         class="px-1 py-0.5 rounded bg-amber-500/20 font-mono text-[10px] leading-none text-amber-300 tabular-nums shrink-0"
                       >
                         +{{ composerTargetedAgents.length - 1 }}
-                      </span>
-                      <span class="px-1 py-0.5 rounded bg-amber-500/15 border border-amber-500/30 text-[10px] leading-none text-amber-300 shrink-0">
-                        {{ t('workspace.modeTrunkShort') }}
                       </span>
                     </template>
                     <template v-else>
