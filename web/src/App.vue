@@ -266,7 +266,7 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <main class="flex-1 flex flex-col">
+    <main class="flex-1 flex flex-col min-h-0">
       <div
         v-if="!auth.initialized && auth.loading"
         class="flex-1 flex flex-col items-center justify-center gap-3 bg-[#0a0a0b] text-zinc-400"

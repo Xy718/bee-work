@@ -291,7 +291,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="h-[calc(100vh-3rem)] w-full bg-[#0a0a0b] text-zinc-100 flex overflow-hidden relative">
+  <div class="flex-none h-[calc(100dvh-3rem)] w-full bg-[#0a0a0b] text-zinc-100 flex overflow-hidden relative">
     <!-- Left Vertical Elevator Spine -->
     <aside
       class="w-60 shrink-0 border-r border-zinc-800/80 bg-zinc-950/95 flex flex-col z-20"

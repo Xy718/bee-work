@@ -2722,7 +2722,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex-1 flex flex-col h-[calc(100vh-3rem)] overflow-hidden bg-[#0a0a0b]">
+  <div class="flex-none w-full h-[calc(100dvh-3rem)] flex flex-col overflow-hidden bg-[#0a0a0b]">
     <!-- Top Workspace Bar -->
     <div class="h-11 border-b border-zinc-800/80 px-3.5 flex items-center justify-between bg-zinc-950 shrink-0">
       <div class="flex items-center gap-2">
@@ -3059,7 +3059,7 @@ onUnmounted(() => {
       <!-- WORKER-BOUND FILE & GIT DIFF INSPECTOR COLUMN -->
       <aside
         v-if="fileDrawerOpen && selectedAgent"
-        class="w-72 lg:w-80 xl:w-[370px] shrink-0 border-l border-zinc-800 bg-zinc-950 flex flex-col min-h-0 text-xs"
+        class="w-72 lg:w-80 xl:w-[370px] h-full shrink-0 border-l border-zinc-800 bg-zinc-950 flex flex-col min-h-0 overflow-hidden text-xs"
       >
         <!-- Bound Worker & Device Header -->
         <div class="px-3 py-2.5 border-b border-zinc-800/90 bg-zinc-950 space-y-2 shrink-0">
@@ -3425,7 +3425,7 @@ onUnmounted(() => {
 
       <!-- RIGHT DEDICATED GROUP CHAT PANEL -->
       <section
-        class="w-80 md:w-[360px] lg:w-[420px] xl:w-[480px] shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 bg-zinc-950/85 relative"
+        class="w-80 md:w-[360px] lg:w-[420px] xl:w-[480px] h-full shrink-0 border-l border-zinc-800/80 flex flex-col min-h-0 overflow-hidden bg-zinc-950/85 relative"
       >
         <div class="h-10 px-3.5 border-b border-zinc-800/80 flex items-center justify-between shrink-0 bg-zinc-950 relative">
           <div class="flex items-center gap-2">
@@ -3772,7 +3772,7 @@ onUnmounted(() => {
         </div>
 
         <!-- Unified Room Chat Stream -->
-        <div ref="chatScrollRef" class="flex-1 overflow-y-auto p-3.5 space-y-2.5">
+        <div ref="chatScrollRef" class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-3.5 space-y-2.5">
           <div
             v-if="messages.length === 0 && Object.keys(streamingBuffers).length === 0"
             class="h-full flex items-center justify-center p-4"
