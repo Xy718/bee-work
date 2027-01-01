@@ -1072,7 +1072,7 @@ async def test_phase1_roster_context_and_other_colleagues_self_intro_rule(
     ).json()
 
     captured_prompts: dict[str, str] = {}
-    phase = {"step": "greeting"}
+    phase = {"step": "greeting_all"}
 
     async def _fake_send(did: str, payload: dict[str, Any]) -> bool:
         if payload.get("type") != "turn.start":
@@ -1082,16 +1082,33 @@ async def test_phase1_roster_context_and_other_colleagues_self_intro_rule(
         prm = str(payload.get("prompt") or "")
         captured_prompts[aid] = prm
 
-        if phase["step"] == "greeting":
-            text = "你好，我是外贸业务主管。" if "Fallback responder rule:" in prm else "[PASS]"
-        else:
-            # Verify prompt context gives each worker exact YOU vs Colleague attribution
+        if phase["step"] == "greeting_all":
+            # Default behavior under negative-only filter: room-wide '你们好呀' is NOT irrelevant -> everyone replies!
+            assert "[When NOT to Reply — Negative-Only `[PASS]` Filter" in prm
+            assert "'你们好', '你们好呀'" in prm
+            text = f"你好呀，我是 {aid}。"
+        elif phase["step"] == "single_reply_lead":
+            text = "我刚盘点完询盘优先级。" if aid == lead["id"] else "[PASS]"
+        elif phase["step"] == "others_intro":
             if "YOU @trade-lead were the most recent worker who spoke" in prm:
                 text = "[PASS]"
             elif "exclude @trade-lead and INCLUDE you!" in prm:
                 text = f"我是 {aid}，负责本岗位工作。"
             else:
                 text = "[PASS]"
+        elif phase["step"] == "at_exclude_lead":
+            text = "[PASS]" if aid == lead["id"] else f"在的，我是 {aid}。"
+        elif phase["step"] == "third_person_at":
+            # "@trade-lead 你先拿 @costing-supply 算好的底价汇总一下" -> Rule #2: costing-supply passes, trade-lead answers!
+            assert "[When NOT to Reply — Negative-Only `[PASS]` Filter" in prm
+            text = "收到，我来汇总底价。" if aid == lead["id"] else "[PASS]"
+        elif phase["step"] == "plain_name_plus_at":
+            # "外贸业务主管，你先拿 @costing-supply 算好的底价汇总一下" -> lead answers, others pass!
+            text = "好的，马上整合。" if aid == lead["id"] else "[PASS]"
+        else:
+            # Pure 1-on-1 direct @mention -> raw trunk prompt without [PASS] filter
+            assert "[When NOT to Reply" not in prm
+            text = "FOB 深圳 $12.40。"
 
         async def _emit() -> None:
             await asyncio.sleep(0.02)
@@ -1117,11 +1134,22 @@ async def test_phase1_roster_context_and_other_colleagues_self_intro_rule(
 
     monkeypatch.setattr(bridge_hub, "send_json", _fake_send)
 
-    # Round 1: Greeting -> lead replies via fallback
-    await client.post(f"/api/v1/workspaces/{ws_id}/chat", json={"content": "你们好？"}, headers=headers)
-    await asyncio.sleep(0.22)
+    # Round 1: "你们好呀" -> all 3 seated workers reply in Phase 1 (zero fallback needed!)
+    await client.post(f"/api/v1/workspaces/{ws_id}/chat", json={"content": "你们好呀"}, headers=headers)
+    await asyncio.sleep(0.18)
+    msgs_r1 = [
+        m
+        for m in (await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers=headers)).json()["items"]
+        if m["sender_type"] == "agent"
+    ]
+    assert {m["sender_id"] for m in msgs_r1} == {lead["id"], costing["id"], docs["id"]}
 
-    # Round 2: "除了你呢？这个办公室的其他人都介绍一下自己" -> lead passes, both colleagues reply for themselves!
+    # Round 2: Specialist lead speaks alone so lead becomes the most recent speaker
+    phase["step"] = "single_reply_lead"
+    await client.post(f"/api/v1/workspaces/{ws_id}/chat", json={"content": "汇报下询盘优先级"}, headers=headers)
+    await asyncio.sleep(0.18)
+
+    # Round 3: "除了你呢？这个办公室的其他人都介绍一下自己" -> lead passes, both colleagues reply for themselves!
     captured_prompts.clear()
     phase["step"] = "others_intro"
     await client.post(
@@ -1129,17 +1157,63 @@ async def test_phase1_roster_context_and_other_colleagues_self_intro_rule(
         json={"content": "除了你呢？这个办公室的其他人都介绍一下自己"},
         headers=headers,
     )
-    await asyncio.sleep(0.22)
+    await asyncio.sleep(0.18)
 
     assert "[Blackboard Workspace Roster (Reply Order)]" in captured_prompts[costing["id"]]
     assert "1. @trade-lead (外贸业务主管)" in captured_prompts[costing["id"]]
     assert "2. @costing-supply (核价与供应链) [Costing] <-- YOU" in captured_prompts[costing["id"]]
 
-    msgs = (await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers=headers)).json()["items"]
-    round2_replies = [m for m in msgs if m["sender_type"] == "agent"][1:]
-    replied_ids = {m["sender_id"] for m in round2_replies}
-    assert replied_ids == {costing["id"], docs["id"]}
-    assert lead["id"] not in replied_ids
+    msgs_r3 = [
+        m
+        for m in (await client.get(f"/api/v1/workspaces/{ws_id}/messages", headers=headers)).json()["items"]
+        if m["sender_type"] == "agent"
+    ][4:]
+    assert {m["sender_id"] for m in msgs_r3} == {costing["id"], docs["id"]}
+
+    # Round 4: Explicit @ exclusion ("除了 @trade-lead 其他人都在吗") -> routes to roundtable, NOT 1-worker trunk!
+    captured_prompts.clear()
+    phase["step"] = "at_exclude_lead"
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/chat",
+        json={"content": "除了 @trade-lead 其他人都在吗"},
+        headers=headers,
+    )
+    await asyncio.sleep(0.18)
+    assert set(captured_prompts.keys()) == {lead["id"], costing["id"], docs["id"]}
+
+    # Round 5: Rule #2 third-person @mention ("@trade-lead 你先拿 @costing-supply 算好的底价汇总一下")
+    # Only wakes the 2 @mentioned targets (docs is untouched!), and costing-supply can [PASS]!
+    captured_prompts.clear()
+    phase["step"] = "third_person_at"
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/chat",
+        json={"content": "@trade-lead 你先拿 @costing-supply 算好的底价汇总一下"},
+        headers=headers,
+    )
+    await asyncio.sleep(0.18)
+    assert set(captured_prompts.keys()) == {lead["id"], costing["id"]}
+
+    # Round 6: Plain display_name + third-person @mention ("外贸业务主管，你先拿 @costing-supply 算好的底价汇总一下")
+    captured_prompts.clear()
+    phase["step"] = "plain_name_plus_at"
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/chat",
+        json={"content": "外贸业务主管，你先拿 @costing-supply 算好的底价汇总一下"},
+        headers=headers,
+    )
+    await asyncio.sleep(0.18)
+    assert lead["id"] in captured_prompts and costing["id"] in captured_prompts
+
+    # Round 7: Pure 1-on-1 direct @mention ("@costing-supply 算一下 FOB 底价") -> ONLY wakes costing-supply directly!
+    captured_prompts.clear()
+    phase["step"] = "pure_direct_at"
+    await client.post(
+        f"/api/v1/workspaces/{ws_id}/chat",
+        json={"content": "@costing-supply 算一下 FOB 底价"},
+        headers=headers,
+    )
+    await asyncio.sleep(0.18)
+    assert set(captured_prompts.keys()) == {costing["id"]}
 
 
 

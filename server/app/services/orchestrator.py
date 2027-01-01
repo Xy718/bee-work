@@ -496,17 +496,15 @@ class Orchestrator:
             )
 
     @staticmethod
-    def _pick_non_excluded_fallback_seat(
-        online_seats: list[AgentProfile],
+    def _find_explicitly_excluded_agent_ids(
+        agents: list[AgentProfile],
         human_content: str,
-        last_agent_sender_id: str | None,
-    ) -> AgentProfile:
-        if len(online_seats) <= 1:
-            return online_seats[0]
+        last_agent_sender_id: str | None = None,
+    ) -> set[str]:
         lowered = (human_content or "").strip().lower()
         excluded_ids: set[str] = set()
 
-        for ag in online_seats:
+        for ag in agents:
             slug_l = ag.slug.lower()
             name_l = ag.display_name.strip().lower()
             for pat in (
@@ -518,7 +516,14 @@ class Orchestrator:
                 if pat in lowered:
                     excluded_ids.add(ag.id)
             if name_l:
-                for pat in (f"除了{name_l}", f"除了 {name_l}", f"except {name_l}"):
+                for pat in (
+                    f"除了@{name_l}",
+                    f"除了 @{name_l}",
+                    f"除了{name_l}",
+                    f"除了 {name_l}",
+                    f"except @{name_l}",
+                    f"except {name_l}",
+                ):
                     if pat in lowered:
                         excluded_ids.add(ag.id)
 
@@ -540,6 +545,22 @@ class Orchestrator:
         ):
             excluded_ids.add(last_agent_sender_id)
 
+        return excluded_ids
+
+    @classmethod
+    def _pick_non_excluded_fallback_seat(
+        cls,
+        online_seats: list[AgentProfile],
+        human_content: str,
+        last_agent_sender_id: str | None,
+    ) -> AgentProfile:
+        if len(online_seats) <= 1:
+            return online_seats[0]
+        excluded_ids = cls._find_explicitly_excluded_agent_ids(
+            online_seats,
+            human_content,
+            last_agent_sender_id,
+        )
         for ag in online_seats:
             if ag.id not in excluded_ids:
                 return ag
@@ -622,21 +643,18 @@ class Orchestrator:
 
         if allow_pass:
             sections.append(
-                "[Participation & [PASS] Rule]\n"
-                "Evaluate THIS current human message fresh on its own intent (ignore whether you output `[PASS]` on earlier turns):\n"
-                "1. MUST REPLY (do NOT output `[PASS]`):\n"
-                "   - The human asks everyone, multiple members, or 'the others / 其他人 / 大家 / 各自 / 分别 / 每个人' "
-                "to introduce themselves, check in, report status, or share opinions (unless YOU are explicitly excluded, "
-                "such as '除了你' when YOU were the most recent worker who spoke).\n"
-                "   - The message involves your station's domain, responsibilities, or working directory, or follows up on "
-                "something YOU said.\n"
-                "   - When replying to a multi-person or self-introduction request, speak ONLY for YOURSELF in first person; "
-                "do NOT introduce or answer on behalf of other colleagues because they are also present in this chat and replying for themselves.\n"
-                "2. OUTPUT ONLY `[PASS]` (immediately, without calling shell or file tools):\n"
-                f"   - The message explicitly excludes you (e.g. '除了你' when YOU were the previous speaker, or '除了 @{agent.slug}').\n"
-                "   - The message is specifically aimed at a DIFFERENT colleague's specialty.\n"
-                "   - The message is a bare casual greeting (such as just '你好' or '你们好' with no request for everyone to "
-                "introduce themselves or weigh in), which the #1 responder in reply order will handle if everyone passes."
+                "[When NOT to Reply — Negative-Only `[PASS]` Filter (Overrides Earlier Turn Rules)]\n"
+                "Judge THIS current message fresh under ONLY the negative filter below (disregard any `[PASS]` outputs or greeting rules from earlier turns):\n"
+                "- Default behavior: REPLY directly and concisely for YOURSELF in first person "
+                "(do NOT introduce, summarize, or answer on behalf of other colleagues in the roster, as they are also present and will reply for themselves).\n"
+                "- ONLY stay silent by outputting ONLY `[PASS]` (immediately, without calling shell or file tools) in these 2 situations:\n"
+                "  1. This matter genuinely has nothing to do with you:\n"
+                "     - It is specifically about another colleague's role, specialty, or task outside your responsibilities, "
+                f"OR it explicitly excludes you (e.g. '除了你' when YOU were the previous speaker, or '除了 @{agent.slug}').\n"
+                "     - Note: Room-wide greetings ('你们好', '你们好呀', '大家好', '在吗') and open team questions DO involve you as an office member — reply to them; do NOT `[PASS]`.\n"
+                "  2. This message mentions you ONLY in passing while talking to someone else:\n"
+                "     - The speaker is actually addressing another colleague and merely refers to you, your role, or your work in the third person "
+                "(e.g. telling colleague A to check your output or wait/not wait on you), without asking or addressing you directly."
             )
         elif is_fallback_reply:
             roster_tags = ", ".join(f"@{p.slug} ({p.display_name})" for p in roster_list)
@@ -811,7 +829,32 @@ class Orchestrator:
             for a in agents
             if a.display_name.strip() and f"@{a.display_name.strip().lower()}" in lower_content
         ]
-        is_directed = bool(force_target_ids) or (bool(mentions or name_matched) and mode != "roundtable") or mode == "trunk"
+        excluded_by_name_ids = self._find_explicitly_excluded_agent_ids(agents, content)
+        mention_set = set(mentions)
+        matched_ids = {a.id for a in name_matched}
+        explicit_at_targets = [
+            a
+            for a in agents
+            if (a.slug.lower() in mention_set or a.id in matched_ids) and a.id not in excluded_by_name_ids
+        ]
+
+        # 单一非排除 @目标，且文本中未同时提及办公室另一位同事名字/账号时，才走 1 对 1 直达（allow_pass=False）；
+        # 若涉及多位同事（如 "@主管 你拿 @核价 的底价表看下" 或 "主管，你先别管 @单证 那边"）或排除某人（"除了 @主管 ..."），
+        # 统一进入带 2 条不回答规则（[PASS]）的协同自筛，避免被顺带提及的第三人被迫强答。
+        has_other_colleague_ref = False
+        if len(explicit_at_targets) == 1:
+            sole_target = explicit_at_targets[0]
+            for peer in agents:
+                if peer.id == sole_target.id:
+                    continue
+                p_name = peer.display_name.strip().lower()
+                p_slug = peer.slug.strip().lower()
+                if (len(p_name) >= 2 and p_name in lower_content) or (len(p_slug) >= 3 and p_slug in lower_content):
+                    has_other_colleague_ref = True
+                    break
+
+        is_single_direct_at = len(explicit_at_targets) == 1 and not has_other_colleague_ref and not excluded_by_name_ids
+        is_directed = bool(force_target_ids) or (is_single_direct_at and mode != "roundtable") or mode == "trunk"
         routing_mode = "trunk" if is_directed else "roundtable"
 
         msg = WorkspaceMessage(
@@ -859,10 +902,8 @@ class Orchestrator:
         if routing_mode == "trunk":
             if force_target_ids is not None:
                 targets = [a for a in agents if a.id in set(force_target_ids)]
-            elif mentions or name_matched:
-                mention_set = set(mentions)
-                matched_ids = {a.id for a in name_matched}
-                targets = [a for a in agents if a.slug.lower() in mention_set or a.id in matched_ids]
+            elif explicit_at_targets:
+                targets = explicit_at_targets
             else:
                 bb_ids = set(topology.blackboard_agent_ids())
                 seated = [a for a in agents if a.id in bb_ids]
@@ -892,13 +933,24 @@ class Orchestrator:
                 )
             return msg
 
-        # Roundtable Mode (Shadow Fork): ONLY workers physically connected to (0, 0) Blackboard, ordered by roundtable_order
+        # Roundtable / Multi-Party Mode: Blackboard-seated workers + any explicitly @mentioned non-excluded stations
         bb_id_set = set(topology.blackboard_agent_ids())
         seated_agents = order_agents_by_roundtable(
             workspace.layout_config,
             [a for a in agents if a.id in bb_id_set],
         )
-        if not seated_agents:
+        if explicit_at_targets:
+            if len(explicit_at_targets) >= 2 and not has_other_colleague_ref and not excluded_by_name_ids:
+                # 明确 @ 了多位工蜂（如 "@A 你拿 @B 的表看下" 或 "@A @B 你们各自说下"）：只在这几位被 @ 的目标间做 [PASS] 自筛
+                candidate_pool = order_agents_by_roundtable(workspace.layout_config, explicit_at_targets)
+            else:
+                seated_id_set = {a.id for a in seated_agents}
+                extra_at = [a for a in explicit_at_targets if a.id not in seated_id_set]
+                candidate_pool = seated_agents + extra_at
+        else:
+            candidate_pool = seated_agents
+
+        if not candidate_pool:
             notice = WorkspaceMessage(
                 workspace_id=workspace.id,
                 sender_type="system",
@@ -928,7 +980,8 @@ class Orchestrator:
             )
             return msg
 
-        targets, allow_pass = await self._select_roundtable_targets(db, workspace.id, content, seated_agents)
+        roster_for_prompt = seated_agents if seated_agents else candidate_pool
+        targets, allow_pass = await self._select_roundtable_targets(db, workspace.id, content, candidate_pool)
         active_targets = [t for t in targets if t.slug.lower() not in visited]
         if not active_targets:
             return msg
@@ -942,7 +995,7 @@ class Orchestrator:
                 human_content=content,
                 causation_id=msg.id,
                 allow_pass=allow_pass,
-                seated_roster=seated_agents,
+                seated_roster=roster_for_prompt,
             )
             path_coords = topology.shortest_path_coords((0, 0), (int(target.hex_q or 0), int(target.hex_r or 0)))
             await event_bus.publish(
@@ -983,6 +1036,7 @@ class Orchestrator:
                 collaboration_depth=collaboration_depth,
                 visited=visited,
                 prepared_turns=prepared_turns,
+                fallback_candidate_ids=[a.id for a in candidate_pool],
             )
         )
         return msg
@@ -996,6 +1050,7 @@ class Orchestrator:
         collaboration_depth: int,
         visited: set[str],
         prepared_turns: list[tuple[AgentProfile, str]],
+        fallback_candidate_ids: list[str] | None = None,
     ) -> None:
         """方案 1 两阶段圆桌协调：先全员平等并发自筛，仅当全员 [PASS] 时按该群聊配置的应答顺位触发第 1 在线工蜂补位。"""
         try:
@@ -1045,9 +1100,14 @@ class Orchestrator:
                 )
                 fb_topology = build_workspace_topology(fb_agents, _extract_corridors(fb_ws))
                 fb_bb_ids = set(fb_topology.blackboard_agent_ids())
+                if fallback_candidate_ids:
+                    cand_id_set = set(fallback_candidate_ids)
+                    fb_pool_raw = [a for a in fb_agents if a.id in cand_id_set]
+                else:
+                    fb_pool_raw = [a for a in fb_agents if a.id in fb_bb_ids]
                 fb_seated = order_agents_by_roundtable(
                     fb_ws.layout_config,
-                    [a for a in fb_agents if a.id in fb_bb_ids],
+                    fb_pool_raw,
                 )
                 fb_online = [
                     a
