@@ -3732,12 +3732,6 @@ onUnmounted(() => {
                   >
                     {{ t('workspace.badgeCorridorTicket') }}
                   </span>
-                  <span
-                    v-if="(m.meta?.usage?.cached_tokens || 0) > 0"
-                    class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/25 text-emerald-400 shrink-0"
-                  >
-                    {{ t('workspace.badgeCacheHit') }}
-                  </span>
                 </div>
                 <span
                   v-if="m.meta?.provider_id || m.meta?.model"

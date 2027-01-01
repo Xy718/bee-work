@@ -399,7 +399,6 @@ export default {
     badgeCommittedTrunk: 'Dispatched',
     badgeCorridorConsult: 'Corridor Query',
     badgeCorridorTicket: 'Corridor Handoff',
-    badgeCacheHit: 'Cache Hit',
     commitToTrunkBtn: 'Assign & Run',
     commitPanelTitle: 'Assign to Worker for Execution',
     commitSummaryPlaceholder: 'Agreed decisions or constraints (optional)',

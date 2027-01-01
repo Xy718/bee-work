@@ -399,7 +399,6 @@ export default {
     badgeCommittedTrunk: '派发执行',
     badgeCorridorConsult: '过道问询',
     badgeCorridorTicket: '过道转交',
-    badgeCacheHit: '缓存命中',
     commitToTrunkBtn: '派发执行',
     commitPanelTitle: '派发工蜂落地执行',
     commitSummaryPlaceholder: '已确认的结论或约束条件（可选）',
