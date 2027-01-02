@@ -9,6 +9,11 @@ if [ -f "web/scripts/check-i18n.mjs" ]; then
   node web/scripts/check-i18n.mjs
 fi
 
+# Enforce zero-shift skeleton loading contract, aria-busy/aria-hidden a11y, CSS cascade safety, and scroll-grid width locks
+if [ -f "web/scripts/check-skeletons.mjs" ]; then
+  node web/scripts/check-skeletons.mjs
+fi
+
 # Block accidental commit of local macOS user home paths (allow documented placeholders /Users/your-user and /Users/you)
 ADDED_LINES="$(git diff --cached -U0 | grep -E '^\+' | grep -vE '^\+\+\+' || true)"
 if [ -n "$ADDED_LINES" ]; then

@@ -52,5 +52,6 @@ jobs:
           cache-dependency-path: web/package-lock.json
       - run: npm ci
       - run: npm run lint:i18n
+      - run: npm run lint:skeletons
       - run: npm test
       - run: npm run build

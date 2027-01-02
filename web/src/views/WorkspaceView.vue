@@ -6046,7 +6046,7 @@ onUnmounted(() => {
               <div
                 v-if="loadingSessions"
                 aria-busy="true"
-                class="h-48 overflow-hidden border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+                class="h-48 overflow-y-auto [scrollbar-gutter:stable] border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
               >
                 <div v-for="ms in 4" :key="`msess-skel-${ms}`" class="h-[52px] px-2.5 py-2 flex flex-col justify-between">
                   <div class="flex items-center justify-between gap-2">
@@ -6071,7 +6071,7 @@ onUnmounted(() => {
               </div>
               <div
                 v-else
-                class="max-h-48 overflow-y-auto border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+                class="max-h-48 overflow-y-auto [scrollbar-gutter:stable] border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
               >
                 <button
                   v-for="item in filteredMountSessions"
@@ -6459,7 +6459,7 @@ onUnmounted(() => {
           <div
             v-if="loadingRebindSessions"
             aria-busy="true"
-            class="h-48 overflow-hidden border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+            class="h-48 overflow-y-auto [scrollbar-gutter:stable] border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
           >
             <div v-for="rs in 4" :key="`rebind-skel-${rs}`" class="h-[52px] px-2.5 py-2 flex flex-col justify-between">
               <div class="flex items-center justify-between gap-2">
@@ -6474,7 +6474,7 @@ onUnmounted(() => {
           </div>
           <div
             v-else-if="rebindSessions.length > 0"
-            class="max-h-48 overflow-y-auto border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
+            class="max-h-48 overflow-y-auto [scrollbar-gutter:stable] border border-zinc-800 rounded-md divide-y divide-zinc-800/70 bg-zinc-950/60"
           >
             <button
               v-for="item in rebindSessions"
