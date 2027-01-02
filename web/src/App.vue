@@ -429,11 +429,11 @@ onUnmounted(() => {
                   <div class="flex items-center justify-between gap-2">
                     <div class="flex items-center gap-1.5">
                       <Skeleton class="w-3.5 h-3.5 rounded-full shrink-0" />
-                      <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
+                      <Skeleton class="h-3.5" :class="cb % 2 === 1 ? 'w-24' : 'w-20'" />
                     </div>
                     <Skeleton class="h-3.5 w-32" />
                   </div>
-                  <Skeleton class="h-4" :class="cb === 1 ? 'w-11/12' : 'w-4/5'" />
+                  <Skeleton class="h-4" :class="cb % 2 === 1 ? 'w-11/12' : 'w-4/5'" />
                 </div>
                 <div
                   v-for="cb2 in 2"
@@ -454,21 +454,16 @@ onUnmounted(() => {
                 </div>
               </div>
               <div class="px-3 pb-3 pt-2 shrink-0 bg-zinc-950">
-                <div class="rounded-2xl border border-zinc-800/85 bg-zinc-900/50 p-1">
-                  <div class="h-8 px-2 py-1 flex items-center gap-1">
-                    <Skeleton class="h-6 w-[112px] rounded-md" />
-                    <Skeleton class="h-6 w-[76px] rounded-md" />
-                  </div>
-                  <div class="h-[82px] rounded-[13px] border border-zinc-800/95 bg-[#0b0b0e] px-3 pt-2.5 pb-2 flex flex-col justify-between">
-                    <Skeleton class="h-4 w-52" />
-                    <div class="flex items-center justify-between">
-                      <div class="flex items-center gap-1">
-                        <Skeleton class="w-7 h-7 rounded-lg" />
-                        <Skeleton class="w-7 h-7 rounded-lg" />
-                        <Skeleton class="h-7 w-[58px] rounded-lg" />
-                      </div>
-                      <Skeleton class="w-7 h-7 rounded-full" />
+                <div class="h-[82px] rounded-2xl border border-zinc-800/95 bg-[#0b0b0e] px-3 pt-2.5 pb-2 flex flex-col justify-between">
+                  <Skeleton class="h-4 w-52" />
+                  <div class="flex items-center justify-between">
+                    <div class="flex items-center gap-1">
+                      <Skeleton class="w-7 h-7 rounded-lg" />
+                      <Skeleton class="w-7 h-7 rounded-lg" />
+                      <Skeleton class="h-7 w-[79px] rounded-lg" />
+                      <Skeleton class="h-7 w-[83px] rounded-lg" />
                     </div>
+                    <Skeleton class="w-7 h-7 rounded-full" />
                   </div>
                 </div>
               </div>

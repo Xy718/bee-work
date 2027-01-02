@@ -278,7 +278,6 @@ const selectedAgentId = ref<string | null>(null)
 const chatInput = ref('')
 const composerDockRef = ref<HTMLElement | null>(null)
 const composerTextareaRef = ref<HTMLTextAreaElement | null>(null)
-const targetPickerOpen = ref(false)
 const composerPermMenuOpen = ref(false)
 const attachmentInputRef = ref<HTMLInputElement | null>(null)
 const pendingAttachments = ref<PendingAttachment[]>([])
@@ -779,9 +778,6 @@ const firstOnlineSeatedAgentId = computed<string>(() => {
   )
   return first?.id || ''
 })
-const isolatedFocusAgents = computed(() =>
-  orderedWorkspaceAgents.value.filter((a) => workspaceTopology.value.isolatedAgentIds.has(a.id)),
-)
 const selectedAgentInRoundtable = computed(() =>
   selectedAgent.value ? workspaceTopology.value.blackboardAgentIds.has(selectedAgent.value.id) : false,
 )
@@ -2542,7 +2538,6 @@ function closeAllComposerMenus() {
   mentionOpen.value = false
   skillMenuOpen.value = false
   skillMenuManual.value = false
-  targetPickerOpen.value = false
   composerPermMenuOpen.value = false
 }
 
@@ -2574,7 +2569,6 @@ function updateMentionAutocomplete() {
     mentionOpen.value = true
     skillMenuOpen.value = false
     skillMenuManual.value = false
-    targetPickerOpen.value = false
     composerPermMenuOpen.value = false
     if (mentionHighlightIdx.value >= mentionCandidates.value.length) {
       mentionHighlightIdx.value = 0
@@ -2593,7 +2587,6 @@ function updateMentionAutocomplete() {
     skillQuery.value = sQuery
     skillMenuManual.value = false
     skillMenuOpen.value = true
-    targetPickerOpen.value = false
     composerPermMenuOpen.value = false
     if (skillHighlightIdx.value >= skillCandidates.value.length) {
       skillHighlightIdx.value = 0
@@ -2668,7 +2661,6 @@ function toggleComposerSkillMenu() {
     return
   }
   mentionOpen.value = false
-  targetPickerOpen.value = false
   composerPermMenuOpen.value = false
   ensureWorkerSkillsLoaded(w.id)
   skillQuery.value = ''
@@ -2678,12 +2670,6 @@ function toggleComposerSkillMenu() {
   skillMenuManual.value = true
   skillMenuOpen.value = true
   nextTick(() => getComposerInputEl()?.focus())
-}
-
-function toggleTargetPicker() {
-  const next = !targetPickerOpen.value
-  closeAllComposerMenus()
-  targetPickerOpen.value = next
 }
 
 function toggleComposerPermMenu() {
@@ -2698,52 +2684,6 @@ async function selectComposerPermissionMode(mode: string) {
   composerPermMenuOpen.value = false
   await updateWorkerPermissionMode(target, mode)
   nextTick(() => getComposerInputEl()?.focus())
-}
-
-function escapeRegExpToken(raw: string): string {
-  return raw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
-
-function stripWorkerMentionsFromText(raw: string): string {
-  let out = raw
-  const tokens: string[] = []
-  for (const ag of agents.value) {
-    if (ag.display_name?.trim()) tokens.push(ag.display_name.trim())
-    if (ag.slug?.trim()) tokens.push(ag.slug.trim())
-  }
-  tokens.sort((a, b) => b.length - a.length)
-  for (const tok of tokens) {
-    const re = new RegExp(`(^|\\s)@${escapeRegExpToken(tok)}(?=\\s|$)`, 'gi')
-    out = out.replace(re, '$1')
-  }
-  return out.replace(/^[ \t]+/, '').replace(/[ \t]{2,}/g, ' ')
-}
-
-function selectComposerRoundtable() {
-  chatInput.value = stripWorkerMentionsFromText(chatInput.value).replace(/^\s+/, '')
-  targetPickerOpen.value = false
-  nextTick(() => getComposerInputEl()?.focus())
-}
-
-function selectComposerTargetWorker(agent: WorkspaceAgentItem) {
-  const isSoleActive =
-    composerTargetedAgents.value.length === 1 && composerTargetedAgents.value[0]?.id === agent.id
-  if (isSoleActive) {
-    selectComposerRoundtable()
-    return
-  }
-  const body = stripWorkerMentionsFromText(chatInput.value).replace(/^\s+/, '')
-  const label = agent.display_name || agent.slug
-  chatInput.value = body ? `@${label} ${body}` : `@${label} `
-  targetPickerOpen.value = false
-  ensureWorkerSkillsLoaded(agent.id)
-  nextTick(() => {
-    const el = getComposerInputEl()
-    if (el) {
-      el.focus()
-      el.setSelectionRange(chatInput.value.length, chatInput.value.length)
-    }
-  })
 }
 
 function triggerQuickMentionMenu() {
@@ -2835,7 +2775,7 @@ function onComposerKeydown(e: KeyboardEvent) {
     return
   }
 
-  if (e.key === 'Escape' && (targetPickerOpen.value || composerPermMenuOpen.value)) {
+  if (e.key === 'Escape' && composerPermMenuOpen.value) {
     e.preventDefault()
     closeAllComposerMenus()
     return
@@ -3548,11 +3488,11 @@ onUnmounted(() => {
               <div class="flex items-center justify-between gap-2">
                 <div class="flex items-center gap-1.5">
                   <Skeleton class="w-3.5 h-3.5 rounded-full shrink-0" />
-                  <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
+                  <Skeleton class="h-3.5" :class="cb % 2 === 1 ? 'w-24' : 'w-20'" />
                 </div>
                 <Skeleton class="h-3.5 w-32" />
               </div>
-              <Skeleton class="h-4" :class="cb === 1 ? 'w-11/12' : 'w-4/5'" />
+              <Skeleton class="h-4" :class="cb % 2 === 1 ? 'w-11/12' : 'w-4/5'" />
             </div>
             <div
               v-for="cb2 in 2"
@@ -4138,92 +4078,6 @@ onUnmounted(() => {
             </button>
           </div>
 
-          <!-- Floating Routing Target Selector Menu -->
-          <div
-            v-else-if="targetPickerOpen && orderedWorkspaceAgents.length > 0"
-            class="absolute left-3 right-3 bottom-full mb-1.5 z-30 rounded-xl border border-zinc-800 bg-zinc-950/98 backdrop-blur-md shadow-[0_18px_42px_rgba(0,0,0,0.85)] overflow-hidden text-xs"
-          >
-            <div class="px-3 py-1.5 border-b border-zinc-800/80 bg-zinc-900/80 flex items-center justify-between gap-2 text-[11px]">
-              <span class="text-zinc-300 font-medium">{{ t('workspace.targetMenuTitle') }}</span>
-              <button
-                type="button"
-                :aria-label="t('common.close')"
-                class="p-0.5 rounded text-zinc-500 hover:text-zinc-200 cursor-pointer"
-                @click="targetPickerOpen = false"
-              >
-                <X class="w-3 h-3" />
-              </button>
-            </div>
-
-            <div class="p-1 space-y-0.5 max-h-60 overflow-y-auto">
-              <button
-                type="button"
-                class="w-full text-left px-2.5 py-2 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-2"
-                :class="
-                  composerTargetedAgents.length === 0
-                    ? 'bg-amber-500/12 text-amber-100'
-                    : 'text-zinc-200 hover:bg-zinc-900'
-                "
-                @click="selectComposerRoundtable"
-              >
-                <div class="min-w-0 space-y-0.5">
-                  <div class="flex items-center gap-1.5">
-                    <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span class="font-medium">{{ t('workspace.modeRoundtableShort') }}</span>
-                    <span class="px-1.5 py-0.5 rounded bg-zinc-800/90 font-mono text-[10px] leading-none text-zinc-300 tabular-nums">
-                      {{ t('workspace.seatedCountShort', { count: seatedRoundtableAgents.length }) }}
-                    </span>
-                  </div>
-                  <div class="text-[11px] text-zinc-500 truncate pl-5">
-                    {{ t('workspace.modeRoundtableDesc') }}
-                  </div>
-                </div>
-                <Check v-if="composerTargetedAgents.length === 0" class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-              </button>
-
-              <div class="h-px bg-zinc-800/70 my-1" />
-
-              <button
-                v-for="ag in orderedWorkspaceAgents"
-                :key="ag.id"
-                type="button"
-                class="w-full text-left px-2.5 py-1.5 rounded-lg transition-colors cursor-pointer flex items-center justify-between gap-2"
-                :class="
-                  composerTargetedAgents.some((ta) => ta.id === ag.id)
-                    ? 'bg-amber-500/12 text-amber-100'
-                    : 'text-zinc-300 hover:bg-zinc-900'
-                "
-                @click="selectComposerTargetWorker(ag)"
-              >
-                <span class="inline-flex items-center gap-2 min-w-0">
-                  <span
-                    class="w-1.5 h-1.5 rounded-full shrink-0"
-                    :class="
-                      ag.device_online !== false && ag.runtime_state !== 'offline'
-                        ? 'bg-emerald-400'
-                        : 'bg-zinc-600'
-                    "
-                  />
-                  <ProviderGlyph :provider-id="ag.provider_id" class="w-3.5 h-3.5 shrink-0" />
-                  <span class="font-medium truncate">{{ ag.display_name || ag.slug }}</span>
-                  <span
-                    v-if="!workspaceTopology.blackboardAgentIds.has(ag.id)"
-                    class="px-1.5 py-0.5 rounded bg-zinc-900 border border-zinc-800 text-[10px] leading-none text-zinc-500 shrink-0"
-                  >
-                    {{ t('workspace.isolatedFocus') }}
-                  </span>
-                </span>
-                <span class="inline-flex items-center gap-1.5 shrink-0">
-                  <span class="text-[10px] font-mono text-zinc-500">@{{ ag.slug }}</span>
-                  <Check
-                    v-if="composerTargetedAgents.some((ta) => ta.id === ag.id)"
-                    class="w-3.5 h-3.5 text-amber-400"
-                  />
-                </span>
-              </button>
-            </div>
-          </div>
-
           <!-- Floating @Worker Skill Autocomplete & Picker Menu -->
           <div
             v-else-if="skillMenuOpen && composerSkillWorker"
@@ -4373,101 +4227,11 @@ onUnmounted(() => {
           />
 
           <TooltipProvider :delay-duration="220">
-            <!-- Outer Two-Tier Composer Shell -->
-            <div class="rounded-2xl border border-zinc-800/85 bg-zinc-900/50 p-1">
-              <!-- Slim Top Context Bar (Target Channel + Quick Objective) -->
-              <div
-                v-if="loadingWorkspace && orderedWorkspaceAgents.length === 0"
-                aria-busy="true"
-                class="px-2 py-1 flex items-center justify-between gap-1.5 text-xs"
-              >
-                <div class="flex items-center gap-1 min-w-0">
-                  <span class="h-6 px-2 rounded-md inline-flex items-center gap-1.5 text-zinc-300">
-                    <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                    <span class="truncate">{{ t('workspace.modeRoundtableShort') }}</span>
-                    <Skeleton class="h-4 w-4 rounded" />
-                    <ChevronDown class="w-3 h-3 text-zinc-500 shrink-0" />
-                  </span>
-                  <span class="h-6 px-2 rounded-md inline-flex items-center gap-1 text-zinc-400 shrink-0">
-                    <Target class="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
-                    <span>{{ t('workspace.objectiveSkillName') }}</span>
-                  </span>
-                </div>
-              </div>
-              <div
-                v-else-if="orderedWorkspaceAgents.length > 0"
-                class="px-2 py-1 flex items-center justify-between gap-1.5 text-xs"
-              >
-                <div class="flex items-center gap-1 min-w-0">
-                  <button
-                    type="button"
-                    class="h-6 px-2 rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer max-w-[220px]"
-                    :class="
-                      targetPickerOpen
-                        ? 'bg-zinc-800 text-zinc-100'
-                        : composerTargetedAgents.length > 0
-                          ? 'bg-amber-500/10 text-amber-200 hover:bg-amber-500/18'
-                          : 'text-zinc-300 hover:text-zinc-100 hover:bg-zinc-800/75'
-                    "
-                    @click="toggleTargetPicker"
-                  >
-                    <template v-if="composerTargetedAgents.length > 0 && composerTargetedAgents[0]">
-                      <ProviderGlyph
-                        :provider-id="composerTargetedAgents[0].provider_id"
-                        class="w-3.5 h-3.5 shrink-0"
-                      />
-                      <span class="truncate font-medium">
-                        @{{ composerTargetedAgents[0].display_name || composerTargetedAgents[0].slug }}
-                      </span>
-                      <span
-                        v-if="composerTargetedAgents.length > 1"
-                        class="px-1 py-0.5 rounded bg-amber-500/20 font-mono text-[10px] leading-none text-amber-300 tabular-nums shrink-0"
-                      >
-                        +{{ composerTargetedAgents.length - 1 }}
-                      </span>
-                    </template>
-                    <template v-else>
-                      <Hexagon class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span class="truncate">{{ t('workspace.modeRoundtableShort') }}</span>
-                      <span class="px-1.5 py-0.5 rounded bg-zinc-800/90 font-mono text-[10px] leading-none text-zinc-400 tabular-nums shrink-0">
-                        {{ seatedRoundtableAgents.length }}
-                      </span>
-                    </template>
-                    <ChevronDown class="w-3 h-3 text-zinc-500 shrink-0" />
-                  </button>
-
-                  <button
-                    v-if="composerSkillWorker"
-                    type="button"
-                    class="h-6 px-2 rounded-md inline-flex items-center gap-1 transition-colors cursor-pointer shrink-0"
-                    :class="
-                      hasObjectiveSkillInDraft
-                        ? 'bg-amber-500/15 text-amber-200 font-medium'
-                        : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/75'
-                    "
-                    @click="quickInsertObjectiveSkill"
-                  >
-                    <Target class="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
-                    <span>{{ t('workspace.objectiveSkillName') }}</span>
-                  </button>
-                </div>
-
-                <div
-                  v-if="composerTargetedAgents.length === 0 && isolatedFocusAgents.length > 0"
-                  class="inline-flex items-center gap-1 text-[11px] text-zinc-500 shrink-0 px-1 select-none"
-                >
-                  <span>{{ t('workspace.isolatedFocus') }}</span>
-                  <span class="px-1 py-0.5 rounded bg-zinc-800/80 font-mono text-[10px] leading-none text-zinc-400 tabular-nums">
-                    {{ isolatedFocusAgents.length }}
-                  </span>
-                </div>
-              </div>
-
-              <!-- Inner Elevated Input Surface -->
-              <form
-                class="rounded-[13px] border border-zinc-800/95 bg-[#0b0b0e] focus-within:border-amber-500/45 focus-within:bg-[#0d0d11] transition-colors shadow-[0_2px_10px_rgba(0,0,0,0.35)]"
-                @submit.prevent="sendMessage"
-              >
+            <!-- Single-Surface Modern Chat Composer -->
+            <form
+              class="rounded-2xl border border-zinc-800/95 bg-[#0b0b0e] focus-within:border-amber-500/45 focus-within:bg-[#0d0d11] transition-colors shadow-[0_2px_10px_rgba(0,0,0,0.35)]"
+              @submit.prevent="sendMessage"
+            >
                 <!-- Pending Attachment Chips -->
                 <div
                   v-if="pendingAttachments.length > 0 || uploadingAttachment"
@@ -4562,12 +4326,12 @@ onUnmounted(() => {
 
                     <Skeleton
                       v-if="loadingWorkspace && !composerSkillWorker"
-                      class="h-7 w-[58px] rounded-lg"
+                      class="h-7 w-[79px] rounded-lg shrink-0"
                     />
                     <button
                       v-else-if="composerSkillWorker"
                       type="button"
-                      class="h-7 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs transition-colors cursor-pointer min-w-0"
+                      class="h-7 px-2 rounded-lg inline-flex items-center gap-1.5 text-xs transition-colors cursor-pointer shrink-0"
                       :class="
                         skillMenuOpen
                           ? 'bg-amber-500/15 text-amber-200'
@@ -4576,8 +4340,24 @@ onUnmounted(() => {
                       @click="toggleComposerSkillMenu"
                     >
                       <BookOpen class="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                      <span class="truncate">{{ t('workspace.skillsShort') }}</span>
+                      <span>{{ t('workspace.skillsShort') }}</span>
                       <ChevronDown class="w-3 h-3 text-zinc-500 shrink-0" />
+                    </button>
+
+                    <button
+                      v-if="loadingWorkspace || composerSkillWorker"
+                      type="button"
+                      :disabled="loadingWorkspace && !composerSkillWorker"
+                      class="h-7 px-2 rounded-lg inline-flex items-center gap-1 text-xs transition-colors cursor-pointer shrink-0 disabled:opacity-50 disabled:cursor-default"
+                      :class="
+                        hasObjectiveSkillInDraft
+                          ? 'bg-amber-500/15 text-amber-200 font-medium'
+                          : 'text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/80'
+                      "
+                      @click="quickInsertObjectiveSkill"
+                    >
+                      <Target class="w-3.5 h-3.5 text-amber-400/90 shrink-0" />
+                      <span>{{ t('workspace.objectiveSkillName') }}</span>
                     </button>
                   </div>
 
@@ -4639,7 +4419,6 @@ onUnmounted(() => {
                   </div>
                 </div>
               </form>
-            </div>
           </TooltipProvider>
         </div>
       </section>
