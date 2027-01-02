@@ -8,7 +8,6 @@ import { useThreeScene } from '@/composables/useThreeScene'
 import { useOrbitControls } from '@/composables/useOrbitControls'
 import { useHexRaycaster } from '@/composables/useHexRaycaster'
 import { axialToWorld, HEX_SIZE } from '@/composables/useHexLayout'
-import { shortSessionId } from '@/lib/utils'
 
 export interface WorkspaceAgentItem {
   id: string
@@ -69,6 +68,33 @@ const emit = defineEmits<{
 }>()
 
 const { t, locale } = useI18n()
+const glyphPreloader = new Text()
+
+function preloadStatusGlyphs() {
+  glyphPreloader.fontSize = 0.124
+  glyphPreloader.text = [
+    t('common.idle'),
+    t('common.offline'),
+    t('common.error'),
+    t('workspace.stateThinking'),
+    t('workspace.stateToolRunning'),
+    t('workspace.stateReplying'),
+    t('workspace.roundStagePassed'),
+    t('workspace.trunkQueuedShort', { count: 1 }),
+    '0123456789 ',
+  ].join(' ')
+  glyphPreloader.sync()
+}
+
+watch(
+  () => locale.value,
+  () => preloadStatusGlyphs(),
+  { immediate: true },
+)
+
+onUnmounted(() => {
+  glyphPreloader.dispose()
+})
 
 const AXIAL_DIRS: [number, number][] = [
   [1, 0],
@@ -357,24 +383,72 @@ function pruneUnusedLabels(usedKeys: Set<string>) {
   }
 }
 
-function resolveAgentStatus(agent: WorkspaceAgentItem): { color: number; active: boolean } {
+function resolveAgentStatus(
+  agent: WorkspaceAgentItem,
+  queuedCount = 0,
+): { color: number; active: boolean; statusText: string; statusColor: number } {
   if (!agent.device_online || agent.runtime_state === 'offline') {
-    return { color: 0x52525b, active: false }
-  }
-  if (
-    agent.runtime_state === 'thinking' ||
-    agent.runtime_state === 'tool_running' ||
-    agent.runtime_state === 'replying'
-  ) {
-    return { color: 0xfbbf24, active: true }
-  }
-  if (agent.runtime_state === 'passed') {
-    return { color: 0xa1a1aa, active: false }
+    return {
+      color: 0x52525b,
+      active: false,
+      statusText: t('common.offline'),
+      statusColor: 0x71717a,
+    }
   }
   if (agent.runtime_state === 'error') {
-    return { color: 0xef4444, active: false }
+    return {
+      color: 0xef4444,
+      active: false,
+      statusText: t('common.error'),
+      statusColor: 0xf87171,
+    }
   }
-  return { color: 0x10b981, active: false }
+  if (agent.runtime_state === 'replying') {
+    return {
+      color: 0xfbbf24,
+      active: true,
+      statusText: t('workspace.stateReplying'),
+      statusColor: 0xfde68a,
+    }
+  }
+  if (agent.runtime_state === 'tool_running') {
+    return {
+      color: 0xfbbf24,
+      active: true,
+      statusText: t('workspace.stateToolRunning'),
+      statusColor: 0xfbbf24,
+    }
+  }
+  if (agent.runtime_state === 'thinking') {
+    return {
+      color: 0xfbbf24,
+      active: true,
+      statusText: t('workspace.stateThinking'),
+      statusColor: 0xfbbf24,
+    }
+  }
+  if (agent.runtime_state === 'passed') {
+    return {
+      color: 0xa1a1aa,
+      active: false,
+      statusText: t('workspace.roundStagePassed'),
+      statusColor: 0xa1a1aa,
+    }
+  }
+  if (queuedCount > 0) {
+    return {
+      color: 0xf59e0b,
+      active: false,
+      statusText: t('workspace.trunkQueuedShort', { count: queuedCount }),
+      statusColor: 0xfbbf24,
+    }
+  }
+  return {
+    color: 0x10b981,
+    active: false,
+    statusText: t('common.idle'),
+    statusColor: 0x34d399,
+  }
 }
 
 /**
@@ -896,7 +970,12 @@ function rebuildScene() {
     const isHovered = hoveredId.value === hexTag
     const inRoundtableZone = blackboardConnectedKeys.has(agKey)
     const queuedCount = props.queuedTrunkCounts?.[agent.id] || 0
-    const { color: statusColor, active } = resolveAgentStatus(agent)
+    const {
+      color: statusColor,
+      active,
+      statusText,
+      statusColor: statusLabelColor,
+    } = resolveAgentStatus(agent, queuedCount)
 
     const agentGroup = new THREE.Group()
     agentGroup.position.set(x, 0, z)
@@ -1002,17 +1081,24 @@ function rebuildScene() {
     })
 
     const baseLabel = agent.display_name || `@${agent.slug}`
-    const sidSuffix = agent.external_session_id ? ` #${shortSessionId(agent.external_session_id, 6)}` : ''
-    const queueSuffix = queuedCount > 0 ? ` [Q${queuedCount}]` : ''
-    const tagLabel = `${baseLabel}${sidSuffix}${queueSuffix}`
     agentGroup.add(
       acquireBillboardLabel(
         hexTag,
         usedLabelKeys,
-        tagLabel,
+        baseLabel,
         isSelected ? 0xfbbf24 : inRoundtableZone ? 0xf4f4f5 : 0xa1a1aa,
-        0.86,
-        0.165,
+        1.16,
+        0.158,
+      ),
+    )
+    agentGroup.add(
+      acquireBillboardLabel(
+        `${hexTag}:status:${statusText}`,
+        usedLabelKeys,
+        statusText,
+        statusLabelColor,
+        0.96,
+        0.124,
       ),
     )
     worldGroup.add(agentGroup)
