@@ -742,6 +742,21 @@ const showRoundProgressPanel = computed(
   () => activeRound.value.phase !== 'idle' && activeRound.value.participants.length > 0,
 )
 
+function resolveMessageProviderId(m: ChatMessage): string {
+  if (m.meta?.provider_id) return String(m.meta.provider_id)
+  if (m.sender_id) {
+    const byId = agents.value.find((a) => a.id === m.sender_id)
+    if (byId?.provider_id) return byId.provider_id
+  }
+  if (m.sender_type === 'agent' && m.sender_name) {
+    const byName = agents.value.find(
+      (a) => a.display_name === m.sender_name || a.slug === m.sender_name,
+    )
+    if (byName?.provider_id) return byName.provider_id
+  }
+  return ''
+}
+
 const orderedWorkspaceAgents = computed<WorkspaceAgentItem[]>(() => {
   if (agents.value.length <= 1) return agents.value
   const rank = new Map<string, number>()
@@ -3531,8 +3546,11 @@ onUnmounted(() => {
               class="h-[71px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
             >
               <div class="flex items-center justify-between gap-2">
-                <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
-                <Skeleton class="h-3.5 w-36" />
+                <div class="flex items-center gap-1.5">
+                  <Skeleton class="w-3.5 h-3.5 rounded-full shrink-0" />
+                  <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
+                </div>
+                <Skeleton class="h-3.5 w-32" />
               </div>
               <Skeleton class="h-4" :class="cb === 1 ? 'w-11/12' : 'w-4/5'" />
             </div>
@@ -3542,8 +3560,11 @@ onUnmounted(() => {
               class="h-[92px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
             >
               <div class="flex items-center justify-between gap-2">
-                <Skeleton class="h-3.5 w-24" />
-                <Skeleton class="h-3.5 w-36" />
+                <div class="flex items-center gap-1.5">
+                  <Skeleton class="w-3.5 h-3.5 rounded-full shrink-0" />
+                  <Skeleton class="h-3.5 w-24" />
+                </div>
+                <Skeleton class="h-3.5 w-32" />
               </div>
               <div class="space-y-1.5">
                 <Skeleton class="h-4 w-full" />
@@ -3763,6 +3784,11 @@ onUnmounted(() => {
             >
               <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
                 <div class="flex items-center gap-1.5 flex-wrap min-w-0">
+                  <ProviderGlyph
+                    v-if="m.sender_type === 'agent' || resolveMessageProviderId(m)"
+                    :provider-id="resolveMessageProviderId(m)"
+                    class="w-3.5 h-3.5 shrink-0 block"
+                  />
                   <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
                   <span
                     v-if="m.meta?.source === 'terminal_sync'"
@@ -3785,17 +3811,12 @@ onUnmounted(() => {
                   </span>
                 </div>
                 <span
-                  v-if="m.meta?.provider_id || m.meta?.model"
-                  class="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400 shrink-0 max-w-[60%]"
+                  v-if="resolveMessageProviderId(m) || m.meta?.model"
+                  class="inline-flex items-center gap-1 font-mono text-[11px] text-zinc-400 shrink-0 max-w-[60%]"
                 >
-                  <ProviderGlyph
-                    v-if="m.meta?.provider_id"
-                    :provider-id="m.meta.provider_id"
-                    class="w-3.5 h-3.5 shrink-0"
-                  />
-                  <span v-if="m.meta?.provider_id" class="shrink-0">{{ m.meta.provider_id }}</span>
+                  <span v-if="resolveMessageProviderId(m)" class="shrink-0">{{ resolveMessageProviderId(m) }}</span>
                   <span
-                    v-if="m.meta?.provider_id && m.meta?.model"
+                    v-if="resolveMessageProviderId(m) && m.meta?.model"
                     class="text-zinc-700 select-none shrink-0"
                   >/</span>
                   <span v-if="m.meta?.model" class="text-zinc-300 truncate">{{ m.meta.model }}</span>
@@ -3998,7 +4019,10 @@ onUnmounted(() => {
           >
             <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
               <div class="flex items-center gap-1.5 min-w-0">
-                <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                <ProviderGlyph
+                  :provider-id="agents.find((a) => a.id === aid)?.provider_id || ''"
+                  class="w-3.5 h-3.5 shrink-0 block"
+                />
                 <span class="font-medium text-zinc-100 truncate">
                   {{
                     agents.find((a) => a.id === aid)?.display_name ||
@@ -4008,27 +4032,24 @@ onUnmounted(() => {
                 </span>
                 <span
                   v-if="buf.executionMode === 'shadow_fork'"
-                  class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 shrink-0"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 shrink-0"
                 >
-                  {{ t('workspace.badgeCorridorConsult') }}
+                  <span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  <span>{{ t('workspace.badgeCorridorConsult') }}</span>
                 </span>
                 <span
                   v-else
-                  class="inline-flex items-center text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-300 shrink-0"
+                  class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-300 shrink-0"
                 >
-                  {{ buf.text ? t('workspace.streamingReplyBadge') : t('workspace.roundStageThinking') }}
+                  <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
+                  <span>{{ buf.text ? t('workspace.streamingReplyBadge') : t('workspace.roundStageThinking') }}</span>
                 </span>
               </div>
 
               <span
                 v-if="agents.find((a) => a.id === aid)?.provider_id || buf.model"
-                class="inline-flex items-center gap-1.5 font-mono text-[11px] text-zinc-400 shrink-0 max-w-[60%]"
+                class="inline-flex items-center gap-1 font-mono text-[11px] text-zinc-400 shrink-0 max-w-[60%]"
               >
-                <ProviderGlyph
-                  v-if="agents.find((a) => a.id === aid)?.provider_id"
-                  :provider-id="agents.find((a) => a.id === aid)?.provider_id || ''"
-                  class="w-3.5 h-3.5 shrink-0"
-                />
                 <span v-if="agents.find((a) => a.id === aid)?.provider_id" class="shrink-0">
                   {{ agents.find((a) => a.id === aid)?.provider_id }}
                 </span>

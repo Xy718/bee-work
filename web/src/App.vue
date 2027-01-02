@@ -427,8 +427,11 @@ onUnmounted(() => {
                   class="h-[71px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
                 >
                   <div class="flex items-center justify-between gap-2">
-                    <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
-                    <Skeleton class="h-3.5 w-36" />
+                    <div class="flex items-center gap-1.5">
+                      <Skeleton class="w-3.5 h-3.5 rounded-full shrink-0" />
+                      <Skeleton class="h-3.5" :class="cb === 1 ? 'w-24' : 'w-20'" />
+                    </div>
+                    <Skeleton class="h-3.5 w-32" />
                   </div>
                   <Skeleton class="h-4" :class="cb === 1 ? 'w-11/12' : 'w-4/5'" />
                 </div>
@@ -438,8 +441,11 @@ onUnmounted(() => {
                   class="h-[92px] rounded-md border border-zinc-800/90 bg-zinc-900/55 p-3 flex flex-col justify-between shrink-0"
                 >
                   <div class="flex items-center justify-between gap-2">
-                    <Skeleton class="h-3.5 w-24" />
-                    <Skeleton class="h-3.5 w-36" />
+                    <div class="flex items-center gap-1.5">
+                      <Skeleton class="w-3.5 h-3.5 rounded-full shrink-0" />
+                      <Skeleton class="h-3.5 w-24" />
+                    </div>
+                    <Skeleton class="h-3.5 w-32" />
                   </div>
                   <div class="space-y-1.5">
                     <Skeleton class="h-4 w-full" />
