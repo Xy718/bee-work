@@ -770,18 +770,46 @@ const chatHeaderLiveCounts = computed(() => {
   return { thinking, replying }
 })
 
+function resolveAgentByRef(
+  id?: string | null,
+  slug?: string | null,
+  name?: string | null,
+): WorkspaceAgentItem | null {
+  if (id) {
+    const byId = agents.value.find((a) => a.id === id)
+    if (byId) return byId
+  }
+  const cleanSlug = (slug || '').trim().toLowerCase()
+  if (cleanSlug) {
+    const bySlug = agents.value.find((a) => a.slug.toLowerCase() === cleanSlug)
+    if (bySlug) return bySlug
+  }
+  const cleanName = (name || '').trim()
+  if (cleanName) {
+    const byName = agents.value.find(
+      (a) => a.display_name === cleanName || a.slug === cleanName,
+    )
+    if (byName) return byName
+  }
+  return null
+}
+
+function resolveMessageAgent(m: ChatMessage): WorkspaceAgentItem | null {
+  if (m.sender_type === 'human' || m.sender_type === 'user') return null
+  return resolveAgentByRef(m.sender_id, null, m.sender_name)
+}
+
+function selectWorkspaceAgent(agent: WorkspaceAgentItem | null | undefined) {
+  if (!agent) return
+  selectedAgentId.value = agent.id
+  activeHexAction.value = null
+  renamingSelected.value = false
+}
+
 function resolveMessageProviderId(m: ChatMessage): string {
   if (m.meta?.provider_id) return String(m.meta.provider_id)
-  if (m.sender_id) {
-    const byId = agents.value.find((a) => a.id === m.sender_id)
-    if (byId?.provider_id) return byId.provider_id
-  }
-  if (m.sender_type === 'agent' && m.sender_name) {
-    const byName = agents.value.find(
-      (a) => a.display_name === m.sender_name || a.slug === m.sender_name,
-    )
-    if (byName?.provider_id) return byName.provider_id
-  }
+  const matched = resolveMessageAgent(m)
+  if (matched?.provider_id) return matched.provider_id
   return ''
 }
 
@@ -3716,9 +3744,55 @@ onUnmounted(() => {
                 </div>
 
                 <div class="inline-flex items-center gap-1 text-[11px] font-mono text-zinc-400 min-w-0">
-                  <span class="truncate">{{ m.meta.proposal.proposer_name || m.meta.proposal.proposer_slug }}</span>
+                  <button
+                    v-if="
+                      resolveAgentByRef(
+                        m.meta.proposal.proposer_agent_id,
+                        m.meta.proposal.proposer_slug,
+                        m.meta.proposal.proposer_name,
+                      )
+                    "
+                    type="button"
+                    class="truncate hover:text-amber-300 transition-colors cursor-pointer focus:outline-none"
+                    @click="
+                      selectWorkspaceAgent(
+                        resolveAgentByRef(
+                          m.meta.proposal.proposer_agent_id,
+                          m.meta.proposal.proposer_slug,
+                          m.meta.proposal.proposer_name,
+                        ),
+                      )
+                    "
+                  >
+                    {{ m.meta.proposal.proposer_name || m.meta.proposal.proposer_slug }}
+                  </button>
+                  <span v-else class="truncate">
+                    {{ m.meta.proposal.proposer_name || m.meta.proposal.proposer_slug }}
+                  </span>
                   <ArrowRight class="w-3 h-3 text-zinc-600 shrink-0" />
-                  <span class="text-amber-200 font-sans font-medium truncate">
+                  <button
+                    v-if="
+                      resolveAgentByRef(
+                        m.meta.proposal.assignee_agent_id,
+                        m.meta.proposal.assignee_slug,
+                        m.meta.proposal.assignee_name,
+                      )
+                    "
+                    type="button"
+                    class="text-amber-200 hover:text-amber-100 font-sans font-medium truncate transition-colors cursor-pointer focus:outline-none"
+                    @click="
+                      selectWorkspaceAgent(
+                        resolveAgentByRef(
+                          m.meta.proposal.assignee_agent_id,
+                          m.meta.proposal.assignee_slug,
+                          m.meta.proposal.assignee_name,
+                        ),
+                      )
+                    "
+                  >
+                    @{{ m.meta.proposal.assignee_name || m.meta.proposal.assignee_slug }}
+                  </button>
+                  <span v-else class="text-amber-200 font-sans font-medium truncate">
                     @{{ m.meta.proposal.assignee_name || m.meta.proposal.assignee_slug }}
                   </span>
                 </div>
@@ -3860,12 +3934,31 @@ onUnmounted(() => {
             >
               <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
                 <div class="flex items-center gap-1.5 flex-wrap min-w-0">
-                  <ProviderGlyph
-                    v-if="m.sender_type === 'agent' || resolveMessageProviderId(m)"
-                    :provider-id="resolveMessageProviderId(m)"
-                    class="w-3.5 h-3.5 shrink-0 block"
-                  />
-                  <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
+                  <button
+                    v-if="resolveMessageAgent(m)"
+                    type="button"
+                    class="inline-flex items-center gap-1.5 min-w-0 rounded px-1 -ml-1 py-0.5 -my-0.5 transition-colors cursor-pointer focus:outline-none"
+                    :class="
+                      selectedAgentId === resolveMessageAgent(m)?.id
+                        ? 'text-amber-300 bg-amber-500/12'
+                        : 'text-zinc-200 hover:text-amber-300 hover:bg-zinc-800/80'
+                    "
+                    @click="selectWorkspaceAgent(resolveMessageAgent(m))"
+                  >
+                    <ProviderGlyph
+                      :provider-id="resolveMessageProviderId(m)"
+                      class="w-3.5 h-3.5 shrink-0 block"
+                    />
+                    <span class="font-medium truncate">{{ m.sender_name }}</span>
+                  </button>
+                  <template v-else>
+                    <ProviderGlyph
+                      v-if="m.sender_type === 'agent' || resolveMessageProviderId(m)"
+                      :provider-id="resolveMessageProviderId(m)"
+                      class="w-3.5 h-3.5 shrink-0 block"
+                    />
+                    <span class="font-medium text-zinc-200 truncate">{{ m.sender_name }}</span>
+                  </template>
                   <span
                     v-if="m.meta?.source === 'terminal_sync'"
                     class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-zinc-950 border border-amber-500/30 text-amber-300 shrink-0"
@@ -3938,17 +4031,38 @@ onUnmounted(() => {
           >
             <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
               <div class="flex items-center gap-1.5 min-w-0">
-                <ProviderGlyph
-                  :provider-id="agents.find((a) => a.id === entry.agentId)?.provider_id || ''"
-                  class="w-3.5 h-3.5 shrink-0 block"
-                />
-                <span class="font-medium text-zinc-100 truncate">
-                  {{
-                    agents.find((a) => a.id === entry.agentId)?.display_name ||
-                    agents.find((a) => a.id === entry.agentId)?.slug ||
-                    t('sessions.title')
-                  }}
-                </span>
+                <button
+                  v-if="agents.find((a) => a.id === entry.agentId)"
+                  type="button"
+                  class="inline-flex items-center gap-1.5 min-w-0 rounded px-1 -ml-1 py-0.5 -my-0.5 transition-colors cursor-pointer focus:outline-none"
+                  :class="
+                    selectedAgentId === entry.agentId
+                      ? 'text-amber-300 bg-amber-500/12'
+                      : 'text-zinc-100 hover:text-amber-300 hover:bg-zinc-800/80'
+                  "
+                  @click="selectWorkspaceAgent(agents.find((a) => a.id === entry.agentId))"
+                >
+                  <ProviderGlyph
+                    :provider-id="agents.find((a) => a.id === entry.agentId)?.provider_id || ''"
+                    class="w-3.5 h-3.5 shrink-0 block"
+                  />
+                  <span class="font-medium truncate">
+                    {{
+                      agents.find((a) => a.id === entry.agentId)?.display_name ||
+                      agents.find((a) => a.id === entry.agentId)?.slug ||
+                      t('sessions.title')
+                    }}
+                  </span>
+                </button>
+                <template v-else>
+                  <ProviderGlyph
+                    :provider-id="agents.find((a) => a.id === entry.agentId)?.provider_id || ''"
+                    class="w-3.5 h-3.5 shrink-0 block"
+                  />
+                  <span class="font-medium text-zinc-100 truncate">
+                    {{ t('sessions.title') }}
+                  </span>
+                </template>
                 <span
                   v-if="entry.buf.executionMode === 'shadow_fork'"
                   class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 shrink-0"
@@ -4524,13 +4638,7 @@ onUnmounted(() => {
           :selected-agent-id="selectedAgent?.id || null"
           :selected-slot="activeSlotCoord"
           :selected-corridor-id="activeCorridorId"
-          @agent-click="
-            (a) => {
-              selectedAgentId = a.id;
-              activeHexAction = null;
-              renamingSelected = false
-            }
-          "
+          @agent-click="selectWorkspaceAgent"
           @empty-click="onEmptyHexClick"
           @empty-dblclick="onEmptyHexDblClick"
           @corridor-click="onCorridorHexClick"
