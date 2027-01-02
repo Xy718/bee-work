@@ -4194,16 +4194,11 @@ onUnmounted(() => {
           <!-- Stage 1: Compact Thinking Capsule Cluster (Capped Height, Scales to 100+ Workers) -->
           <div v-if="thinkingCapsuleEntries.length > 0" class="pt-0.5 space-y-1.5">
             <div class="flex flex-wrap items-center gap-1.5">
-              <span class="inline-flex items-center gap-1 text-[11px] text-zinc-400 pr-0.5 select-none shrink-0">
-                <Loader2 class="w-3 h-3 text-amber-400 animate-spin shrink-0" />
-                <span>{{ t('workspace.stateThinking') }}</span>
-              </span>
-
               <button
                 v-for="item in visibleThinkingCapsules"
                 :key="`think-pill-${item.agentId}`"
                 type="button"
-                class="h-[26px] px-2 rounded-md border inline-flex items-center gap-1.5 text-xs transition-colors cursor-pointer focus:outline-none max-w-[180px]"
+                class="h-[26px] px-2 rounded-md border inline-flex items-center gap-1.5 text-xs transition-colors cursor-pointer focus:outline-none max-w-[186px]"
                 :class="
                   selectedAgentId === item.agentId
                     ? 'border-amber-500/55 bg-amber-500/15 text-amber-200'
@@ -4219,9 +4214,12 @@ onUnmounted(() => {
                   {{ resolveStreamingAgentLabel(item.agentId) }}
                 </span>
                 <span
-                  class="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
-                  :class="item.buf.executionMode === 'shadow_fork' ? 'bg-emerald-400' : 'bg-amber-400'"
-                />
+                  class="inline-flex items-center gap-1 text-[10.5px] shrink-0"
+                  :class="item.buf.executionMode === 'shadow_fork' ? 'text-emerald-300' : 'text-amber-300/95'"
+                >
+                  <Loader2 class="w-2.5 h-2.5 animate-spin shrink-0" />
+                  <span>{{ t('workspace.stateThinking') }}</span>
+                </span>
               </button>
 
               <TooltipProvider v-if="overflowThinkingCapsules.length > 0" :delay-duration="220">
@@ -4265,7 +4263,7 @@ onUnmounted(() => {
                 v-for="item in overflowThinkingCapsules"
                 :key="`think-over-${item.agentId}`"
                 type="button"
-                class="h-[24px] px-2 rounded border inline-flex items-center gap-1.5 text-[11px] transition-colors cursor-pointer focus:outline-none max-w-[172px]"
+                class="h-[24px] px-2 rounded border inline-flex items-center gap-1.5 text-[11px] transition-colors cursor-pointer focus:outline-none max-w-[190px]"
                 :class="
                   selectedAgentId === item.agentId
                     ? 'border-amber-500/55 bg-amber-500/15 text-amber-200'
@@ -4281,9 +4279,12 @@ onUnmounted(() => {
                   {{ resolveStreamingAgentLabel(item.agentId) }}
                 </span>
                 <span
-                  class="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
-                  :class="item.buf.executionMode === 'shadow_fork' ? 'bg-emerald-400' : 'bg-amber-400'"
-                />
+                  class="inline-flex items-center gap-1 text-[10px] shrink-0"
+                  :class="item.buf.executionMode === 'shadow_fork' ? 'text-emerald-300' : 'text-amber-300/95'"
+                >
+                  <Loader2 class="w-2.5 h-2.5 animate-spin shrink-0" />
+                  <span>{{ t('workspace.stateThinking') }}</span>
+                </span>
               </button>
             </div>
           </div>
