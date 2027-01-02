@@ -381,6 +381,8 @@ export default {
     roundStagePassed: '无需回复',
     roundStageError: '异常',
     streamingReplyBadge: '流式输出',
+    moreThinkingWorkers: '其余思考中工蜂 {count}',
+    collapseThinkingWorkers: '收起其余工蜂',
     emptyGroupChatHint: '在下方输入框直接向黑板工作区发言协作',
     agentDrawerTasksTab: '任务',
     agentDrawerNoTasks: '暂无指派给该工蜂的任务',

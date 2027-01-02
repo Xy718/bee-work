@@ -381,6 +381,8 @@ export default {
     roundStagePassed: 'Skipped',
     roundStageError: 'Error',
     streamingReplyBadge: 'Streaming',
+    moreThinkingWorkers: '{count} more thinking workers',
+    collapseThinkingWorkers: 'Collapse extra workers',
     emptyGroupChatHint: 'Send a message below to collaborate in the Blackboard Workspace',
     agentDrawerTasksTab: 'Tasks',
     agentDrawerNoTasks: 'No tasks assigned to this worker',

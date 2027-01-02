@@ -718,18 +718,19 @@ const activeRound = ref<{
 
 let streamPacerTimer: ReturnType<typeof setTimeout> | null = null
 let roundCompleteTimer: ReturnType<typeof setTimeout> | null = null
+const MAX_VISIBLE_THINKING_CAPSULES = 4
+const thinkingOverflowOpen = ref(false)
 
-const orderedStreamingEntries = computed<Array<{ agentId: string; buf: StreamingBufferEntry }>>(() => {
-  const rank = new Map<string, number>()
-  orderedWorkspaceAgents.value.forEach((a, idx) => rank.set(a.id, idx))
-  return Object.entries(streamingBuffers.value)
-    .map(([agentId, buf]) => ({ agentId, buf }))
-    .sort((a, b) => {
-      const ra = rank.has(a.agentId) ? rank.get(a.agentId)! : Number.MAX_SAFE_INTEGER
-      const rb = rank.has(b.agentId) ? rank.get(b.agentId)! : Number.MAX_SAFE_INTEGER
-      return ra - rb
-    })
-})
+function toggleThinkingOverflow() {
+  thinkingOverflowOpen.value = !thinkingOverflowOpen.value
+  if (thinkingOverflowOpen.value) {
+    scrollChatToBottom()
+  }
+}
+
+function isSpeakingStreamingEntry(buf: StreamingBufferEntry): boolean {
+  return Boolean(buf.targetText.length > 0 || buf.tools.length > 0 || buf.pendingFinalMessage)
+}
 
 const chatHeaderLiveCounts = computed(() => {
   let thinking = 0
@@ -739,8 +740,10 @@ const chatHeaderLiveCounts = computed(() => {
   const activeParticipantMap = new Map(
     roundActive ? activeRound.value.participants.map((p) => [p.agentId, p.stage]) : [],
   )
+  const countedIds = new Set<string>()
 
   for (const ag of agents.value) {
+    countedIds.add(ag.id)
     if (!ag.device_online || ag.runtime_state === 'offline') continue
     const buf = streamingBuffers.value[ag.id]
     const liveBuf = buf && !buf.collapsing ? buf : null
@@ -767,6 +770,21 @@ const chatHeaderLiveCounts = computed(() => {
       thinking += 1
     }
   }
+
+  for (const [aid, stage] of activeParticipantMap.entries()) {
+    if (countedIds.has(aid)) continue
+    const buf = streamingBuffers.value[aid]
+    const liveBuf = buf && !buf.collapsing ? buf : null
+    if (
+      (liveBuf && (liveBuf.targetText.length > 0 || liveBuf.tools.length > 0)) ||
+      stage === 'replying'
+    ) {
+      replying += 1
+    } else if (liveBuf || stage === 'thinking' || stage === 'queued') {
+      thinking += 1
+    }
+  }
+
   return { thinking, replying }
 })
 
@@ -799,6 +817,20 @@ function resolveMessageAgent(m: ChatMessage): WorkspaceAgentItem | null {
   return resolveAgentByRef(m.sender_id, null, m.sender_name)
 }
 
+function resolveStreamingAgentLabel(agentId: string): string {
+  const ag = agents.value.find((a) => a.id === agentId)
+  if (ag) return ag.display_name || ag.slug || t('sessions.title')
+  const part = activeRound.value.participants.find((p) => p.agentId === agentId)
+  return part?.displayName || part?.slug || t('sessions.title')
+}
+
+function resolveStreamingAgentProvider(agentId: string): string {
+  const ag = agents.value.find((a) => a.id === agentId)
+  if (ag?.provider_id) return ag.provider_id
+  const part = activeRound.value.participants.find((p) => p.agentId === agentId)
+  return part?.providerId || ''
+}
+
 function selectWorkspaceAgent(agent: WorkspaceAgentItem | null | undefined) {
   if (!agent) return
   selectedAgentId.value = agent.id
@@ -824,6 +856,47 @@ const orderedWorkspaceAgents = computed<WorkspaceAgentItem[]>(() => {
     return ra - rb
   })
 })
+
+const orderedStreamingEntries = computed<Array<{ agentId: string; buf: StreamingBufferEntry }>>(() => {
+  const rank = new Map<string, number>()
+  orderedWorkspaceAgents.value.forEach((a, idx) => rank.set(a.id, idx))
+  activeRound.value.participants.forEach((p, idx) => {
+    if (!rank.has(p.agentId)) rank.set(p.agentId, orderedWorkspaceAgents.value.length + idx)
+  })
+  return Object.entries(streamingBuffers.value)
+    .filter(([, buf]) => !buf.collapsing)
+    .map(([agentId, buf]) => ({ agentId, buf }))
+    .sort((a, b) => {
+      const ra = rank.has(a.agentId) ? rank.get(a.agentId)! : Number.MAX_SAFE_INTEGER
+      const rb = rank.has(b.agentId) ? rank.get(b.agentId)! : Number.MAX_SAFE_INTEGER
+      return ra - rb
+    })
+})
+
+const speakingStreamingEntries = computed(() =>
+  orderedStreamingEntries.value.filter((entry) => isSpeakingStreamingEntry(entry.buf)),
+)
+
+const thinkingCapsuleEntries = computed(() =>
+  orderedStreamingEntries.value.filter((entry) => !isSpeakingStreamingEntry(entry.buf)),
+)
+
+const visibleThinkingCapsules = computed(() =>
+  thinkingCapsuleEntries.value.slice(0, MAX_VISIBLE_THINKING_CAPSULES),
+)
+
+const overflowThinkingCapsules = computed(() =>
+  thinkingCapsuleEntries.value.slice(MAX_VISIBLE_THINKING_CAPSULES),
+)
+
+watch(
+  () => overflowThinkingCapsules.value.length,
+  (len) => {
+    if (len === 0) {
+      thinkingOverflowOpen.value = false
+    }
+  },
+)
 
 const workspaceTopology = computed(() => computeWorkspaceTopology(agents.value, corridors.value))
 const seatedRoundtableAgents = computed(() =>
@@ -1455,20 +1528,13 @@ function ensureAgentThinkingBuffer(
 
 function collapseStreamingBufferOnPass(agentId: string) {
   const buf = streamingBuffers.value[agentId]
-  if (!buf || buf.pendingFinalMessage || buf.targetText.length > 0) return
-  if (buf.collapsing) return
-  buf.collapsing = true
+  if (!buf || buf.pendingFinalMessage || buf.targetText.length > 0 || buf.tools.length > 0) return
   if (passCollapseTimers[agentId]) {
     clearTimeout(passCollapseTimers[agentId])
-  }
-  passCollapseTimers[agentId] = setTimeout(() => {
-    const cur = streamingBuffers.value[agentId]
-    if (cur?.collapsing && !cur.pendingFinalMessage && cur.targetText.length === 0) {
-      delete streamingBuffers.value[agentId]
-    }
     delete passCollapseTimers[agentId]
-    maybeCompleteActiveRound()
-  }, 170)
+  }
+  delete streamingBuffers.value[agentId]
+  maybeCompleteActiveRound()
 }
 
 function scrollChatToBottom(onlyIfNearBottom = false) {
@@ -4018,16 +4084,11 @@ onUnmounted(() => {
             </div>
           </template>
 
-          <!-- Active Awakened / Streaming Reply Bubbles (Ordered & Collapses Cleanly on PASS) -->
+          <!-- Stage 2: Speaking / Tool-Running Streaming Reply Bubbles -->
           <div
-            v-for="entry in orderedStreamingEntries"
+            v-for="entry in speakingStreamingEntries"
             :key="entry.agentId"
-            class="rounded-md border text-sm transition-all duration-150 ease-out overflow-hidden"
-            :class="
-              entry.buf.collapsing
-                ? 'max-h-0 opacity-0 py-0 px-3 !mt-0 border-transparent pointer-events-none'
-                : 'max-h-[4000px] opacity-100 border-amber-500/35 p-3 space-y-2 bg-zinc-900/75'
-            "
+            class="rounded-md border border-amber-500/35 p-3 text-sm space-y-2 bg-zinc-900/75"
           >
             <div class="flex items-center justify-between gap-2 text-xs text-zinc-500">
               <div class="flex items-center gap-1.5 min-w-0">
@@ -4075,7 +4136,13 @@ onUnmounted(() => {
                   class="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/12 border border-amber-500/30 text-amber-300 shrink-0"
                 >
                   <span class="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse shrink-0" />
-                  <span>{{ entry.buf.text ? t('workspace.streamingReplyBadge') : t('workspace.roundStageThinking') }}</span>
+                  <span>
+                    {{
+                      entry.buf.text
+                        ? t('workspace.streamingReplyBadge')
+                        : t('workspace.stateToolRunning')
+                    }}
+                  </span>
                 </span>
               </div>
 
@@ -4115,14 +4182,6 @@ onUnmounted(() => {
             </div>
 
             <div
-              v-if="!entry.buf.text && !entry.buf.thoughts && !entry.buf.tools?.length"
-              class="text-xs text-zinc-400 animate-pulse flex items-center gap-1.5"
-            >
-              <span>{{ t('workspace.stateThinking') }}</span>
-              <span class="inline-block w-1.5 h-3.5 rounded-[1px] bg-amber-400/80 animate-pulse" />
-            </div>
-
-            <div
               v-if="entry.buf.thoughts && !entry.buf.text"
               class="whitespace-pre-wrap text-xs text-zinc-400 font-mono bg-zinc-950/70 rounded p-2 border border-zinc-800/70 max-h-28 overflow-y-auto"
             >
@@ -4130,6 +4189,103 @@ onUnmounted(() => {
             </div>
 
             <ChatMarkdown v-if="entry.buf.text" :content="entry.buf.text" :streaming="true" />
+          </div>
+
+          <!-- Stage 1: Compact Thinking Capsule Cluster (Capped Height, Scales to 100+ Workers) -->
+          <div v-if="thinkingCapsuleEntries.length > 0" class="pt-0.5 space-y-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="inline-flex items-center gap-1 text-[11px] text-zinc-400 pr-0.5 select-none shrink-0">
+                <Loader2 class="w-3 h-3 text-amber-400 animate-spin shrink-0" />
+                <span>{{ t('workspace.stateThinking') }}</span>
+              </span>
+
+              <button
+                v-for="item in visibleThinkingCapsules"
+                :key="`think-pill-${item.agentId}`"
+                type="button"
+                class="h-[26px] px-2 rounded-md border inline-flex items-center gap-1.5 text-xs transition-colors cursor-pointer focus:outline-none max-w-[180px]"
+                :class="
+                  selectedAgentId === item.agentId
+                    ? 'border-amber-500/55 bg-amber-500/15 text-amber-200'
+                    : 'border-zinc-800/95 bg-zinc-900/80 text-zinc-200 hover:border-amber-500/40 hover:text-amber-200 hover:bg-zinc-900'
+                "
+                @click="selectWorkspaceAgent(agents.find((a) => a.id === item.agentId))"
+              >
+                <ProviderGlyph
+                  :provider-id="resolveStreamingAgentProvider(item.agentId)"
+                  class="w-3.5 h-3.5 shrink-0 block"
+                />
+                <span class="font-medium truncate">
+                  {{ resolveStreamingAgentLabel(item.agentId) }}
+                </span>
+                <span
+                  class="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
+                  :class="item.buf.executionMode === 'shadow_fork' ? 'bg-emerald-400' : 'bg-amber-400'"
+                />
+              </button>
+
+              <TooltipProvider v-if="overflowThinkingCapsules.length > 0" :delay-duration="220">
+                <Tooltip>
+                  <TooltipTrigger as-child>
+                    <button
+                      type="button"
+                      :aria-label="
+                        thinkingOverflowOpen
+                          ? t('workspace.collapseThinkingWorkers')
+                          : t('workspace.moreThinkingWorkers', { count: overflowThinkingCapsules.length })
+                      "
+                      class="h-[26px] px-2 rounded-md border font-mono text-[11px] tabular-nums inline-flex items-center gap-1 transition-colors cursor-pointer focus:outline-none shrink-0"
+                      :class="
+                        thinkingOverflowOpen
+                          ? 'border-amber-500/55 bg-amber-500/18 text-amber-200'
+                          : 'border-amber-500/30 bg-amber-500/8 text-amber-300 hover:border-amber-500/50 hover:bg-amber-500/15'
+                      "
+                      @click="toggleThinkingOverflow"
+                    >
+                      <span>+{{ overflowThinkingCapsules.length }}</span>
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent side="top">
+                    {{
+                      thinkingOverflowOpen
+                        ? t('workspace.collapseThinkingWorkers')
+                        : t('workspace.moreThinkingWorkers', { count: overflowThinkingCapsules.length })
+                    }}
+                  </TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            </div>
+
+            <!-- On-Demand Bounded Scrollable Tray for Overflow Thinking Workers -->
+            <div
+              v-if="thinkingOverflowOpen && overflowThinkingCapsules.length > 0"
+              class="w-full min-w-0 max-h-36 overflow-y-auto [scrollbar-gutter:stable] rounded-lg border border-zinc-800/90 bg-zinc-950/90 p-2 flex flex-wrap gap-1.5"
+            >
+              <button
+                v-for="item in overflowThinkingCapsules"
+                :key="`think-over-${item.agentId}`"
+                type="button"
+                class="h-[24px] px-2 rounded border inline-flex items-center gap-1.5 text-[11px] transition-colors cursor-pointer focus:outline-none max-w-[172px]"
+                :class="
+                  selectedAgentId === item.agentId
+                    ? 'border-amber-500/55 bg-amber-500/15 text-amber-200'
+                    : 'border-zinc-800 bg-zinc-900/80 text-zinc-300 hover:border-amber-500/40 hover:text-amber-200'
+                "
+                @click="selectWorkspaceAgent(agents.find((a) => a.id === item.agentId))"
+              >
+                <ProviderGlyph
+                  :provider-id="resolveStreamingAgentProvider(item.agentId)"
+                  class="w-3 h-3 shrink-0 block"
+                />
+                <span class="truncate">
+                  {{ resolveStreamingAgentLabel(item.agentId) }}
+                </span>
+                <span
+                  class="w-1.5 h-1.5 rounded-full animate-pulse shrink-0"
+                  :class="item.buf.executionMode === 'shadow_fork' ? 'bg-emerald-400' : 'bg-amber-400'"
+                />
+              </button>
+            </div>
           </div>
         </div>
 
